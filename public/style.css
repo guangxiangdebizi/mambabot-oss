@@ -225,9 +225,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .followup.queued .bubble, .followup.undelivered .bubble { background: transparent; border: 1px dashed var(--border-strong); color: var(--text-2); }
 .followup-note { margin-top: 4px; font-size: 12px; color: var(--text-3); display: flex; align-items: center; gap: 4px; }
 .msg-actions { display: flex; align-items: center; gap: 2px; margin-top: 6px; min-height: 32px; flex-wrap: wrap; }
-.msg-user .msg-actions { opacity: 0; transition: opacity .15s; }
-.msg-user:hover .msg-actions, .msg-user:focus-within .msg-actions { opacity: 1; }
-@media (hover: none) { .msg-user .msg-actions { opacity: 1; } }
+.msg-user .msg-actions > :not(.msg-time) { opacity: 0; transition: opacity .15s; }
+.msg-user:hover .msg-actions > *, .msg-user:focus-within .msg-actions > * { opacity: 1; }
+@media (hover: none) { .msg-user .msg-actions > * { opacity: 1; } }
+.msg-time { font-size: 12px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.msg-user .msg-actions .msg-time { margin-left: 4px; }
+.msg-assistant .msg-actions .msg-time { margin-left: 6px; }
+.day-divider { display: flex; align-items: center; gap: 12px; margin: 4px 0 24px; font-size: 12px; color: var(--text-3); }
+.day-divider::before, .day-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
 .act { width: 32px; height: 32px; border-radius: 8px; }
 .act .ico { width: 18px; height: 18px; }
 .branch-nav { display: inline-flex; align-items: center; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }

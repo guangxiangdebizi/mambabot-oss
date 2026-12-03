@@ -2,6 +2,7 @@
 
 ## Unreleased - Pinned and sortable projects, captcha hand-off on phones, limit resets
 
+- Message times: every message in a chat shows when it was sent (hover or long-press for the full date and seconds), and a date line (今天 / 昨天 / 12月1日 星期二) separates the days. A reply shows when it finished and how long it took (`09:31 · 用时 1 分 39 秒`); messages added while a reply runs show their own time. Uses the `createdAt` / `finishedAt` already stored on each message, so older chats get times too. The time helpers live in `public/time.js` (shared with the 提问 panel).
 - Chats can be pinned (chat menu → 置顶): pinned chats sit in their own 置顶 section at the top of the sidebar, in any order you drag them into, and pinning does not move a chat in the history. `PATCH /api/conversations/<id>` with `pinned`, `PUT /api/conversations/order`, `GET /api/conversations?pinned=1|0`.
 - Projects in the sidebar can be pinned (project menu → 置顶) and dragged into any order: drag with a mouse, or long-press then drag on a phone. Pinned projects stay on top; the order is stored on the server (`projects.json`), so phone and computer show the same list.
 - Browser hand-off: at 1:1 size a drag used to move the view, so slider and drag-to-verify captchas could not be solved on a phone. While you are in control a drag now reaches the page; 移动画面 switches back to moving the view. Frames are sharper while you are in control.

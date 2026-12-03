@@ -25,6 +25,7 @@ import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts } from './drafts.js';
 import { el, iconButton } from './dom.js';
+import { clock, dayKey, dayLabel, elapsed, fullTime } from './time.js';
 
 const conversationReads = new LatestRequest();
 const historyReads = new LatestRequest();
@@ -1098,7 +1099,16 @@ function renderMessages() {
     box.append(more);
     earlierObserver.observe(more);
   }
+  let day = '';
   for (const msg of path.slice(start)) {
+    // A date line above the first message of each day, like a chat app; messages show only the time.
+    if (dayKey(msg.createdAt) && dayKey(msg.createdAt) !== day) {
+      day = dayKey(msg.createdAt);
+      const divider = el('div', 'day-divider');
+      divider.append(el('span', '', dayLabel(msg.createdAt)));
+      divider.setAttribute('role', 'separator');
+      box.append(divider);
+    }
     const node = el('article', `msg msg-${msg.role}`);
     node.dataset.id = msg.id;
     fillMessage(node, msg);
@@ -1345,6 +1355,9 @@ function fillUser(node, msg) {
   }
   const nav = branchNav(msg);
   if (nav) actions.append(nav);
+  // Last, so it sits under the bubble's right edge; the buttons only show on hover.
+  const time = timeStamp(msg.createdAt);
+  if (time) actions.append(time);
   node.append(actions);
 }
 
@@ -1508,7 +1521,30 @@ function fillAssistant(node, msg) {
   if (nav) actions.append(nav);
   const badge = modelBadge(msg);
   if (badge) actions.append(badge);
+  const time = replyTime(msg);
+  if (time) actions.append(time);
   node.append(actions);
+}
+
+/** "14:05", with the full date and time on hover / long-press. */
+function timeStamp(iso, cls = 'msg-time') {
+  const text = clock(iso);
+  if (!text) return null;
+  const t = el('time', cls, text);
+  t.dateTime = iso;
+  t.title = fullTime(iso);
+  return t;
+}
+
+/** When a reply finished and how long it took; replies cut off by a restart show their start. */
+function replyTime(msg) {
+  const end = msg.finishedAt;
+  const t = timeStamp(end || msg.createdAt);
+  if (!t) return null;
+  const took = end ? elapsed(msg.createdAt, end) : '';
+  if (took) t.textContent += ` · 用时 ${took}`;
+  t.title = end ? `开始：${fullTime(msg.createdAt)}\n完成：${fullTime(end)}` : `开始：${fullTime(msg.createdAt)}`;
+  return t;
 }
 
 /** Inline code that names a file becomes a link into the file panel. */
@@ -1550,13 +1586,19 @@ function followupView(part, queued = false, msg = null) {
     box.append(files);
   }
   if (part.text) box.append(el('div', 'bubble', part.text));
+  if (!queued && !part.undelivered && !part.sending) {
+    const time = timeStamp(part.createdAt, 'followup-note msg-time');
+    if (time) box.append(time);
+  }
   if (queued) {
     const note = el('div', 'followup-note', queuedNote(part, msg));
     if (!part.sending) note.title = '想马上得到回答、又不打断任务，可以在右上角“提问”面板里问，或发送 /btw 问题';
     box.append(note);
   }
   if (part.undelivered) {
-    const note = el('div', 'followup-note', '未送达：回复在这条消息送达前已结束');
+    const sent = clock(part.createdAt);
+    const note = el('div', 'followup-note', `${sent ? `${sent} · ` : ''}未送达：回复在这条消息送达前已结束`);
+    if (sent) note.title = fullTime(part.createdAt);
     if (part.text) {
       const b = el('button', 'link-btn', '放回输入框');
       b.type = 'button';

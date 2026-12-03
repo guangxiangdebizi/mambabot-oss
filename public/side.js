@@ -7,6 +7,7 @@ import { renderMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
 import { Drafts } from './drafts.js';
 import { el } from './dom.js';
+import { clock } from './time.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -166,11 +167,6 @@ async function remove(id) {
 }
 
 /* ---------- rendering ---------- */
-
-const clock = (iso) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-};
 
 function card(b) {
   const box = el('section', `btw btw-${b.status}`);

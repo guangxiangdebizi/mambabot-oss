@@ -219,3 +219,27 @@ test('account links keep only named http(s) origins', async () => {
   );
   assert.deepEqual(parseAccountLinks(undefined), []);
 });
+
+test('message times: clock, day dividers and reply duration in local time', async () => {
+  const { clock, dayKey, dayLabel, elapsed, fullTime } = await import('../public/time.js');
+  const at = (y, mo, d, h = 0, mi = 0, s = 0) => new Date(y, mo - 1, d, h, mi, s).toISOString();
+  const now = new Date(2026, 11, 3, 10, 0);
+  assert.equal(clock(at(2026, 12, 3, 9, 5)), '09:05');
+  assert.equal(clock(undefined), '');
+  assert.equal(clock('not a date'), '');
+  assert.equal(fullTime(at(2026, 12, 3, 14, 5, 9)), '2026年12月3日 星期四 14:05:09');
+  assert.equal(dayKey(at(2026, 12, 3, 0, 1)), dayKey(at(2026, 12, 3, 23, 59)));
+  assert.notEqual(dayKey(at(2026, 12, 3)), dayKey(at(2026, 12, 4)));
+  assert.equal(dayLabel(at(2026, 12, 3, 8), now), '今天');
+  assert.equal(dayLabel(at(2026, 12, 2, 23, 59), now), '昨天');
+  assert.equal(dayLabel(at(2026, 11, 30), now), '11月30日 星期一');
+  assert.equal(dayLabel(at(2025, 12, 31), now), '2025年12月31日 星期三');
+  assert.equal(dayLabel(at(2026, 12, 31), new Date(2027, 0, 1)), '昨天');
+  const t0 = at(2026, 12, 3, 9);
+  assert.equal(elapsed(t0, at(2026, 12, 3, 9, 0, 8)), '8 秒');
+  assert.equal(elapsed(t0, at(2026, 12, 3, 9, 2, 13)), '2 分 13 秒');
+  assert.equal(elapsed(t0, at(2026, 12, 3, 9, 3)), '3 分');
+  assert.equal(elapsed(t0, at(2026, 12, 3, 10, 5, 30)), '1 小时 5 分');
+  assert.equal(elapsed(t0, undefined), '');
+  assert.equal(elapsed(at(2026, 12, 3, 10), t0), '');
+});
