@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -9,6 +9,7 @@ import {
 import { login, makeDirs, readEvents, request, startApp, textOf } from './helpers.js';
 
 const FAKE_SFTP = fileURLToPath(new URL('./fixtures/fake-sftp.mjs', import.meta.url));
+const FAKE_SSH = fileURLToPath(new URL('./fixtures/fake-ssh.mjs', import.meta.url));
 
 test('ssh_config aliases, remote paths and sftp listings', () => {
   assert.deepEqual(sshHosts('Host my-pc this-pc\n  HostName 127.0.0.1\nhost=work.box\nHost *\nHost !bad gw?\nMatch all\n'), ['my-pc', 'this-pc', 'work.box']);
@@ -52,8 +53,13 @@ before(async () => {
   await symlink(join(fake, 'home', 'me', 'secret'), join(work, 'link'));
   await writeFile(join(dirs.root, 'ssh_config'), 'Host my-pc\n  HostName 127.0.0.1\nHost offline-pc\n');
   process.env.FAKE_SFTP_ROOT = fake;
+  process.env.FAKE_SSH_STATE = join(dirs.root, 'ssh-state');
+  process.env.FAKE_SSH_LOG = join(dirs.root, 'ssh.log');
+  await mkdir(process.env.FAKE_SSH_STATE);
+  await writeFile(process.env.FAKE_SSH_LOG, '');
   ctx = await startApp(dirs, {
-    sftpBin: process.execPath, sftpPrefixArgs: [FAKE_SFTP], sshConfigPath: join(dirs.root, 'ssh_config'), remoteMaxBytes: 2048,
+    sftpBin: process.execPath, sftpPrefixArgs: [FAKE_SFTP], sshBin: process.execPath, sshPrefixArgs: [FAKE_SSH],
+    sshConfigPath: join(dirs.root, 'ssh_config'), remoteMaxBytes: 2048,
   });
   cookie = await login(ctx.port, ctx.password);
 });
@@ -159,4 +165,21 @@ test('an offline machine says so instead of spinning; remote projects warn befor
   // A machine in use by a project cannot be removed.
   assert.equal((await request(ctx.port, 'DELETE', `/api/machines/${pc.id}`, { cookie })).status, 409);
   assert.equal((await request(ctx.port, 'DELETE', `/api/machines/${off.id}`, { cookie })).status, 200);
+});
+
+test('folders opened one after another share one SSH connection; an offline machine fails once', async () => {
+  const sshCalls = async () => (await readFile(process.env.FAKE_SSH_LOG, 'utf8')).split('\n').filter(Boolean);
+  const pc = (await get('/api/machines')).json.machines.find((m) => m.host === 'my-pc');
+  for (const path of ['', '子 目录', '']) {
+    const res = await get(`/api/machines/${pc.id}/tree?${q({ root: '/home/me/work', path, fresh: Math.random() })}`);
+    assert.equal(res.status, 200, res.text);
+  }
+  const mine = (await sshCalls()).filter((l) => l.endsWith(' my-pc'));
+  assert.equal(mine.filter((l) => l.startsWith('master')).length, 1, mine.join('\n'));
+  assert.ok(mine.length <= 2, 'a fresh shared connection is not checked again on every folder');
+
+  const off = (await post('/api/machines', { name: '关机的电脑', host: 'offline-pc', roots: ['D:\\Projects'] })).json.machine;
+  const res = await get(`/api/machines/${off.id}/tree?${q({ root: 'D:\\Projects', path: 'sub' })}`);
+  assert.equal(res.status, 503);
+  assert.match(res.json.error, /离线或无法连接（ssh: connect to host/);
 });

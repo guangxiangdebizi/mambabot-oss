@@ -1084,10 +1084,23 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .project-remote { margin-bottom: 4px; }
 .picker { margin-bottom: 12px; }
 .picker-root { margin-bottom: 6px !important; }
-.picker-path { margin: 0 0 6px; font-size: 12px; font-family: var(--mono); color: var(--text-2); word-break: break-all; }
-.picker-list { list-style: none; margin: 0; padding: 4px; max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; }
-.picker-item button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 14px; cursor: pointer; }
+.picker-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.picker-crumb { padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; overflow-wrap: anywhere; }
+button.picker-crumb { cursor: pointer; color: var(--accent); }
+button.picker-crumb:hover, button.picker-crumb:focus-visible, .picker-up:hover, .picker-up:focus-visible { background: var(--hover); }
+.picker-crumb.current { color: var(--text); font-weight: 600; }
+.picker-sep { color: var(--text-3); }
+.picker-up { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-right: 2px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--text-2); cursor: pointer; }
+.picker-list { list-style: none; margin: 0; padding: 4px; height: min(36vh, 280px); overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; transition: opacity .15s; }
+.picker-list.loading { opacity: .5; pointer-events: none; }
+.picker-item button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 14px; color: var(--text); cursor: pointer; }
 .picker-item button:hover, .picker-item button:focus-visible { background: var(--hover); }
+.picker-item .ico:last-child { margin-left: auto; color: var(--text-3); }
+.picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-file { display: flex; align-items: center; gap: 6px; padding: 5px 8px; font-size: 13px; color: var(--text-3); }
+.picker-chosen { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.picker-chosen .ico { flex-shrink: 0; color: var(--ok); }
+.picker-chosen.error { color: var(--danger); }
 .picker-note { padding: 6px 8px; font-size: 13px; color: var(--text-3); }
 .picker-note.error { color: var(--danger); }
 .mc-list { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 8px; }

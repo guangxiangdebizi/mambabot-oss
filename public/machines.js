@@ -179,9 +179,16 @@ export function machinesSection(section) {
 
 /* ---------------- folder picker (new project on a remote machine) ---------------- */
 
+const MAX_FILES_SHOWN = 30;
+const lastKey = (id) => `aw-picker-${id}`;
+
 /**
- * Browses one machine's allowed folders for a directory. Calls `onChange(path)` with the
- * folder currently shown (an absolute remote path), or '' when none.
+ * Browses one machine's allowed folders for a directory, like a file manager: a path bar to
+ * jump back up, folders to open, the folder's files (greyed) to recognise it, and the folder
+ * that will be used. Calls `onChange(path)` with the folder currently shown (an absolute remote
+ * path), or '' when none. Each folder is read once per dialog (the tunnel to a PC can take
+ * seconds), the previous list stays visible while the next loads, and the next dialog for the
+ * same machine starts where this one ended.
  */
 export function folderPicker(machine, onChange) {
   const box = el('div', 'picker');
@@ -192,54 +199,112 @@ export function folderPicker(machine, onChange) {
     o.value = r.path;
     rootSel.append(o);
   }
-  const where = el('p', 'picker-path');
+  const crumbs = el('nav', 'picker-crumbs');
+  crumbs.setAttribute('aria-label', '当前位置');
   const list = el('ul', 'picker-list');
-  list.setAttribute('role', 'listbox');
-  list.setAttribute('aria-label', '子文件夹');
-  box.append(rootSel, where, list);
+  list.setAttribute('aria-label', '文件夹内容');
+  const chosen = el('p', 'picker-chosen');
+  chosen.setAttribute('aria-live', 'polite');
+  box.append(rootSel, crumbs, list, chosen);
+  const seen = new Map();
   let rel = '';
   let seq = 0;
+  try {
+    const last = JSON.parse(localStorage.getItem(lastKey(machine.id)) || 'null');
+    if (last && machine.roots.some((r) => r.path === last.root)) { rootSel.value = last.root; rel = last.rel || ''; }
+  } catch { /* storage unavailable */ }
 
   const full = () => {
     const root = rootSel.value;
     return rel ? `${root.replace(/\/$/, '')}/${rel}` : root;
   };
+  const open = (next) => { rel = next; load(); };
+  const note = (text, cls = '') => el('li', `picker-note${cls ? ` ${cls}` : ''}`, text);
+
+  const drawCrumbs = () => {
+    crumbs.replaceChildren();
+    const parts = rel ? rel.split('/') : [];
+    if (parts.length) {
+      const up = el('button', 'picker-up');
+      up.type = 'button';
+      up.setAttribute('aria-label', '上一级');
+      up.title = '上一级';
+      up.append(icon('chevron-left', 16));
+      up.addEventListener('click', () => open(parts.slice(0, -1).join('/')));
+      crumbs.append(up);
+    }
+    const names = [rootSel.selectedOptions[0]?.textContent || rootSel.value, ...parts];
+    names.forEach((name, i) => {
+      if (i) crumbs.append(el('span', 'picker-sep', '›'));
+      const last = i === names.length - 1;
+      const b = el(last ? 'span' : 'button', last ? 'picker-crumb current' : 'picker-crumb', name);
+      if (!last) {
+        b.type = 'button';
+        b.addEventListener('click', () => open(parts.slice(0, i).join('/')));
+      } else b.setAttribute('aria-current', 'location');
+      crumbs.append(b);
+    });
+  };
+
+  const show = (d) => {
+    list.classList.remove('loading');
+    list.replaceChildren();
+    const dirs = d.entries.filter((e) => e.type === 'dir');
+    const files = d.entries.filter((e) => e.type === 'file');
+    for (const e of dirs) {
+      const li = el('li', 'picker-item');
+      const b = el('button');
+      b.type = 'button';
+      b.append(icon('folder', 16), el('span', 'picker-name', e.name), icon('chevron-right', 14));
+      b.addEventListener('click', () => open(rel ? `${rel}/${e.name}` : e.name));
+      li.append(b);
+      list.append(li);
+    }
+    for (const e of files.slice(0, MAX_FILES_SHOWN)) {
+      const li = el('li', 'picker-file');
+      li.append(icon('file', 16), el('span', 'picker-name', e.name));
+      list.append(li);
+    }
+    if (files.length > MAX_FILES_SHOWN) list.append(note(`还有 ${files.length - MAX_FILES_SHOWN} 个文件`));
+    if (!d.entries.length) list.append(note('空文件夹'));
+    chosen.replaceChildren(icon('check', 14), el('span', '', `将使用：${d.dirDisplay}`));
+    chosen.classList.remove('error');
+    onChange(full());
+    try { localStorage.setItem(lastKey(machine.id), JSON.stringify({ root: rootSel.value, rel })); } catch { /* storage unavailable */ }
+  };
+
   const load = async () => {
     const mySeq = ++seq;
-    onChange(full());
-    where.textContent = '';
-    list.replaceChildren(el('li', 'picker-note', '读取中…'));
+    const key = `${rootSel.value}|${rel}`;
+    drawCrumbs();
+    if (seen.has(key)) { show(seen.get(key)); return; }
+    onChange('');
+    // Keep the last list (dimmed) until the next arrives, so the dialog does not jump.
+    list.classList.add('loading');
+    if (!list.children.length) list.append(note('读取中…'));
+    chosen.textContent = `正在读取 ${machine.name} 上的文件夹…`;
+    chosen.classList.remove('error');
     try {
       const d = await h.api(`/api/machines/${enc(machine.id)}/tree?root=${enc(rootSel.value)}&path=${enc(rel)}`);
       if (mySeq !== seq) return;
-      where.textContent = `已选：${d.dirDisplay}`;
-      list.replaceChildren();
-      if (rel) {
-        const up = el('li', 'picker-item');
-        const b = el('button', '', '.. 上一级');
-        b.type = 'button';
-        b.addEventListener('click', () => { rel = rel.split('/').slice(0, -1).join('/'); load(); });
-        up.append(b);
-        list.append(up);
-      }
-      const dirs = d.entries.filter((e) => e.type === 'dir');
-      for (const e of dirs) {
-        const li = el('li', 'picker-item');
-        const b = el('button');
-        b.type = 'button';
-        b.append(icon('folder', 16), el('span', '', e.name));
-        b.addEventListener('click', () => { rel = rel ? `${rel}/${e.name}` : e.name; load(); });
-        li.append(b);
-        list.append(li);
-      }
-      if (!dirs.length) list.append(el('li', 'picker-note', '没有子文件夹'));
+      seen.set(key, d);
+      show(d);
     } catch (err) {
       if (mySeq !== seq || err.status === 401) return;
-      list.replaceChildren(el('li', 'picker-note error', err.message));
-      onChange('');
+      // A remembered folder that is gone: start from its allowed root instead.
+      if (err.status === 404 && rel) { open(''); return; }
+      list.classList.remove('loading');
+      const retry = el('button', 'link-btn', '重试');
+      retry.type = 'button';
+      retry.addEventListener('click', load);
+      const li = note(err.message, 'error');
+      li.append(' ', retry);
+      list.replaceChildren(li);
+      chosen.textContent = err.status === 503 ? '电脑连上后点“重试”，或在下面直接填写路径' : '可以在下面直接填写路径';
+      chosen.classList.add('error');
     }
   };
-  rootSel.addEventListener('change', () => { rel = ''; load(); });
+  rootSel.addEventListener('change', () => open(''));
   load();
   return box;
 }

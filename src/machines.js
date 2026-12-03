@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
+import { open, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { extname, join, posix } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
@@ -24,6 +24,13 @@ const MAX_ENTRIES = 1000;
 const LIST_TTL_MS = 10 * 1000;
 const STATUS_TTL_MS = 30 * 1000;
 const LIST_TIMEOUT_MS = 25 * 1000;
+// A shared SSH connection outlives the last request by this long (ControlPersist), so folders
+// opened one after another skip the handshake; we treat it as alive a little less long.
+const PERSIST_S = 120;
+const MASTER_FRESH_MS = 100 * 1000;
+// Real paths of the allowed roots, so a listing resolves only its target (each `cd` is two
+// round trips, about 0.7 s through a reverse tunnel to a PC far away).
+const REAL_ROOT_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX_BYTES = 300 * 1024 * 1024;
 const MAX_MACHINES = 20;
 const MAX_ROOTS = 10;
@@ -145,6 +152,59 @@ function relParts(raw) {
   return parts;
 }
 
+/** The connection itself failed (machine off, tunnel down, key refused), not a file operation. */
+function offline(res) {
+  return res.timedOut || res.code === 255 || res.code === -1
+    || /ssh:|connection (refused|closed|timed out|reset)|could not resolve|no route|network is unreachable|host key verification|permission denied \(|banner exchange|kex_exchange/i.test(res.stderr);
+}
+
+/**
+ * Runs a program; resolves { code, stdout, stderr, timedOut }. With `stderrFile` the program
+ * gets no pipes at all (stderr goes to that file) and the answer comes when it exits: `ssh -f`
+ * leaves a background child that would otherwise hold the pipes open for minutes.
+ */
+async function run(bin, args, { input = '', timeoutMs, stderrFile = null }) {
+  const errFd = stderrFile ? await open(stderrFile, 'w', 0o600) : null;
+  const res = await new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(bin, args, {
+        env: { ...process.env, LC_ALL: 'C.UTF-8' }, stdio: errFd ? ['ignore', 'ignore', errFd.fd] : ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: err.message });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut: code === 'timeout' });
+    };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); finish('timeout'); }, timeoutMs);
+    child.on('error', (err) => { stderr += err.message; finish(-1); });
+    if (errFd) {
+      child.on('exit', (code) => finish(code));
+      return;
+    }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (c) => { if (stdout.length < 4 * 1024 * 1024) stdout += c; });
+    child.stderr.on('data', (c) => { if (stderr.length < 64 * 1024) stderr += c; });
+    child.on('close', (code) => finish(code));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+  if (errFd) {
+    await errFd.close();
+    res.stderr += (await readFile(stderrFile, 'utf8').catch(() => '')).slice(0, 64 * 1024);
+  }
+  return res;
+}
+
 export class MachineStore {
   constructor(cfg, log = console) {
     this.cfg = cfg;
@@ -155,6 +215,12 @@ export class MachineStore {
     this.sshConfigPath = cfg.sshConfigPath || join(homedir(), '.ssh', 'config');
     this.sftpBin = cfg.sftpBin || 'sftp';
     this.sftpPrefixArgs = cfg.sftpPrefixArgs || [];
+    // null: never start a shared connection (sftp then connects on its own every time).
+    this.sshBin = cfg.sshBin === undefined ? 'ssh' : cfg.sshBin;
+    this.sshPrefixArgs = cfg.sshPrefixArgs || [];
+    this.masters = new Map();
+    this.masterAt = new Map();
+    this.realRoots = new Map();
     this.maxFile = cfg.remoteMaxBytes || 20 * 1024 * 1024;
     this.items = [];
     this.lists = new Map();
@@ -228,6 +294,7 @@ export class MachineStore {
     if (!m) throw new MachineError(404, '远程机器不存在');
     Object.assign(m, await this.validate(body, m));
     this.lists.clear();
+    this.realRoots.clear();
     this.status.delete(id);
     await this.save();
     return m;
@@ -242,42 +309,53 @@ export class MachineStore {
     return true;
   }
 
-  /** Runs one sftp batch; resolves with its output split per command. */
-  sftp(m, commands, timeoutMs = LIST_TIMEOUT_MS) {
-    return new Promise((resolve) => {
-      const args = [
-        ...this.sftpPrefixArgs, '-q', '-b', '-',
-        '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
-        // Reuse one connection for the requests that follow (folders opened one after another).
-        '-o', 'ControlMaster=auto', '-o', `ControlPath=${join(this.ctlDir, '%C')}`, '-o', 'ControlPersist=120',
-        '--', m.host,
-      ];
-      let child;
-      try {
-        child = spawn(this.sftpBin, args, { env: { ...process.env, LC_ALL: 'C.UTF-8' }, stdio: ['pipe', 'pipe', 'pipe'] });
-      } catch (err) {
-        resolve({ code: -1, stdout: '', stderr: err.message });
-        return;
-      }
-      let stdout = '';
-      let stderr = '';
-      let done = false;
-      const finish = (code) => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        resolve({ code, stdout, stderr, timedOut: code === 'timeout' });
-      };
-      const timer = setTimeout(() => { child.kill('SIGKILL'); finish('timeout'); }, timeoutMs);
-      child.stdout.setEncoding('utf8');
-      child.stderr.setEncoding('utf8');
-      child.stdout.on('data', (c) => { if (stdout.length < 4 * 1024 * 1024) stdout += c; });
-      child.stderr.on('data', (c) => { if (stderr.length < 64 * 1024) stderr += c; });
-      child.on('error', (err) => { stderr += err.message; finish(-1); });
-      child.on('close', (code) => finish(code));
-      child.stdin.on('error', () => {});
-      child.stdin.end(`${commands.join('\n')}\n`);
+  /**
+   * Runs one sftp batch; resolves with its output split per command. sftp always passes
+   * `-oControlMaster no` to ssh: it can use a shared connection but never opens one, so
+   * `master()` opens it first. Through a reverse tunnel that saves about 2 s per folder.
+   */
+  async sftp(m, commands, timeoutMs = LIST_TIMEOUT_MS) {
+    const master = await this.master(m);
+    if (master && master.code !== 0 && offline(master)) return master;
+    const res = await run(this.sftpBin, [
+      ...this.sftpPrefixArgs, '-q', '-b', '-', ...this.sshOptions(), '--', m.host,
+    ], { input: `${commands.join('\n')}\n`, timeoutMs });
+    // A failure may mean the shared connection died with the tunnel: check it next time.
+    if (res.code === 0 && this.sshBin) this.masterAt.set(m.id, Date.now());
+    else this.masterAt.delete(m.id);
+    return res;
+  }
+
+  sshOptions() {
+    return [
+      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
+      '-o', `ControlPath=${join(this.ctlDir, '%C')}`,
+    ];
+  }
+
+  /**
+   * Makes sure a shared SSH connection to the machine is up (`ssh -O check`, else a background
+   * `ssh -MNf`), at most one attempt per machine at a time. Resolves null when nothing had to be
+   * started, else the start's result; a failed start leaves sftp to connect on its own.
+   */
+  master(m) {
+    if (!this.sshBin || Date.now() - (this.masterAt.get(m.id) || 0) < MASTER_FRESH_MS) return Promise.resolve(null);
+    if (this.masters.has(m.id)) return this.masters.get(m.id);
+    const ssh = (args, timeoutMs) => run(this.sshBin, [...this.sshPrefixArgs, '-q', ...this.sshOptions(), ...args, '--', m.host], {
+      timeoutMs, stderrFile: join(this.ctlDir, `${m.id}.log`),
     });
+    const p = (async () => {
+      if ((await ssh(['-O', 'check'], 5000)).code === 0) {
+        this.masterAt.set(m.id, Date.now());
+        return null;
+      }
+      const res = await ssh(['-o', 'ControlMaster=yes', '-o', `ControlPersist=${PERSIST_S}`, '-N', '-f'], 20000);
+      if (res.code === 0) this.masterAt.set(m.id, Date.now());
+      else this.log.warn?.(`远程机器 ${m.name} 共享连接未建立：${res.stderr.trim().split('\n')[0] || res.code}`);
+      return res;
+    })().finally(() => this.masters.delete(m.id));
+    this.masters.set(m.id, p);
+    return p;
   }
 
   /** Output lines of each command of a batch (sftp echoes every command as `sftp> …`). */
@@ -293,9 +371,7 @@ export class MachineStore {
   fail(m, res) {
     const msg = (res.stderr || '').split('\n').map((s) => s.trim()).filter(Boolean);
     const first = msg[0] || '';
-    const offline = res.timedOut || res.code === 255 || res.code === -1
-      || /ssh:|connection (refused|closed|timed out|reset)|could not resolve|no route|network is unreachable|host key verification|permission denied \(|banner exchange|kex_exchange/i.test(res.stderr);
-    if (offline) {
+    if (offline(res)) {
       this.status.set(m.id, { online: false, error: res.timedOut ? '连接超时' : first.slice(0, 200), at: Date.now() });
       return new MachineError(503, `${m.name} 离线或无法连接${first && !res.timedOut ? `（${first.slice(0, 160)}）` : res.timedOut ? '（连接超时）' : ''}`, { offline: true });
     }
@@ -320,21 +396,30 @@ export class MachineStore {
   /**
    * Canonical allowed root, browse root and directory (`cd` + `pwd` on the remote side resolve
    * `..` and symlinks), then the directory's entries. `dirParts` is relative to the browse root.
+   * The two roots are resolved once per REAL_ROOT_TTL_MS; the directory every time.
    */
   async listCanonical(m, { allowed, base }, dirParts) {
     const target = joinRemote(base, dirParts.join('/'));
-    const res = await this.sftp(m, [`cd ${quote(allowed)}`, 'pwd', `cd ${quote(base)}`, 'pwd', `cd ${quote(target)}`, 'pwd', 'ls -lna']);
+    const rootKey = `${m.id}|${allowed}|${base}`;
+    const known = this.realRoots.get(rootKey);
+    const roots = known && Date.now() - known.at < REAL_ROOT_TTL_MS ? known : null;
+    const head = roots ? [] : [`cd ${quote(allowed)}`, 'pwd', `cd ${quote(base)}`, 'pwd'];
+    const res = await this.sftp(m, [...head, `cd ${quote(target)}`, 'pwd', 'ls -lna']);
     const secs = MachineStore.sections(res.stdout);
     if (res.code !== 0) throw this.fail(m, res);
     this.status.set(m.id, { online: true, at: Date.now() });
     const pwd = (s) => unescapeSftp((s?.lines.find((l) => l.startsWith('Remote working directory: ')) || '').slice('Remote working directory: '.length));
-    const allowedReal = pwd(secs[1]);
-    const rootReal = pwd(secs[3]);
-    const dirReal = pwd(secs[5]);
+    const allowedReal = roots ? roots.allowedReal : pwd(secs[1]);
+    const rootReal = roots ? roots.rootReal : pwd(secs[3]);
+    const dirReal = pwd(secs[head.length + 1]);
     if (!allowedReal || !rootReal || !dirReal) throw new MachineError(502, '远程机器的回应无法识别');
     if (!remoteWithin(rootReal, allowedReal) || !remoteWithin(dirReal, rootReal)) throw new MachineError(403, '只能查看允许的目录里的文件');
+    if (!roots) {
+      this.realRoots.set(rootKey, { allowedReal, rootReal, at: Date.now() });
+      if (this.realRoots.size > 200) this.realRoots.delete(this.realRoots.keys().next().value);
+    }
     const entries = [];
-    for (const line of secs[6]?.lines || []) {
+    for (const line of secs[head.length + 2]?.lines || []) {
       const e = parseLsLine(line);
       if (!e || e.name === '.' || e.name === '..' || e.name.includes('/')) continue;
       entries.push(e);

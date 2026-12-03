@@ -536,7 +536,7 @@ function projectLocation() {
   manual.autocomplete = 'off';
   manual.spellcheck = false;
   manual.placeholder = m.roots[0]?.display || '';
-  const label = el('label', 'field-label', '或直接填写路径');
+  const label = el('label', 'field-label', '或直接填写路径（填写后以它为准）');
   label.htmlFor = manual.id;
   ui.projectRemote.append(el('span', 'field-label', '选择文件夹'), folderPicker(m, (path) => { pickedDir = path; }), label, manual);
   ui.projectHint.textContent = `项目文件留在 ${m.name} 上，Claude 仍在服务器上运行（工作目录 projects/<名称>，放这个项目的 CLAUDE.md 和记忆），通过 ssh ${m.host} 操作这些文件。只能选设置里允许浏览的目录。`;

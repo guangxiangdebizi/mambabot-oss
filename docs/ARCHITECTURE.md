@@ -83,11 +83,14 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   the owner's own computers, each an SSH alias that must appear as a non-wildcard `Host` in the
   server's `~/.ssh/config`, plus allowed folders (absolute; Windows drives as `/D:/…`; never a
   whole drive, never under `AppData`, `.ssh` and the like). Browsing runs the system `sftp -b -`
-  (BatchMode, ConnectTimeout 8 s, `ControlMaster=auto` with sockets in `<data>/ssh-ctl`,
-  `LC_ALL=C.UTF-8`; `\ooo` escapes in names are decoded anyway). Every request canonicalises the
-  allowed root, the browse root (an allowed root or a folder inside one) and the target on the
-  remote side with `cd` + `pwd`, and refuses anything that does not stay inside (`..`, symlinked
-  folders); `ls -lna` lines are parsed by their date column (owner/group may contain spaces).
+  (BatchMode, ConnectTimeout 8 s, `LC_ALL=C.UTF-8`; `\ooo` escapes in names are decoded anyway).
+  sftp always passes `-oControlMaster no`, so a shared connection (`ssh -O check`, else a
+  background `ssh -MNf`, ControlPersist 120 s, sockets in `<data>/ssh-ctl`, its stderr in
+  `<data>/ssh-ctl/<id>.log`) is opened first, at most one attempt per machine at a time; sftp
+  then skips the handshake. Every request canonicalises the target on the remote side with
+  `cd` + `pwd`, and the allowed root and the browse root (an allowed root or a folder inside one)
+  the same way once per 10 minutes, and refuses anything that does not stay inside (`..`,
+  symlinked folders); `ls -lna` lines are parsed by their date column (owner/group may contain spaces).
   Symlinks are not listed, secret names are hidden as on this host plus `AppData`, `NTUSER.DAT*`,
   `*.ppk`, `*.ovpn`, `*.rdp`. Files are checked in the parent's listing (regular file, size ≤
   `AW_REMOTE_MAX_MB`, default 20) and copied with `get` into `<data>/machine-cache` (keyed by
