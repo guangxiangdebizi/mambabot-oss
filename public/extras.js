@@ -62,7 +62,7 @@ function until(iso) {
 const LIMIT_LABEL = {
   session: '5 小时额度', weekly_all: '每周额度（所有模型）', weekly_opus: '每周额度（Opus）', weekly_sonnet: '每周额度（Sonnet）',
 };
-const limitLabel = (l) => LIMIT_LABEL[l.kind] || (l.group === 'weekly' ? `每周额度（${l.scope || l.kind}）` : l.kind);
+const limitLabel = (l) => l.name || LIMIT_LABEL[l.kind] || (l.group === 'weekly' ? `每周额度（${l.scope || l.kind}）` : l.kind);
 
 const settings = { data: null, error: '', loading: false };
 
@@ -165,10 +165,12 @@ function renderSettings() {
     const xu = data.usage.extraUsage;
     usage.append(el('p', 'sheet-muted', data.provider === 'codex'
       ? '额度来自当前 ChatGPT 账号；此处不会修改套餐或开通独立 API 计费。'
-      : xu.enabled
+      : data.provider === 'gemini'
+      ? '额度来自当前 Google Antigravity 账号；此处不会修改套餐或开通独立 API 计费。'
+      : xu?.enabled
       ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
       : '额外用量：未开启（额度用完后会暂停，等重置，不会额外扣费）'));
-    usage.append(resetsView(data.usage.resets));
+    if (data.provider !== 'codex' && data.provider !== 'gemini') usage.append(resetsView(data.usage.resets));
   }
   body.append(usage);
 
@@ -198,7 +200,7 @@ function renderSettings() {
   about.append(dl2, el('p', 'sheet-muted', data?.provider === 'codex'
     ? '通过官方 Codex app-server 使用 ChatGPT 账号，账号与额度直接读取自 Codex。'
     : data?.provider === 'gemini'
-    ? '通过 Google 官方 Antigravity CLI 使用 Gemini。这里不显示尚未接入的套餐剩余额度。'
+    ? '通过 Google 官方 Antigravity CLI 使用 Gemini，账号套餐与额度直接读取自 Antigravity CLI。'
     : '用量和账号直接读取自 Claude Code（与终端里的 /usage 相同），读取不会调用模型，也不消耗额度。'));
   // Fixed slot so the async share list cannot land out of order across re-renders.
   const sharesSlot = el('div');
@@ -542,7 +544,8 @@ async function renderProviders(container) {
             try {
               const result = await h.api(`/api/providers/${p.id}/check`, { method: 'POST', body: {} });
               h.toast(result.availability.message);
-              renderSettings();
+              await h.reloadModels();
+              loadAccount(false);
             } catch (err) {
               check.disabled = false; check.textContent = `检查 ${label} 连接`;
               if (err.status !== 401) h.toast(err.message);
@@ -1146,16 +1149,18 @@ function renderStatusSheet() {
       dl.append(el('dt', '', '本对话累计'), el('dd', '', `${usd(cli.costUsd)}（含所有分支）`));
     }
     const recorded = branch.replies - branch.unrecorded;
-    const codexChat = data.provider === 'codex';
-    dl.append(el('dt', '', '当前分支'), el('dd', '', recorded ? (codexChat && !branch.costUsd ? `${recorded} 条回复有记录` : `${usd(branch.costUsd)}（${recorded} 条回复有记录）`) : '暂无逐条记录'));
+    const subChat = data.provider === 'codex' || data.provider === 'gemini';
+    dl.append(el('dt', '', '当前分支'), el('dd', '', recorded ? (subChat && !branch.costUsd ? `${recorded} 条回复有记录` : `${usd(branch.costUsd)}（${recorded} 条回复有记录）`) : '暂无逐条记录'));
     if (recorded) dl.append(el('dt', '', '当前分支 tokens'), el('dd', '', `输入 ${tokens(branch.inputTokens)} · 输出 ${tokens(branch.outputTokens)} · 缓存读 ${tokens(branch.cacheReadTokens)} · 缓存写 ${tokens(branch.cacheWriteTokens)}`));
     spendSec.append(dl);
     if (cli && cli.missing < cli.sessions) {
       spendSec.append(el('p', 'sheet-muted', `“本对话累计”是 Claude Code 在会话记录里记下的总数（与终端 /cost 同源）${cli.missing ? `，有 ${cli.missing} 个会话记录缺失，未计入` : ''}。`));
     }
     if (branch.unrecorded) spendSec.append(el('p', 'sheet-muted', `当前分支有 ${branch.unrecorded} 条回复生成于逐条记录上线之前，没有单独的花费，未计入“当前分支”。`));
-    spendSec.append(el('p', 'sheet-muted', codexChat
+    spendSec.append(el('p', 'sheet-muted', data.provider === 'codex'
       ? 'Codex 回复按 ChatGPT 套餐额度消耗，只记录 tokens，不折算金额。'
+      : data.provider === 'gemini'
+      ? 'Gemini 回复按 Google 套餐额度消耗，只记录 tokens，不折算金额。'
       : '金额是 Claude Code 按 API 标价折算的等价费用。用订阅账号登录时不按这个金额扣费，实际消耗看套餐额度。'));
     spendSec.append(button('查看套餐用量', 'link-btn', () => { $('status-dialog').close(); openSettings(); }));
   } else {

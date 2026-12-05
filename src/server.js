@@ -13,7 +13,7 @@ import { ConversationStore, ID_RE, pathTo, resumePlan } from './store.js';
 import { conversationWindow, messageView, sendConversationJson } from './conversation-view.js';
 import { PERMISSION_MODES, RunManager } from './runner.js';
 import { ModelCatalog } from './models.js';
-import { GeminiService, historyText } from './gemini.js';
+import { GeminiService, geminiContext, geminiSessionPlan, historyText } from './gemini.js';
 import { CodexService, codexContext, codexThreadPlan } from './codex.js';
 import { PROVIDERS, parseRuntime, runtimeId } from './runtimes.js';
 import { MAX_ATTACHMENTS, MAX_UPLOAD, UploadStore } from './uploads.js';
@@ -76,7 +76,7 @@ const REMOTE_IMAGE_MODES = ['auto', 'click'];
 const FEATURES = {
   claude: { compact: true, btw: true, context: true, commands: true },
   codex: { compact: true, btw: true, context: true, commands: false },
-  gemini: { compact: false, btw: false, context: false, commands: false },
+  gemini: { compact: false, btw: false, context: true, commands: false },
 };
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -779,8 +779,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
       for (const m of msgs) {
         if (m.role !== 'assistant' || m.status === 'running' || m.status === 'stopping') continue;
         t.replies += 1;
-        // Codex replies record tokens but no price (they count against the ChatGPT plan).
-        if (!m.usage || (m.usage.costUsd === null && m.provider !== 'codex')) { t.unrecorded += 1; continue; }
+        // Codex and Gemini replies record tokens but no price (they count against the subscription plan).
+        if (!m.usage || (m.usage.costUsd === null && m.provider !== 'codex' && m.provider !== 'gemini')) { t.unrecorded += 1; continue; }
         t.costUsd += m.usage.costUsd || 0;
         for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) t[k] += m.usage[k] || 0;
       }
@@ -806,6 +806,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
       context = last?.provider === 'codex' ? codexContext(last) : null;
       if (!context) contextError = '这个分支还没有 Codex 回复，发出一条消息后会显示';
       plan = { ok: true, resume: codexThreadPlan(conv, leaf?.id ?? null).mode !== 'new' ? {} : null };
+    } else if (rt.provider === 'gemini') {
+      const last = lastReply(conv, leaf?.id ?? null);
+      context = last?.provider === 'gemini' ? geminiContext(last) : null;
+      if (!context) contextError = '这个分支还没有 Gemini 回复，发出一条消息后会显示';
+      plan = { ok: true, resume: geminiSessionPlan(conv, leaf?.id ?? null).mode !== 'new' ? {} : null };
     } else if (rt.provider !== 'claude') {
       contextError = `${providerName(rt.provider)} 上下文统计暂不支持实时探测`;
     } else if (!plan.ok) {

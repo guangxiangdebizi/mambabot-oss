@@ -43,16 +43,21 @@ missing eligibility condition or an account ban. A failed check leaves Claude se
 Connection checks are limited to once per minute and are not run on a timer.
 
 Gemini uses ACP for streamed replies, tool events, allow/deny requests, images,
-and per-run MCP servers. Follow-up messages are queued for the next turn of the
-same running Gemini session. Stop cancels that session.
+session continuation (`session/resume`), and per-run MCP servers. Follow-up
+messages are queued for the next turn of the same running Gemini session. Stop
+cancels that session.
 
-Each Gemini reply starts a fresh session with the visible text of the selected
-chat branch. Switching back to Claude also replays that text into a fresh Claude
-session. Native hidden state and past image contents are not transferred. Attach
-an image again when the next service needs it.
+Continuing along the active branch resumes the native Gemini ACP session via
+`session/resume` without replaying history text. Branching from an earlier reply
+or switching from Claude/Codex starts a fresh Gemini session with the visible
+text of the selected branch.
 
-Gemini side questions, manual context compression, real-time context inspection,
-and subscription quota reporting are not implemented. No API billing is enabled.
+Subscription quota usage is read via `agy usage --json` (cached for 1 minute)
+and the plan tier is read from the ACP session metadata (`_meta.antigravity.tier`),
+with `AW_GEMINI_PLAN` as fallback. Per-reply token counts and context window
+usage (`usage_update`) are shown in `/status`. Side questions (`/btw`) and
+manual context compression (`/compact`) are not implemented for Gemini. No API
+billing is enabled.
 
 References:
 - https://antigravity.google/docs/faq

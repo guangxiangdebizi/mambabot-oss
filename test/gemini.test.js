@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from '../src/fsutil.js';
 import { join } from 'node:path';
-import { acpContent, geminiModels, historyText, GeminiService } from '../src/gemini.js';
+import {
+  acpContent, geminiContext, geminiModels, geminiSessionPlan, historyText, normalizeGeminiUsage, GeminiService,
+} from '../src/gemini.js';
 import { login, makeDirs, readEvents, request, startApp, textOf, finalStatus } from './helpers.js';
 
 test('ACP content conversion refuses unsupported blocks instead of dropping attachments', () => {
@@ -22,6 +24,61 @@ test('history replay follows only the selected branch', () => {
   assert.equal(historyText(conv, 'b'), 'user: root\n\nassistant: chosen');
 });
 
+test('Gemini usage normalization converts remaining fractions and drops epoch-zero reset times', () => {
+  const parsed = normalizeGeminiUsage({
+    command: {
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.767, reset_time: '2026-12-11T09:14:27Z' },
+              { id: 'gemini-5h', window: '5h', remaining_fraction: 0.895, reset_time: '2026-12-05T04:12:39Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(parsed.available, true);
+  assert.equal(parsed.limits.length, 3);
+  assert.deepEqual(parsed.limits[0], {
+    kind: 'gemini-5h', group: 'session', name: 'Gemini 5 小时额度', percent: 10, severity: 'normal', resetsAt: '2026-12-05T04:12:39.000Z',
+  });
+  assert.equal(parsed.limits[1].name, 'Gemini 每周额度');
+  assert.equal(parsed.limits[1].percent, 23);
+  assert.equal(parsed.limits[2].name, '第三方模型（Claude/GPT） 5 小时额度');
+  assert.equal(parsed.limits[2].percent, 0);
+  assert.equal(parsed.limits[2].resetsAt, null);
+  assert.deepEqual(normalizeGeminiUsage({}), { available: false, limits: [] });
+});
+
+test('Gemini session plan resumes only from the active tip and context reports percentage', () => {
+  const m = (id, parentId, extra = {}) => ({ id, parentId, role: id.startsWith('a') ? 'assistant' : 'user', ...extra });
+  const conv = {
+    tips: { 'gemini:s1': 'a2' },
+    messages: [
+      m('u1', null), m('a1', 'u1', { provider: 'gemini', geminiSessionId: 's1' }),
+      m('u2', 'a1'), m('a2', 'u2', { provider: 'gemini', geminiSessionId: 's1' }),
+      m('a3', 'u2', { provider: 'claude', sessionId: 'c1' }),
+    ],
+  };
+  assert.deepEqual(geminiSessionPlan(conv, 'a2'), { mode: 'resume', sessionId: 's1' });
+  assert.deepEqual(geminiSessionPlan(conv, 'a1'), { mode: 'new' });
+  assert.deepEqual(geminiSessionPlan(conv, 'a3'), { mode: 'new' });
+  assert.deepEqual(geminiSessionPlan(conv, null), { mode: 'new' });
+  assert.deepEqual(geminiContext({ geminiContext: { totalTokens: 2500, maxTokens: 10000 }, modelUsed: 'gemini-test-high' }), {
+    totalTokens: 2500, maxTokens: 10000, percentage: 25, model: 'gemini-test-high', categories: [],
+  });
+  assert.equal(geminiContext({}), null);
+});
+
 test('Google validation errors do not diagnose an uncompleted phone scan or an account ban', async () => {
   const dirs = await makeDirs();
   const service = new GeminiService({ configDir: dirs.configDir });
@@ -33,10 +90,18 @@ test('Google validation errors do not diagnose an uncompleted phone scan or an a
       assert.doesNotMatch(state.message, /要求完成设备验证|封禁/);
     }
     assert.equal((await service.noteFailure(new Error('403 FORBIDDEN'))).state, 'error');
+    // Ready state stays persistent across restarts.
+    await service.setAvailability('ready', 'ok');
+    await writeJsonAtomic(join(dirs.configDir, 'gemini-state.json'), {
+      state: 'ready', message: 'ok', checkedAt: new Date(Date.now() - 3600_000).toISOString(),
+    });
+    const reloaded = new GeminiService({ configDir: dirs.configDir });
+    await reloaded.load();
+    assert.equal(reloaded.availability.state, 'ready');
   } finally { await dirs.cleanup(); }
 });
 
-test('Gemini provider switching, streaming, approvals, queued followups, stop, and verification errors', async () => {
+test('Gemini provider switching, quota/tier, session resume, auto mode fallback, tool formatting, /status, and verification errors', async () => {
   const dirs = await makeDirs();
   const fixture = fileURLToPath(new URL('./fixtures/fake-gemini.mjs', import.meta.url));
   const ctx = await startApp(dirs, { geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: dirs.root, geminiEmail: 'gemini@example.test' });
@@ -51,22 +116,61 @@ test('Gemini provider switching, streaming, approvals, queued followups, stop, a
     assert.equal(switched.status, 200, switched.text);
     assert.equal(switched.json.prefs.model, 'gemini-test-high');
     assert.equal((await api('GET', '/api/models')).json.models[0].value, 'gemini-test-high');
-    assert.equal((await api('GET', '/api/account')).json.account.email, 'gemini@example.test');
+
+    const acct = (await api('GET', '/api/account')).json;
+    assert.equal(acct.account.email, 'gemini@example.test');
+    assert.equal(acct.account.plan, 'Google AI Pro');
+    assert.equal(acct.usage.available, true);
+    assert.equal(acct.usage.limits[0].name, 'Gemini 5 小时额度');
+    assert.equal(acct.usage.limits[0].percent, 11);
+
     const conv = (await api('POST', '/api/conversations', {})).json.conversation.id;
-    const send = (text) => api('POST', `/api/conversations/${conv}/messages`, { text });
+    let parentId = null;
+    const send = (text, extra = {}) => api('POST', `/api/conversations/${conv}/messages`, { text, parentId, ...extra });
     const eventsFor = async (sent, cb) => {
       assert.equal(sent.status, 201, sent.text);
-      return readEvents(ctx.port, `/api/conversations/${conv}/events?run=${sent.json.run.id}&after=0`, cookie, cb);
+      const res = await readEvents(ctx.port, `/api/conversations/${conv}/events?run=${sent.json.run.id}&after=0`, cookie, cb);
+      parentId = sent.json.assistantMessage.id;
+      return res;
     };
-    let sent = await send('hello');
-    let output = await eventsFor(sent);
-    assert.equal(textOf(output.events), 'GEMINI:hello');
-    assert.equal(finalStatus(output.events), 'done');
-    assert.equal((await api('GET', `/api/conversations/${conv}`)).json.conversation.messages.at(-1).provider, 'gemini');
 
-    sent = await send('ask permission');
+    // Default permissionMode is 'auto'; ACP lacks 'auto' and falls back to 'accept-edits' instead of failing.
+    let output = await eventsFor(await send('state'));
+    assert.match(textOf(output.events), /TURNS:1 MODE:accept-edits HAS_SYS:true FIRST:state/);
+    assert.equal(finalStatus(output.events), 'done');
+    const msg1 = (await api('GET', `/api/conversations/${conv}`)).json.conversation.messages.at(-1);
+    assert.equal(msg1.provider, 'gemini');
+    assert.equal(msg1.usage.inputTokens, 120);
+    assert.equal(msg1.usage.outputTokens, 30);
+
+    // Second turn resumes the same ACP session without replaying history text.
+    output = await eventsFor(await send('state'));
+    assert.match(textOf(output.events), new RegExp(`SID:${msg1.geminiSessionId} TURNS:2 .*FIRST:state`));
+
+    // Tool call output is extracted cleanly instead of raw JSON array.
+    output = await eventsFor(await send('tool'));
+    assert.equal(textOf(output.events), 'TOOL_OK');
+    const toolMsg = (await api('GET', `/api/conversations/${conv}`)).json.conversation.messages.at(-1);
+    const toolPart = toolMsg.parts.find((p) => p.type === 'tool');
+    assert.equal(toolPart.output, 'hello file');
+    assert.ok(toolPart.at);
+
+    // /status returns context window and accumulated token spend for Gemini.
+    const st = (await api('GET', `/api/conversations/${conv}/status`)).json;
+    assert.equal(st.provider, 'gemini');
+    assert.equal(st.hasSession, true);
+    assert.equal(st.context.maxTokens, 1048576);
+    assert.ok(st.context.totalTokens > 0);
+    assert.equal(st.spend.branch.replies, 3);
+    assert.equal(st.spend.branch.inputTokens, 360);
+
+    // Branching from an older message starts a fresh session instead of mutating the newer tip.
+    output = await eventsFor(await send('state', { parentId: msg1.id }), undefined);
+    assert.match(textOf(output.events), /TURNS:1 /);
+    assert.doesNotMatch(textOf(output.events), new RegExp(`SID:${msg1.geminiSessionId}`));
+
     let decided = false;
-    output = await eventsFor(sent, async (ev) => {
+    output = await eventsFor(await send('ask permission'), async (ev) => {
       if (ev.type === 'part' && ev.part.type === 'approval' && !decided) {
         decided = true;
         const result = await api('POST', `/api/conversations/${conv}/approvals/${ev.part.id}`, { decision: 'allow' });
@@ -75,14 +179,13 @@ test('Gemini provider switching, streaming, approvals, queued followups, stop, a
     });
     assert.equal(textOf(output.events), 'ALLOWED');
 
-    sent = await send('slow');
+    const slowSent = await send('slow');
     assert.equal((await api('POST', `/api/conversations/${conv}/followups`, { text: 'next' })).status, 201);
-    output = await eventsFor(sent);
+    output = await eventsFor(slowSent);
     assert.match(textOf(output.events), /SLOWGEMINI:next/);
     assert.equal(output.events.filter((e) => e.type === 'part' && e.part.type === 'followup').length, 1);
 
-    sent = await send('verification');
-    output = await eventsFor(sent);
+    output = await eventsFor(await send('verification'));
     assert.equal(finalStatus(output.events), 'error');
     assert.match(output.events.find((e) => e.type === 'status' && e.error).error, /VALIDATION_REQUIRED/);
 
