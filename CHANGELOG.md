@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased - Gemini: the signed-in account, and every model its plan offers
+
+- The Gemini (Antigravity CLI) runtime shows the Google account and plan the CLI is actually signed in with: the email from its saved login, the plan from the ACP session's tier. `AW_GEMINI_EMAIL` / `AW_GEMINI_PLAN` are now only a fallback.
+- It lists every model the account's plan offers, Gemini first. On Google AI Ultra that adds Claude Opus/Sonnet (and GPT when offered), each labelled with its vendor, and a reply runs on whichever one the chat picks. The connection check still runs on a Gemini model, so it never spends the plan's Claude/GPT allowance.
+
 ## Unreleased - Pinned and sortable projects, captcha hand-off on phones, limit resets
 
 - Chats can be pinned (chat menu → 置顶): pinned chats sit in their own 置顶 section at the top of the sidebar, in any order you drag them into, and pinning does not move a chat in the history. `PATCH /api/conversations/<id>` with `pinned`, `PUT /api/conversations/order`, `GET /api/conversations?pinned=1|0`.

@@ -10,7 +10,9 @@ test('ACP content conversion refuses unsupported blocks instead of dropping atta
   assert.deepEqual(acpContent('hello'), [{ type: 'text', text: 'hello' }]);
   assert.deepEqual(acpContent([{ type: 'image', source: { type: 'base64', data: 'AA==', media_type: 'image/png' } }]), [{ type: 'image', data: 'AA==', mimeType: 'image/png' }]);
   assert.throws(() => acpContent([{ type: 'document' }]), /附件/);
-  assert.deepEqual(geminiModels({ models: { availableModels: [{ modelId: 'claude-other', name: 'Other' }] } }), []);
+  const listed = geminiModels({ models: { availableModels: [{ modelId: 'claude-other', name: 'Other' }, { modelId: 'gemini-x', name: 'X' }] } });
+  assert.deepEqual(listed.map((m) => m.value), ['gemini-x', 'claude-other']);
+  assert.match(listed[1].description, /^Anthropic · /);
 });
 
 test('history replay follows only the selected branch', () => {
@@ -130,5 +132,52 @@ test('Gemini stop keeps the existing Claude route intact', async () => {
     assert.equal((await api('PUT', '/api/prefs', { provider: 'claude' })).status, 200);
     assert.equal((await api('GET', '/api/models')).json.models.some((x) => x.value === 'gemini-test-high'), false);
     assert.equal((await api('GET', '/api/providers')).json.active, 'claude');
+  } finally { await ctx.app.close(); await dirs.cleanup(); }
+});
+
+test('Gemini shows the account and plan the CLI is actually signed in with, not the env labels', async () => {
+  const dirs = await makeDirs();
+  const fixture = fileURLToPath(new URL('./fixtures/fake-gemini.mjs', import.meta.url));
+  await writeJsonAtomic(join(dirs.root, 'antigravity-cli', 'antigravity-oauth-token'),
+    { token: { access_token: 'secret-access', refresh_token: 'secret-refresh' }, auth_method: 'personal', id_token_email: 'real@example.test' });
+  const ctx = await startApp(dirs, { geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: dirs.root,
+    geminiEmail: 'stale@example.test', geminiPlan: 'Stale Plan' });
+  try {
+    const cookie = await login(ctx.port, ctx.password);
+    const api = (method, path, body) => request(ctx.port, method, path, { body, cookie });
+    const providers = (await api('GET', '/api/providers')).json.providers;
+    const g = providers.find((p) => p.id === 'gemini');
+    assert.equal(g.email, 'real@example.test');
+    assert.match(g.webUrl, /authuser=real%40example\.test/);
+    assert.equal((await api('PUT', '/api/prefs', { provider: 'gemini' })).status, 200);
+    const account = (await api('GET', '/api/account?refresh=1')).json;
+    assert.equal(account.account.email, 'real@example.test');
+    assert.equal(account.account.plan, 'Fake Starter Tier');
+    assert.doesNotMatch(JSON.stringify(account), /secret-/);
+  } finally { await ctx.app.close(); await dirs.cleanup(); }
+});
+
+test('Gemini lists every model the Antigravity plan offers and runs the chosen Claude model through it', async () => {
+  const dirs = await makeDirs();
+  const fixture = fileURLToPath(new URL('./fixtures/fake-gemini.mjs', import.meta.url));
+  const ctx = await startApp(dirs, { geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: dirs.root, geminiEmail: 'gemini@example.test' });
+  try {
+    const cookie = await login(ctx.port, ctx.password);
+    const api = (method, path, body) => request(ctx.port, method, path, { body, cookie });
+    const switched = await api('PUT', '/api/prefs', { provider: 'gemini' });
+    assert.equal(switched.status, 200, switched.text);
+    assert.equal(switched.json.prefs.model, 'gemini-test-high');
+    const models = (await api('GET', '/api/models')).json.models;
+    assert.deepEqual(models.map((m) => m.value), ['gemini-test-high', 'claude-test-high']);
+    const check = await api('POST', '/api/providers/gemini/check', {});
+    assert.equal(check.json.availability.state, 'ready', check.text);
+    const picked = await api('PUT', '/api/prefs', { provider: 'gemini', model: 'claude-test-high' });
+    assert.equal(picked.status, 200, picked.text);
+    const conv = (await api('POST', '/api/conversations', {})).json.conversation.id;
+    const sent = await api('POST', `/api/conversations/${conv}/messages`, { text: 'which model' });
+    assert.equal(sent.status, 201, sent.text);
+    const output = await readEvents(ctx.port, `/api/conversations/${conv}/events?run=${sent.json.run.id}&after=0`, cookie);
+    assert.equal(textOf(output.events), 'MODEL:claude-test-high');
+    assert.equal(finalStatus(output.events), 'done');
   } finally { await ctx.app.close(); await dirs.cleanup(); }
 });

@@ -81,10 +81,17 @@ export class AcpClient {
   }
 }
 
+const isGemini = (id) => id.startsWith('gemini-');
+// Antigravity serves several vendors' models under one Google AI plan (AI Ultra adds Claude and GPT),
+// so every model the account offers is listed, Gemini first so the default stays on Google's own models.
+const VENDORS = [[/^claude-/, 'Anthropic'], [/^(gpt-|o\d)/, 'OpenAI']];
 export function geminiModels(session) {
-  return (session.models?.availableModels || []).filter((m) => m.modelId.startsWith('gemini-')).map((m) => ({
-    value: m.modelId, resolvedModel: m.modelId, displayName: m.name || m.modelId, description: 'Google AI · Antigravity CLI', efforts: [],
-  }));
+  const list = (session.models?.availableModels || []).filter((m) => m.modelId).map((m) => {
+    const vendor = VENDORS.find(([re]) => re.test(m.modelId))?.[1];
+    return { value: m.modelId, resolvedModel: m.modelId, displayName: m.name || m.modelId,
+      description: vendor ? `${vendor} · 经 Antigravity（Google AI 套餐额度）` : 'Google AI · Antigravity CLI', efforts: [] };
+  });
+  return [...list.filter((m) => isGemini(m.value)), ...list.filter((m) => !isGemini(m.value))];
 }
 
 export function historyText(conv, parentId) {
@@ -110,8 +117,24 @@ export class GeminiService {
     this.models = [];
     this.statePath = join(cfg.configDir, 'gemini-state.json');
     this.availability = { state: 'unknown', message: '尚未检查服务器连接', checkedAt: null };
+    this.detectedEmail = '';
+    this.tier = '';
+  }
+  // The CLI's own login is the source of truth; the env labels are only a fallback.
+  get email() { return this.detectedEmail || this.cfg.geminiEmail || ''; }
+  get plan() { return this.tier || this.cfg.geminiPlan || ''; }
+  async readAccount() {
+    if (!this.cfg.geminiDir) return;
+    const saved = await readJson(join(this.cfg.geminiDir, 'antigravity-cli', 'antigravity-oauth-token'), null).catch(() => null);
+    const email = saved?.id_token_email;
+    this.detectedEmail = typeof email === 'string' && email.includes('@') ? email : '';
+  }
+  noteSession(session) {
+    const tier = session?._meta?.antigravity?.tier?.name;
+    if (typeof tier === 'string' && tier) this.tier = tier;
   }
   async load() {
+    await this.readAccount();
     const saved = await readJson(this.statePath, null);
     if (saved && ['ready', 'verification_required', 'error'].includes(saved.state)) {
       if (saved.state === 'verification_required') this.availability = { ...saved, message: VERIFICATION_STATUS };
@@ -139,7 +162,10 @@ export class GeminiService {
       } });
       try {
         await client.open();
-        const models = geminiModels(client.session);
+        this.noteSession(client.session);
+        await this.readAccount();
+        // The connection check spends a Gemini call, never the plan's Claude/GPT allowance.
+        const models = geminiModels(client.session).filter((m) => isGemini(m.value));
         const model = models.find((m) => m.value === client.session.models?.currentModelId) || models[0];
         if (!model) throw new Error('Google 没有返回 Gemini 模型');
         await client.request('session/set_model', { sessionId: client.session.sessionId, modelId: model.value });
@@ -159,10 +185,12 @@ export class GeminiService {
       const client = new AcpClient(this.cfg);
       try {
         const session = await client.open();
+        this.noteSession(session);
+        await this.readAccount();
         const models = geminiModels(session);
         if (!models.length) throw new Error('Google 没有返回可用的 Gemini 模型');
         this.models = models;
-        this.defaultModel = models.find((m) => m.value === session.models.currentModelId)?.value || models[0].value;
+        this.defaultModel = models.find((m) => m.value === session.models.currentModelId && isGemini(m.value))?.value || models[0].value;
         this.version = client.info.agentInfo?.version;
         this.fetchedAt = new Date().toISOString();
       } finally { client.close(); }
@@ -171,7 +199,7 @@ export class GeminiService {
   }
   async get({ force = false } = {}) {
     if (force || !this.fetchedAt) await this.refresh();
-    return { account: { email: this.cfg.geminiEmail || null, plan: this.cfg.geminiPlan || null, provider: 'Google · Antigravity' },
+    return { account: { email: this.email || null, plan: this.plan || null, provider: 'Google · Antigravity' },
       version: `Antigravity CLI ${this.version || ''}`, usage: { available: false, limits: [] }, fetchedAt: this.fetchedAt };
   }
 }
@@ -211,7 +239,7 @@ export class GeminiRunner {
     run.msg.geminiSessionId = session.sessionId;
     const model = opts.model;
     if (model) {
-      if (!(session.models?.availableModels || []).some((x) => x.modelId === model)) throw new Error('当前 Google 账号不支持所选 Gemini 模型');
+      if (!(session.models?.availableModels || []).some((x) => x.modelId === model)) throw new Error('当前 Google 账号不支持所选模型');
       await client.request('session/set_model', { sessionId: run.sessionId, modelId: model });
       run.translator.noteModel(model);
     }

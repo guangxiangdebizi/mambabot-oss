@@ -277,7 +277,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       ? claudeAccounts.map((a) => entry('claude', a.id, claudeAccounts.length > 1 ? `Claude · ${a.name}` : 'Claude', a.sharedHistory ? '' : '没有共享对话记录和记忆'))
       : [entry('claude', null, 'Claude', '')];
     if (configured.includes('codex')) list.push(entry('codex', null, 'Codex · ChatGPT', codex.account?.email || cfg.codexEmail || ''));
-    if (configured.includes('gemini')) list.push(entry('gemini', null, 'Gemini · Google AI', cfg.geminiEmail || ''));
+    if (configured.includes('gemini')) list.push(entry('gemini', null, 'Gemini · Google AI', gemini.email));
     return list;
   }
   runs.claudeDir = claudeDir;
@@ -1419,8 +1419,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
     if (path === '/api/providers' && method === 'GET') return sendJson(res, 200, {
       active: provider(), providers: [{ id: 'claude', name: 'Claude', active: provider() === 'claude' },
-        ...(cfg.geminiBin ? [{ id: 'gemini', name: 'Gemini · Google AI', email: cfg.geminiEmail, active: provider() === 'gemini',
-          availability: gemini.availability, webUrl: `https://gemini.google.com/app?authuser=${encodeURIComponent(cfg.geminiEmail)}` }] : []),
+        ...(cfg.geminiBin ? [{ id: 'gemini', name: 'Gemini · Google AI', email: gemini.email, active: provider() === 'gemini',
+          availability: gemini.availability, webUrl: `https://gemini.google.com/app?authuser=${encodeURIComponent(gemini.email)}` }] : []),
         ...(cfg.codexBin ? [{ id: 'codex', name: 'Codex · ChatGPT', email: codex.account?.email || cfg.codexEmail, active: provider() === 'codex',
           availability: codex.availability, webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT' }] : [])],
     });
