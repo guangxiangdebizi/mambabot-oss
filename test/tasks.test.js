@@ -166,7 +166,10 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
   assert.equal(init.json.result.serverInfo.name, 'assistant-tasks');
   assert.equal((await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, token)).status, 202);
   const list = await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, token);
-  assert.deepEqual(list.json.result.tools.map((t) => t.name), ['list_scheduled_tasks', 'create_scheduled_task', 'update_scheduled_task', 'delete_scheduled_task']);
+  assert.deepEqual(list.json.result.tools.map((t) => t.name), [
+    'list_scheduled_tasks', 'create_scheduled_task', 'update_scheduled_task', 'delete_scheduled_task',
+    'list_todos', 'add_todo', 'update_todo', 'delete_todo',
+  ]);
 
   const call = (id, name, args) => mcp({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }, token);
   const created = await call(3, 'create_scheduled_task', { name: '周报', prompt: '总结本周', cron: '0 18 * * 5' });

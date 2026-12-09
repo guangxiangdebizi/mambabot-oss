@@ -26,6 +26,7 @@ import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts } from './drafts.js';
 import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
+import { initCenter, refreshCenter } from './center.js';
 import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
@@ -237,7 +238,7 @@ const browserHooks = {
 /* ================= theme ================= */
 
 const THEMES = ['system', 'light', 'dark'];
-const THEME_LABEL = { system: '主题：跟随系统', light: '主题：浅色', dark: '主题：深色' };
+const THEME_LABEL = { system: '主题 · 自动', light: '主题 · 浅色', dark: '主题 · 深色' };
 function applyTheme(t) {
   if (t === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.dataset.theme = t;
@@ -267,6 +268,7 @@ async function showApp() {
   authed = true;
   try { state.openProjects = new Set(JSON.parse(store.get('aw.projOpen') || '[]')); } catch { /* keep none */ }
   startBrowserEvents(browserHooks);
+  refreshCenter();
   await Promise.all([loadModels(), refreshList(), loadMachines()]);
   const id = location.hash.slice(1);
   if (id) await openConversation(id);
@@ -2286,6 +2288,7 @@ $('open-tasks').addEventListener('click', () => { if (narrow.matches) setDrawer(
 $('open-monitor').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openMonitor(); });
 $('open-settings').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openSettings(); });
 $('perm-chip').addEventListener('click', () => openSettings());
+initCenter({ api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); } });
 initResizers();
 initFiles({
   api, toast, openViewer, mdImage: readerImage, machines, closeOthers: () => { closeBrowser({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },

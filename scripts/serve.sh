@@ -46,6 +46,7 @@ while :; do
     AW_REMOTE_IMAGES_FAKE_IP="${AW_REMOTE_IMAGES_FAKE_IP:-0}" AW_REMOTE_MAX_MB="${AW_REMOTE_MAX_MB:-20}" \
     AW_MONITOR="${AW_MONITOR:-1}" AW_MONITOR_INTERVAL="${AW_MONITOR_INTERVAL:-120}" \
     AW_MONITOR_EXCLUDE="${AW_MONITOR_EXCLUDE:-}" AW_MONITOR_HOSTS="${AW_MONITOR_HOSTS:-}" \
+    AW_PLANNER_URL="${AW_PLANNER_URL:-}" AW_PLANNER_TOKEN_FILE="${AW_PLANNER_TOKEN_FILE:-}" \
     "$NODE" src/server.js >>"$LOG" 2>&1
   code=$?
   echo "$(date -Is) server exited with code $code" | tee -a "$LOG"

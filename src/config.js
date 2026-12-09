@@ -86,6 +86,10 @@ export function loadConfig(overrides = {}) {
     monitorIntervalSec: Math.max(30, Number(env.AW_MONITOR_INTERVAL) || 120),
     monitorExclude: (env.AW_MONITOR_EXCLUDE || '').split(/[\s,]+/).filter(Boolean),
     monitorHosts: list(env.AW_MONITOR_HOSTS),
+    // Daily tasks (用户中心 › 每日任务): the owner's planner API and the file holding its bearer
+    // token (src/planner.js). Off when the URL is empty.
+    plannerUrl: env.AW_PLANNER_URL || '',
+    plannerTokenFile: env.AW_PLANNER_TOKEN_FILE || '',
     ...overrides,
   };
 }

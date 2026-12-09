@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-09 - v0.10.0: User center with daily tasks and a todo list that never expires
+
+- **用户中心 (User center)**: the five rows at the bottom of the sidebar (device monitor, scheduled tasks, usage and settings, theme, sign out) are now one entry, which also shows today's progress and the number of open todos (`今日 3/8 · 待办 5`). It opens one sheet with two tabs and the old entries in a compact bar at the bottom; `/todo` and `/today` open it too, and the `+` menu has it.
+- **每日任务 (Daily tasks)**: MambaBot now shows the owner's day plan from their planner service (`AW_PLANNER_URL` + `AW_PLANNER_TOKEN_FILE`, the same API the phone app uses): headline, the minimum to get done, progress, and a timeline of the day's blocks with the current one marked. Tasks are ticked off, set to started / partial / skipped, or given a note for the planner right there, and everything is written back to the planner, so phone and web always show the same day. Earlier and later days are one tap away.
+- **待办清单 (Todo list)**: todos with no date, deadline or reminder; the only state is done or not done. New items go on top, the handle reorders them, done ones fold into 已完成 and can be reopened or cleared. Claude reads and adds to the same list through the assistant-tasks MCP tools (`list_todos`, `add_todo`, `update_todo`, `delete_todo`); items it adds are marked AI 记的.
+- `src/routes-center.js` now holds the todo, daily-task and device-monitor routes; `src/server.js` is down to 588 lines.
+
 ## 2026-12-09 - v0.9.0: Interrupt-and-Steer follow-ups, multi-CLI /btw parity, multi-account Gemini & @google/gemini-cli, timestamps, and faster remote folder browsing
 
 - **Interrupt-and-Steer (`暂停/打断 = 立即发送排队或输入中的新问题`)**:

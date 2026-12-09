@@ -215,6 +215,24 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   approval waits in that chat for the owner. Each task can pin a model and an effort level
   (independently; `null` follows the owner's default, and the card shows what that resolves
   to). `list_scheduled_tasks` also returns the defaults and every model's effort levels.
+- **User center** (用户中心, `public/center.js`, `public/daily.js`, `public/todolist.js`, `public/center.css`,
+  `src/routes-center.js`): the sidebar's only bottom entry, with a one-line summary (`GET /api/center`: today's
+  done/total and open todos; refreshed on login, every 5 minutes while visible and after every change). The sheet
+  has two tabs and, below them, the old sidebar entries (scheduled tasks, device monitor, usage and settings, theme,
+  sign out), which keep their element ids so app.js wires them as before; a capture-phase click closes the sheet first.
+  - **Todo list** (`src/todos.js`, `todos.json`): items with text, an optional note and `done`; no date, deadline or
+    reminder, so nothing expires. Open items keep the owner's order (new on top, `PUT /api/todos/order` with every open
+    id; a stale order is a 409), done ones follow newest-done first; a reopened item returns to the top.
+    `GET/POST /api/todos`, `PATCH/DELETE /api/todos/<id>`, `POST /api/todos/clear-done`. The same list is on the
+    assistant-tasks MCP server (`list_todos` pre-approved; `add_todo`, `update_todo`, `delete_todo` are approval
+    cards like any change), items added there carry `by: 'claude'`.
+  - **Daily tasks** (`src/planner.js`, off unless `AW_PLANNER_URL`): a thin client of the owner's planner API, the
+    one their phone app uses: `GET /v1/day/<date>` (blocks with start/end and tasks, check-ins merged),
+    `POST /v1/checkin` (`todo|started|partial|done|skipped`, the owner's last note carried over because a check-in
+    replaces the previous one) and `POST /v1/comment`. The bearer token is read from `AW_PLANNER_TOKEN_FILE` and read
+    again once on a 401 (rotation). MambaBot stores none of it. `GET /api/daily?date=`, `POST /api/daily/{checkin,comment}`;
+    "today" is the server's local date (`TZ`). Planner errors are a 502 with the reason, never a hang (8 s timeout).
+  - The device monitor's routes (`/api/monitor*`) moved into the same route module.
 - **Sharing** (`src/shares.js`, `shares.json`): "分享" in a chat's menu stores a snapshot of
   its current branch (message text only: no attachment files, tool inputs/outputs, approval
   details or session ids) under an 18-byte random token. `/s/<token>` (`share.html`) and

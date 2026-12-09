@@ -3,6 +3,7 @@
 import { icon } from './icons.js';
 import { machinesSection } from './machines.js';
 import { openMonitor } from './monitor.js';
+import { openCenter } from './center.js';
 import { el } from './dom.js';
 import { initTasks, openTasks, stopTasksPoll, whenInZone as when } from './tasks.js';
 
@@ -883,6 +884,8 @@ const WEB_COMMANDS = [
   { name: 'cost', description: '同 /status：本对话花费', run: () => openStatus() },
   { name: 'usage', description: '查看各服务用量、重置时间和账号', run: () => openSettings() },
   { name: 'tasks', description: '查看和管理定时任务', run: () => openTasks() },
+  { name: 'todo', description: '打开待办清单（用户中心）', run: () => openCenter('todos') },
+  { name: 'today', description: '打开今天的每日任务（用户中心）', run: () => openCenter('daily') },
   { name: 'rename', description: '重命名当前对话', run: () => h.renameCurrent() },
   { name: 'browser', description: '打开云端浏览器面板', run: () => h.openBrowser() },
   { name: 'upload', description: '上传文件或图片', run: () => h.pickFiles() },
@@ -1008,6 +1011,7 @@ export function openPlusMenu(anchor) {
     { icon: 'terminal', label: '终端', run: () => h.openTerminal() },
     { icon: 'globe', label: '浏览器', run: () => h.openBrowser() },
     { icon: 'question', label: '旁路提问', run: () => h.openSide() },
+    { icon: 'user', label: '用户中心：每日任务与待办', run: () => openCenter() },
     { icon: 'clock', label: '定时任务', run: () => openTasks() },
     { icon: 'monitor', label: '设备监控', run: () => openMonitor() },
     { icon: 'collapse', label: '上下文与花费', run: () => openStatus() },

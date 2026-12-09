@@ -36,6 +36,7 @@ import {
 } from './http.js';
 import { createAccountRoutes } from './routes-account.js';
 import { createPanelRoutes } from './routes-panels.js';
+import { CENTER_PATH, createCenterRoutes } from './routes-center.js';
 import { createChatRoutes } from './routes-chat.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
@@ -351,6 +352,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const monitor = new Monitor(cfg, log, {
     localRuns: () => [...runs.active.values()].filter((r) => r.child?.pid).map((r) => ({ pid: r.child.pid, title: r.conv?.title || '' })),
   });
+  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts });
+  taskMcp.todos = center.todos;
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
     if (!done) return;
@@ -464,21 +467,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path.startsWith('/api/tasks')) return panels.tasksApi(req, res, path, method);
     if (path === '/api/projects' || path.startsWith('/api/projects/')) return panels.projectsApi(req, res, url, method);
     if (path === '/api/machines' || path.startsWith('/api/machines/')) return panels.machinesApi(req, res, url, method);
-    if (path === '/api/monitor' && method === 'GET') {
-      monitor.touch();
-      return sendJson(res, 200, { ...(await monitor.snapshot()), remoteHosts: remoteHosts.list() });
-    }
-    if (path === '/api/monitor/hidden' && method === 'POST') {
-      const body = await readBody(req);
-      if (typeof body.id !== 'string' || typeof body.hidden !== 'boolean') throw new HttpError(400, '参数错误');
-      try { await monitor.setHidden(body.id, body.hidden); } catch (err) { throw new HttpError(err.status || 400, err.message); }
-      return sendJson(res, 200, { ...(await monitor.snapshot()), remoteHosts: remoteHosts.list() });
-    }
+    if (CENTER_PATH.test(path)) return center.api(req, res, url, method);
     if (path === '/api/remote-hosts' || path.startsWith('/api/remote-hosts/')) return panels.remoteHostsApi(req, res, path, method);
-    if (path === '/api/monitor/refresh' && method === 'POST') {
-      const started = await monitor.refresh();
-      return sendJson(res, 200, { started, ...(await monitor.snapshot()) });
-    }
     if (path.startsWith('/api/terminal/')) return panels.terminalApi(req, res, path, method);
     if (path.startsWith('/api/browser')) return panels.browserApi(req, res, path, method);
     if (path === '/api/uploads' && method === 'POST') return panels.upload(req, res);
