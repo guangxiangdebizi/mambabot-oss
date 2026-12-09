@@ -22,6 +22,24 @@ test('claude accounts: names and absolute dirs; the default dir runs without CLA
   } finally {
     if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
   }
+
+  const savedTz = process.env.TZ;
+  const savedClaudeTz = process.env.AW_CLAUDE_TZ;
+  process.env.TZ = 'Asia/Shanghai';
+  delete process.env.AW_CLAUDE_TZ;
+  try {
+    assert.equal(claudeEnv(null).TZ, 'Asia/Shanghai', 'unset AW_CLAUDE_TZ keeps server TZ');
+    process.env.AW_CLAUDE_TZ = 'America/Los_Angeles';
+    assert.equal(claudeEnv(null).TZ, 'America/Los_Angeles');
+    assert.equal(claudeEnv(null, { TZ: 'UTC' }).TZ, 'UTC', 'explicit extra TZ wins');
+    process.env.AW_CLAUDE_TZ = 'system';
+    assert.equal('TZ' in claudeEnv(null), false, 'system drops server TZ to follow OS timezone');
+    process.env.AW_CLAUDE_TZ = 'HOST';
+    assert.equal('TZ' in claudeEnv(null), false, 'host drops server TZ case-insensitively');
+  } finally {
+    if (savedTz === undefined) delete process.env.TZ; else process.env.TZ = savedTz;
+    if (savedClaudeTz === undefined) delete process.env.AW_CLAUDE_TZ; else process.env.AW_CLAUDE_TZ = savedClaudeTz;
+  }
 });
 
 let dirs;

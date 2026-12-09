@@ -39,9 +39,16 @@ export function parseGeminiAccounts(value, home) {
 /**
  * Environment for a Claude CLI child. `dir` undefined leaves the server's own environment
  * alone (no accounts configured); null selects the default directory.
+ * When `AW_CLAUDE_TZ` is set, overrides (or deletes, for `system`/`host`) the server's `TZ`
+ * so scheduled tasks can stay in the owner's local time while Claude matches the host region.
  */
 export function claudeEnv(dir, extra = {}) {
   const env = { ...process.env, NO_COLOR: '1', ...extra };
+  const claudeTz = (env.AW_CLAUDE_TZ || '').trim();
+  if (!('TZ' in extra) && claudeTz) {
+    if (/^(system|host)$/i.test(claudeTz)) delete env.TZ;
+    else env.TZ = claudeTz;
+  }
   if (dir === null) delete env.CLAUDE_CONFIG_DIR;
   else if (dir) env.CLAUDE_CONFIG_DIR = dir;
   return env;

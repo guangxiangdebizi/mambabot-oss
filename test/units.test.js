@@ -243,3 +243,24 @@ test('message times: clock, day dividers and reply duration in local time', asyn
   assert.equal(elapsed(t0, undefined), '');
   assert.equal(elapsed(at(2026, 12, 3, 10), t0), '');
 });
+
+test('browser launch env: configurable language/locale and optional timezone', async () => {
+  const { browserLaunchEnv } = await import('../src/browser.js');
+  const def = browserLaunchEnv({}, ':99', '/tmp/xauth');
+  assert.equal(def.langFlag, 'zh-CN');
+  assert.equal(def.env.LANG, 'zh_CN.UTF-8');
+  assert.equal('TZ' in def.env, false);
+
+  const enUs = browserLaunchEnv({ browserLang: 'en-US', browserTz: 'America/Los_Angeles' }, ':99', '/tmp/xauth');
+  assert.equal(enUs.langFlag, 'en-US');
+  assert.equal(enUs.env.LANG, 'en_US.UTF-8');
+  assert.equal(enUs.env.TZ, 'America/Los_Angeles');
+
+  const posix = browserLaunchEnv({ browserLang: 'en_US.UTF-8' }, ':99', '/tmp/xauth');
+  assert.equal(posix.langFlag, 'en-US');
+  assert.equal(posix.env.LANG, 'en_US.UTF-8');
+
+  const shortEn = browserLaunchEnv({ browserLang: 'en' }, ':99', '/tmp/xauth');
+  assert.equal(shortEn.langFlag, 'en');
+  assert.equal(shortEn.env.LANG, 'en_US.UTF-8');
+});
