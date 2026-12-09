@@ -36,7 +36,11 @@ const MAX_MACHINES = 20;
 const MAX_ROOTS = 10;
 // Windows keeps browser profiles, credentials and app tokens under these.
 const REMOTE_HIDDEN = new Set([...HIDDEN_DIRS, 'AppData', 'Application Data', 'Local Settings', 'Cookies', '$Recycle.Bin', 'System Volume Information', '.claude']);
+const REMOTE_HIDDEN_LOWER = new Set([...REMOTE_HIDDEN].map((s) => s.toLowerCase()));
 const REMOTE_SECRET = /^(ntuser\.(dat|ini|pol).*|.*\.ppk|.*\.ovpn|.*\.rdp|.*\.kdb)$/i;
+const isDiskRoot = (p) => p === '/' || /^\/[A-Za-z]:\/$/.test(p);
+const isHiddenDir = (name) => REMOTE_HIDDEN.has(name) || REMOTE_HIDDEN_LOWER.has(String(name).toLowerCase());
+const hasHiddenSegment = (p) => String(p || '').split('/').some((s) => s && isHiddenDir(s));
 // sftp prints `ls -l` lines as: mode links owner group size month day time|year name.
 const LS_LINE = /^([-dlpscb])\S{9,10}\s+\S+\s+(.*?)\s+(\d+)\s+([A-Z][a-z]{2}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4}))\s(.+)$/;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -140,7 +144,7 @@ function lsDate(text, now) {
 
 const quote = (p) => `"${String(p).replace(/\\/g, '/').replace(/"/g, '\\"')}"`;
 const joinRemote = (dir, rel) => (rel ? posix.join(dir, rel) : dir);
-const hiddenName = (name, type) => (type === 'dir' ? REMOTE_HIDDEN.has(name) : SECRET_FILE.test(name) || REMOTE_SECRET.test(name));
+const hiddenName = (name, type) => (type === 'dir' ? isHiddenDir(name) : SECRET_FILE.test(name) || REMOTE_SECRET.test(name));
 
 /** A relative path inside a root: forward slashes, no `..`, no empty or secret segments. */
 function relParts(raw) {
@@ -224,7 +228,9 @@ export class MachineStore {
     this.maxFile = cfg.remoteMaxBytes || 20 * 1024 * 1024;
     this.items = [];
     this.lists = new Map();
+    this.browses = new Map();
     this.status = new Map();
+    this.extraRootsOf = null;
   }
 
   async load() {
@@ -274,8 +280,8 @@ export class MachineStore {
     if (!roots.length) throw new MachineError(400, '至少填写一个允许浏览的目录');
     if (roots.length > MAX_ROOTS) throw new MachineError(400, `最多 ${MAX_ROOTS} 个目录`);
     for (const r of roots) {
-      if (r === '/' || /^\/[A-Za-z]:\/$/.test(r)) throw new MachineError(400, '不能把整个磁盘设为允许浏览的目录，请选一个具体的文件夹');
-      if (r.split('/').some((s) => REMOTE_HIDDEN.has(s))) throw new MachineError(400, `${displayPath(r)} 位于含有凭据的位置，不能浏览`);
+      if (isDiskRoot(r)) throw new MachineError(400, '不能把整个磁盘设为允许浏览的目录，请选一个具体的文件夹');
+      if (hasHiddenSegment(r)) throw new MachineError(400, `${displayPath(r)} 位于含有凭据的位置，不能浏览`);
     }
     return { name, host, roots };
   }
@@ -294,6 +300,7 @@ export class MachineStore {
     if (!m) throw new MachineError(404, '远程机器不存在');
     Object.assign(m, await this.validate(body, m));
     this.lists.clear();
+    this.browses.clear();
     this.realRoots.clear();
     this.status.delete(id);
     await this.save();
@@ -387,9 +394,10 @@ export class MachineStore {
    */
   scope(m, rootPath) {
     const base = remotePath(rootPath);
-    const allowed = m.roots.find((r) => remoteWithin(base, r));
+    const allRoots = [...m.roots, ...(this.extraRootsOf?.(m.id) || [])];
+    const allowed = allRoots.find((r) => remoteWithin(base, r));
     if (!allowed) throw new MachineError(403, '这个目录不在允许浏览的范围内');
-    if (base.slice(allowed.length).split('/').some((s) => REMOTE_HIDDEN.has(s))) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
+    if (hasHiddenSegment(base.slice(allowed.length))) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
     return { allowed, base };
   }
 
@@ -432,7 +440,7 @@ export class MachineStore {
     if (!m) throw new MachineError(404, '远程机器不存在');
     const scope = this.scope(m, rootPath);
     const parts = relParts(raw);
-    if (parts.some((p) => REMOTE_HIDDEN.has(p))) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
+    if (parts.some((p) => isHiddenDir(p))) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
     const key = `${id}|${scope.base}|${parts.join('/')}`;
     const hit = this.lists.get(key);
     if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.value;
@@ -448,6 +456,157 @@ export class MachineStore {
     this.lists.set(key, { at: Date.now(), value });
     if (this.lists.size > 200) this.lists.delete(this.lists.keys().next().value);
     return value;
+  }
+
+  /**
+   * Explorer-style folder browser for picking a project directory on the remote computer.
+   * Lists drives/folders read-only (never file contents), still blocking sensitive directories
+   * and symlinks. Whole disk roots (`/` or `E:\`) can be opened to pick a subfolder inside them,
+   * but are marked `selectable: false` so a whole drive cannot become a project directory.
+   */
+  async browseDir(id, rawPath = '') {
+    const m = this.get(id);
+    if (!m) throw new MachineError(404, '远程机器不存在');
+    const trimmed = String(rawPath ?? '').trim();
+    const target = trimmed ? remotePath(trimmed) : '';
+    if (target && hasHiddenSegment(target)) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
+    const key = `${id}|${target}`;
+    const hit = this.browses.get(key);
+    if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.value;
+
+    const pwdOf = (sec) => unescapeSftp((sec?.lines.find((l) => l.startsWith('Remote working directory: ')) || '').slice('Remote working directory: '.length));
+    const machineInfo = { id: m.id, name: m.name, host: m.host };
+    let value;
+
+    if (!target || target === '/') {
+      const res = await this.sftp(m, ['pwd', 'ls -lna /']);
+      if (res.code !== 0) throw this.fail(m, res);
+      this.status.set(m.id, { online: true, at: Date.now() });
+      const secs = MachineStore.sections(res.stdout);
+      const homeRaw = pwdOf(secs[0]);
+      const home = homeRaw && !hasHiddenSegment(homeRaw) ? remotePath(homeRaw) : '';
+      const rawEntries = (secs[1]?.lines || []).map((l) => parseLsLine(l)).filter(Boolean);
+      const drives = rawEntries
+        .map((e) => e.name.match(/^\/?([A-Za-z]):$/))
+        .filter(Boolean)
+        .map((match) => match[1].toUpperCase())
+        .sort();
+      if (drives.length) {
+        value = {
+          machine: machineInfo,
+          path: '',
+          display: '此电脑',
+          parent: null,
+          parentDisplay: null,
+          selectable: false,
+          isComputer: true,
+          isWindows: true,
+          home,
+          homeDisplay: home ? displayPath(home) : '',
+          entries: drives.map((d) => ({ name: `${d}:\\`, path: `/${d}:`, display: `${d}:\\`, type: 'drive', size: null, mtime: null }))
+            .map((e) => ({ ...e, path: `${e.path}/` })),
+          truncated: false,
+        };
+      } else {
+        const dirs = rawEntries
+          .filter((e) => e.type === 'dir' && e.name !== '.' && e.name !== '..' && !e.name.includes('/') && !isHiddenDir(e.name))
+          .map((e) => ({ name: e.name, path: `/${e.name}`, display: `/${e.name}`, type: 'dir', size: null, mtime: e.mtime }))
+          .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+        value = {
+          machine: machineInfo,
+          path: '/',
+          display: '/',
+          parent: null,
+          parentDisplay: null,
+          selectable: false,
+          isComputer: false,
+          isWindows: false,
+          home,
+          homeDisplay: home ? displayPath(home) : '',
+          entries: dirs.slice(0, MAX_ENTRIES),
+          truncated: dirs.length > MAX_ENTRIES,
+        };
+      }
+    } else {
+      const res = await this.sftp(m, [`cd ${quote(target)}`, 'pwd', 'ls -lna']);
+      if (res.code !== 0) throw this.fail(m, res);
+      this.status.set(m.id, { online: true, at: Date.now() });
+      const secs = MachineStore.sections(res.stdout);
+      const dirRaw = pwdOf(secs[1]);
+      if (!dirRaw) throw new MachineError(502, '远程机器的回应无法识别');
+      const dirReal = remotePath(dirRaw);
+      if (hasHiddenSegment(dirReal)) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
+      const win = isWindowsPath(dirReal);
+      let parent = null;
+      let parentDisplay = null;
+      if (win) {
+        if (isDiskRoot(dirReal)) {
+          parent = '';
+          parentDisplay = '此电脑';
+        } else {
+          const up = posix.dirname(dirReal);
+          parent = /^\/[A-Za-z]:$/.test(up) ? `${up}/` : up;
+          parentDisplay = displayPath(parent);
+        }
+      } else if (dirReal !== '/') {
+        parent = posix.dirname(dirReal);
+        parentDisplay = displayPath(parent);
+      }
+      const shown = [];
+      for (const line of secs[2]?.lines || []) {
+        const e = parseLsLine(line);
+        if (!e || e.name === '.' || e.name === '..' || e.name.includes('/')) continue;
+        if ((e.type !== 'dir' && e.type !== 'file') || hiddenName(e.name, e.type)) continue;
+        const entryPath = joinRemote(dirReal, e.name);
+        shown.push({
+          name: e.name,
+          path: entryPath,
+          display: displayPath(entryPath),
+          type: e.type,
+          size: e.type === 'file' ? e.size : null,
+          mtime: e.mtime,
+        });
+      }
+      shown.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, 'zh-CN') : (a.type === 'dir' ? -1 : 1)));
+      value = {
+        machine: machineInfo,
+        path: dirReal,
+        display: displayPath(dirReal),
+        parent,
+        parentDisplay,
+        selectable: !isDiskRoot(dirReal),
+        isComputer: false,
+        isWindows: win,
+        entries: shown.slice(0, MAX_ENTRIES),
+        truncated: shown.length > MAX_ENTRIES,
+      };
+    }
+
+    this.browses.set(key, { at: Date.now(), value });
+    if (this.browses.size > 200) this.browses.delete(this.browses.keys().next().value);
+    return value;
+  }
+
+  /**
+   * Validates a folder chosen for a remote project: must exist on the remote machine, must not
+   * be a whole disk root, and must not sit inside a credential/system directory.
+   */
+  async resolveProjectDir(id, rawPath) {
+    const m = this.get(id);
+    if (!m) throw new MachineError(404, '远程机器不存在');
+    const target = remotePath(rawPath);
+    if (isDiskRoot(target)) throw new MachineError(400, '不能把整个磁盘设为项目目录，请选一个具体的文件夹');
+    if (hasHiddenSegment(target)) throw new MachineError(403, '这个位置可能含有凭据，不能作为项目目录');
+    const res = await this.sftp(m, [`cd ${quote(target)}`, 'pwd']);
+    if (res.code !== 0) throw this.fail(m, res);
+    this.status.set(m.id, { online: true, at: Date.now() });
+    const secs = MachineStore.sections(res.stdout);
+    const dirRaw = unescapeSftp((secs[1]?.lines.find((l) => l.startsWith('Remote working directory: ')) || '').slice('Remote working directory: '.length));
+    if (!dirRaw) throw new MachineError(502, '远程机器的回应无法识别');
+    const dirReal = remotePath(dirRaw);
+    if (isDiskRoot(dirReal)) throw new MachineError(400, '不能把整个磁盘设为项目目录，请选一个具体的文件夹');
+    if (hasHiddenSegment(dirReal)) throw new MachineError(403, '这个位置可能含有凭据，不能作为项目目录');
+    return { path: dirReal, display: displayPath(dirReal) };
   }
 
   /** Online check: the first root can be opened. Cached for a short while. */

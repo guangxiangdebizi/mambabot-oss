@@ -45,8 +45,11 @@ before(async () => {
   await mkdir(join(work, '子 目录'), { recursive: true });
   await mkdir(join(work, 'AppData', 'Local'), { recursive: true });
   await mkdir(join(fake, 'home', 'me', 'secret'), { recursive: true });
+  await mkdir(join(fake, 'home', 'me', 'other-proj'), { recursive: true });
+  await mkdir(join(fake, 'home', 'me', '$RECYCLE.BIN'), { recursive: true });
   await writeFile(join(work, '报告 一.md'), '# 标题\n\n正文');
   await writeFile(join(work, '子 目录', 'a.txt'), 'hello');
+  await writeFile(join(fake, 'home', 'me', 'other-proj', 'readme.txt'), 'outside roots');
   await writeFile(join(work, '.env'), 'TOKEN=x');
   await writeFile(join(work, 'big.bin'), Buffer.alloc(3000));
   await writeFile(join(fake, 'home', 'me', 'secret', 'key.txt'), 'nope');
@@ -130,7 +133,38 @@ test('an offline machine says so instead of spinning; remote projects warn befor
   assert.equal((await post('/api/projects', { name: 'x', machineId: off.id, remoteDir: 'D:\\Projects\\x' })).status, 503);
 
   const pc = (await get('/api/machines')).json.machines.find((m) => m.host === 'my-pc');
-  assert.equal((await post('/api/projects', { name: 'y', machineId: pc.id, remoteDir: '/home/me/secret' })).status, 403);
+  // Disk roots and credential directories cannot become project directories.
+  assert.equal((await post('/api/projects', { name: 'disk-root', machineId: pc.id, remoteDir: '/' })).status, 400);
+  assert.equal((await post('/api/projects', { name: 'cred-dir', machineId: pc.id, remoteDir: '/home/me/work/AppData' })).status, 403);
+  assert.equal((await post('/api/projects', { name: 'recycle-dir', machineId: pc.id, remoteDir: '/home/me/$RECYCLE.BIN' })).status, 403);
+
+  // Explorer-style browse: navigates from root into any non-sensitive folder, hiding credentials.
+  res = await get(`/api/machines/${pc.id}/browse`);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.selectable, false);
+  assert.ok(res.json.entries.some((e) => e.type === 'dir' && e.name === 'home'));
+  res = await get(`/api/machines/${pc.id}/browse?${q({ path: '/home/me' })}`);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json.selectable, true);
+  assert.ok(res.json.entries.some((e) => e.name === 'other-proj'));
+  assert.ok(!res.json.entries.some((e) => e.name === '$RECYCLE.BIN'));
+  assert.equal((await get(`/api/machines/${pc.id}/browse?${q({ path: '/home/me/work/AppData' })}`)).status, 403);
+
+  // A project picked outside configured roots succeeds and grants file-panel access only to that project folder.
+  res = await post('/api/projects', { name: '外部项目', machineId: pc.id, remoteDir: '/home/me/other-proj' });
+  assert.equal(res.status, 201, res.text);
+  const extProj = res.json.project;
+  assert.equal(extProj.remote.path, '/home/me/other-proj');
+  res = await get(`/api/machines/${pc.id}/tree?${q({ root: '/home/me/other-proj' })}`);
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.json.entries.map((e) => e.name), ['readme.txt']);
+  // Parent and sibling directories remain blocked by file panel scope.
+  assert.equal((await get(`/api/machines/${pc.id}/tree?${q({ root: '/home/me' })}`)).status, 403);
+  assert.equal((await get(`/api/machines/${pc.id}/tree?${q({ root: '/home/me/secret' })}`)).status, 403);
+  // Deleting the project revokes its temporary scope automatically.
+  assert.equal((await request(ctx.port, 'DELETE', `/api/projects/${extProj.id}`, { cookie })).status, 200);
+  assert.equal((await get(`/api/machines/${pc.id}/tree?${q({ root: '/home/me/other-proj' })}`)).status, 403);
+
   res = await post('/api/projects', { name: '毕业设计', machineId: pc.id, remoteDir: '/home/me/work/子 目录' });
   assert.equal(res.status, 201, res.text);
   const project = res.json.project;

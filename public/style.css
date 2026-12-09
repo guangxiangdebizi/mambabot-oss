@@ -1127,7 +1127,12 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .dialog select, .project-loc { width: 100%; min-height: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); margin-bottom: 16px; }
 .project-remote { margin-bottom: 4px; }
 .picker { margin-bottom: 12px; }
-.picker-root { margin-bottom: 6px !important; }
+.picker-bar { display: flex; gap: 6px; margin-bottom: 6px; }
+.picker-bar .picker-root { flex: 1 1 55%; min-width: 0; margin-bottom: 0 !important; }
+.picker-bar .picker-filter { flex: 1 1 45%; min-width: 0; margin-bottom: 0 !important; }
+.picker-manual { margin-top: 8px; }
+.picker-manual summary { cursor: pointer; font-size: 13px; color: var(--text-2); user-select: none; }
+.picker-manual input { margin-top: 6px; }
 .picker-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
 .picker-crumb { padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; overflow-wrap: anywhere; }
 button.picker-crumb { cursor: pointer; color: var(--accent); }

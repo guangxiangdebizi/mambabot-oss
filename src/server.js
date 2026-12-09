@@ -349,6 +349,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await projects.load();
   const machines = new MachineStore(cfg, log);
   await machines.load();
+  machines.extraRootsOf = (id) => projects.list().filter((p) => p.remote?.machineId === id).map((p) => p.remote.path);
   const monitor = new Monitor(cfg, log, {
     localRuns: () => [...runs.active.values()].filter((r) => r.child?.pid).map((r) => ({ pid: r.child.pid, title: r.conv?.title || '' })),
   });
