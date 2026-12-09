@@ -118,16 +118,17 @@ export class UploadStore {
   }
 
   /** Builds the user turn: text plus inline images, with saved paths named for Read. */
-  async buildContent(text, uploads) {
+  /** `pathOf` gives where Claude finds a file (a copy on another computer for a remote run). */
+  async buildContent(text, uploads, { pathOf = (u) => u.path } = {}) {
     if (!uploads.length) return text;
     const blocks = [];
     const notes = [];
     for (const u of uploads) {
       if (INLINE_IMAGE_TYPES.has(u.type) && u.size <= MAX_INLINE_IMAGE) {
         blocks.push({ type: 'image', source: { type: 'base64', media_type: u.type, data: (await readFile(u.path)).toString('base64') } });
-        notes.push(`- 图片 ${u.name}（已随消息附上，原文件：${u.path}）`);
+        notes.push(`- 图片 ${u.name}（已随消息附上，原文件：${pathOf(u)}）`);
       } else {
-        notes.push(`- ${u.name}（${u.type}，${u.size} 字节）：${u.path}`);
+        notes.push(`- ${u.name}（${u.type}，${u.size} 字节）：${pathOf(u)}`);
       }
     }
     const note = `\n\n[所有者上传了附件，可以用 Read 工具读取]\n${notes.join('\n')}`;

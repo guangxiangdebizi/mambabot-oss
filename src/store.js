@@ -56,6 +56,7 @@ export class ConversationStore {
       id: randomUUID(), version: 2, title: '', createdAt: now, updatedAt: now,
       settings: {
         ...(settings.provider ? { provider: settings.provider, account: settings.account || null } : {}),
+        ...(settings.machine ? { machine: settings.machine } : {}),
         model: settings.model || null, effort: settings.effort || null,
       },
       leafId: null, tips: {}, messages: [],

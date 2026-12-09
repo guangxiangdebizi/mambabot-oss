@@ -1,0 +1,265 @@
+import { el } from './dom.js';
+import { icon } from './icons.js';
+import { clock, elapsed, fullTime } from './time.js';
+
+const TOOL_LABEL = {
+  Bash: '运行命令', Read: '读取文件', Write: '写入文件', Edit: '编辑文件', MultiEdit: '编辑文件',
+  Glob: '查找文件', Grep: '搜索内容', WebFetch: '获取网页', WebSearch: '网络搜索',
+  commandExecution: '运行命令', fileChange: '修改文件', mcpToolCall: '调用工具',
+};
+
+export function timeStamp(iso, cls = 'msg-time') {
+  const text = clock(iso);
+  if (!text) return null;
+  const t = el('time', cls, text);
+  t.dateTime = iso;
+  t.title = fullTime(iso);
+  return t;
+}
+
+export function replyTime(msg) {
+  const end = msg.finishedAt;
+  const t = timeStamp(end || msg.createdAt);
+  if (!t) return null;
+  const took = end ? elapsed(msg.createdAt, end) : '';
+  if (took) t.textContent += ` · 用时 ${took}`;
+  t.title = end ? `开始：${fullTime(msg.createdAt)}\n完成：${fullTime(end)}` : `开始：${fullTime(msg.createdAt)}`;
+  return t;
+}
+
+export function runtimeDisplayName(rt) {
+  if (!rt) return 'AI 助理';
+  if (rt.machineName) return `「${rt.machineName}」上的 ${rt.provider === 'codex' ? 'Codex' : 'Claude'}`;
+  if (rt.short) return rt.short;
+  if (rt.provider === 'gemini') return (rt.name || 'Antigravity').split('·')[0].trim();
+  if (rt.provider === 'codex') return 'Codex';
+  return 'Claude';
+}
+
+export function queuedNote(part, msg, rt) {
+  if (part.sending) return '发送中…';
+  const who = runtimeDisplayName(rt);
+  const provider = rt?.provider || msg?.provider || 'claude';
+  if (msg?.parts?.some((p) => p.type === 'approval' && p.state === 'pending')) {
+    return `已排队 · 处理完授权后交给 ${who}`;
+  }
+  if (provider !== 'claude') {
+    return `已排队 · ${who} 完成本轮后接着处理（点暂停或「立即发送」可打断马上处理）`;
+  }
+  const step = [...(msg?.parts || [])].reverse().find((p) => p.type === 'tool' && p.state === 'running');
+  if (step) {
+    const mins = step.at ? Math.floor((Date.now() - new Date(step.at)) / 60000) : 0;
+    const label = TOOL_LABEL[step.name] || step.name;
+    return `已排队 · ${who} 完成「${label}${mins >= 1 ? `（已 ${mins} 分钟）` : ''}」后会看到`;
+  }
+  return `已排队 · ${who} 完成当前步骤后会看到`;
+}
+
+export function followupView(part, { queued = false, msg = null, rt = null, attachmentView } = {}) {
+  const box = el('div', `followup${queued ? ' queued' : ''}${part.undelivered ? ' undelivered' : ''}`);
+  if (part.attachments?.length && attachmentView) {
+    const files = el('div', 'user-attach');
+    for (const a of part.attachments) files.append(attachmentView(a));
+    box.append(files);
+  }
+  if (part.text) box.append(el('div', 'bubble', part.text));
+  if (!queued && !part.undelivered && !part.sending) {
+    const time = timeStamp(part.createdAt, 'followup-note msg-time');
+    if (time) box.append(time);
+  }
+  if (queued) {
+    const note = el('div', 'followup-note');
+    note.append(el('span', '', queuedNote(part, msg, rt)));
+    if (!part.sending) {
+      const nowBtn = el('button', 'link-btn', '立即发送');
+      nowBtn.type = 'button';
+      nowBtn.dataset.action = 'steer-now';
+      nowBtn.title = '打断当前回复，立即发送并处理这条消息';
+      note.append(nowBtn);
+      if (!part.stdinWritten) {
+        const backBtn = el('button', 'link-btn', '撤回改写');
+        backBtn.type = 'button';
+        backBtn.dataset.action = 'withdraw-followup';
+        backBtn.dataset.id = part.id;
+        backBtn.title = '撤回这条尚未处理的排队消息，连同附件放回输入框';
+        note.append(backBtn);
+      }
+    }
+    box.append(note);
+  }
+  if (part.undelivered) {
+    const sent = clock(part.createdAt);
+    const note = el('div', 'followup-note');
+    const txt = el('span', '', `${sent ? `${sent} · ` : ''}未送达：回复在这条消息送达前已停止`);
+    if (sent) txt.title = fullTime(part.createdAt);
+    note.append(txt);
+    const resend = el('button', 'link-btn', '立即重发');
+    resend.type = 'button';
+    resend.dataset.action = 'steer-now';
+    resend.title = '作为新的一轮消息立即发送';
+    note.append(resend);
+    if (part.text || part.attachments?.length) {
+      const b = el('button', 'link-btn', '放回输入框');
+      b.type = 'button';
+      b.dataset.action = 'refill-followup';
+      b.dataset.id = part.id || '';
+      b.dataset.text = part.text || '';
+      note.append(b);
+    }
+    box.append(note);
+  }
+  return box;
+}
+
+export function attachmentsToComposerItems(attachments = [], makeKey = () => `${Date.now()}-${Math.random()}`) {
+  return (attachments || []).filter((a) => a && a.id).map((a) => ({
+    key: makeKey(), id: a.id, name: a.name || '附件', type: a.type || 'application/octet-stream',
+    size: a.size || 0, image: Boolean(a.image), status: 'ready',
+    url: a.image ? `/api/uploads/${encodeURIComponent(a.id)}` : null,
+  }));
+}
+
+export function syncStopButton(stopBtn, { live, stopping, steerMode, hasDraft, queuedCount }) {
+  stopBtn.classList.toggle('steer', steerMode);
+  const wantIcon = steerMode ? 'steer' : 'stop';
+  if (stopBtn.dataset.icon !== wantIcon) {
+    stopBtn.dataset.icon = wantIcon;
+    stopBtn.replaceChildren(icon(wantIcon));
+  }
+  if (steerMode && queuedCount > 1 && !hasDraft) {
+    stopBtn.append(el('span', 'steer-badge', String(queuedCount)));
+  } else {
+    stopBtn.querySelector('.steer-badge')?.remove();
+  }
+  stopBtn.disabled = !live || stopping;
+  const label = stopping
+    ? (steerMode ? '正在打断并发送…' : '正在停止')
+    : steerMode
+      ? (hasDraft ? '打断当前回复并立即发送输入内容（Ctrl/⌘+Enter）' : '打断当前回复，立即发送排队的补充消息')
+      : '停止生成';
+  stopBtn.setAttribute('aria-label', label);
+  stopBtn.title = label;
+}
+
+export function createSteerController({
+  state, ui, api, toast, setError, localId, runMessage, selBody, afterStart,
+  closeStream, reloadCurrent, restoreComposer, renderAttachments, autosize, updateChrome, drafts, draftKey,
+}) {
+  let steering = false;
+
+  function putInComposer(entry) {
+    const cur = ui.input.value.trim();
+    ui.input.value = [cur, entry?.text || ''].filter(Boolean).join('\n\n');
+    const restored = attachmentsToComposerItems(entry?.attachments || [], localId);
+    if (restored.length) {
+      const seen = new Set(state.attachments.map((a) => a.id).filter(Boolean));
+      state.attachments.push(...restored.filter((a) => !seen.has(a.id)));
+      renderAttachments();
+    }
+    autosize();
+    ui.input.focus();
+  }
+
+  async function steerNow({ includeComposer = false } = {}) {
+    const conv = state.conv;
+    if (!conv?.id || steering) return;
+    if (includeComposer && state.attachments.some((a) => a.status === 'uploading')) {
+      setError(ui.composerError, '附件还在上传，请稍候');
+      return;
+    }
+    setError(ui.composerError, '');
+    const text = includeComposer ? ui.input.value.trim() : '';
+    const ready = includeComposer ? state.attachments.filter((a) => a.status === 'ready') : [];
+    const saved = includeComposer ? { text: ui.input.value, attachments: state.attachments.slice() } : null;
+    if (includeComposer && (text || ready.length)) {
+      ui.input.value = '';
+      state.attachments = [];
+      drafts.delete(draftKey(conv));
+      renderAttachments();
+      autosize();
+    }
+    steering = true;
+    const prevMsg = runMessage();
+    if (prevMsg) prevMsg.status = 'stopping';
+    updateChrome();
+    closeStream();
+    try {
+      const res = await api(`/api/conversations/${conv.id}/steer`, {
+        method: 'POST',
+        body: {
+          idemKey: localId(),
+          ...(text ? { text } : {}),
+          ...(ready.length ? { attachments: ready.map((a) => a.id) } : {}),
+          ...selBody(),
+        },
+      });
+      if (saved) for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
+      if (!res.steered) { await reloadCurrent(); return; }
+      if (prevMsg) {
+        prevMsg.status = 'stopped';
+        prevMsg.finishedAt = new Date().toISOString();
+        delete prevMsg.queued;
+        prevMsg.parts = (prevMsg.parts || []).filter((p) => !(p.type === 'followup' && p.undelivered));
+      }
+      if (state.conv?.id === conv.id) {
+        state.conv.messages.push(res.userMessage, res.assistantMessage);
+        afterStart(res);
+      } else {
+        await reloadCurrent();
+      }
+    } catch (err) {
+      if (saved) restoreComposer(saved.text, saved.attachments);
+      if (err.status !== 401) setError(ui.composerError, err.message);
+      await reloadCurrent();
+    } finally {
+      steering = false;
+      updateChrome();
+    }
+  }
+
+  async function stopOrSteer() {
+    const conv = state.conv;
+    if (!conv?.id || steering) return;
+    const asking = state.askMode === 'ask';
+    const queuedCount = (runMessage()?.queued || []).filter((q) => !q.sending).length;
+    const hasDraft = !asking && Boolean(ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready'));
+    if (!asking && (queuedCount > 0 || hasDraft)) {
+      await steerNow({ includeComposer: hasDraft });
+      return;
+    }
+    ui.stop.disabled = true;
+    try {
+      await api(`/api/conversations/${conv.id}/stop`, { method: 'POST', body: {} });
+    } catch (err) {
+      if (err.status === 409) reloadCurrent();
+      else if (err.status !== 401) setError(ui.composerError, err.message);
+    }
+  }
+
+  async function withdrawFollowup(fid) {
+    const conv = state.conv;
+    if (!conv?.id || !fid) return;
+    try {
+      const { followup } = await api(`/api/conversations/${conv.id}/followups/${fid}`, { method: 'DELETE' });
+      const msg = runMessage();
+      if (msg?.queued) msg.queued = msg.queued.filter((q) => q.id !== fid);
+      putInComposer(followup);
+      await reloadCurrent();
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  }
+
+  function refillFollowup(fid, fallbackText = '') {
+    const conv = state.conv;
+    let found = null;
+    for (const m of conv?.messages || []) {
+      if (m.role !== 'assistant') continue;
+      found = (m.parts || []).find((p) => p.type === 'followup' && p.id === fid);
+      if (found) break;
+    }
+    putInComposer(found || { text: fallbackText, attachments: [] });
+  }
+
+  return { steerNow, stopOrSteer, withdrawFollowup, refillFollowup };
+}

@@ -1,8 +1,12 @@
-// Settings (account + plan usage), scheduled tasks, the "/" command palette and the "+" menu.
+// Settings (multi-service plan usage & account), /status, sharing, "/" palette and "+" menu.
 // Everything shown here comes from the backend; nothing is invented client-side.
 import { icon } from './icons.js';
 import { machinesSection } from './machines.js';
+import { openMonitor } from './monitor.js';
 import { el } from './dom.js';
+import { initTasks, openTasks, stopTasksPoll, whenInZone as when } from './tasks.js';
+
+export { openTasks };
 
 let h = null; // hooks from app.js
 const $ = (id) => document.getElementById(id);
@@ -16,34 +20,6 @@ function button(text, cls, onClick, iconName) {
   return b;
 }
 
-/* ---------------- time formatting ---------------- */
-
-const pad = (n) => String(n).padStart(2, '0');
-function partsIn(date, tz) {
-  const f = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz || undefined, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const p = Object.fromEntries(f.formatToParts(date).map((x) => [x.type, x.value]));
-  return { y: Number(p.year), m: Number(p.month), d: Number(p.day), t: `${p.hour}:${p.minute}` };
-}
-/** Relative day + time; `tz` shows it in that zone (task times use the server's), else device time. */
-function when(iso, tz) {
-  if (!iso) return '—';
-  let a;
-  let b;
-  try {
-    a = partsIn(new Date(iso), tz);
-    b = partsIn(new Date(), tz);
-  } catch {
-    a = partsIn(new Date(iso));
-    b = partsIn(new Date());
-  }
-  const diff = Math.round((Date.UTC(a.y, a.m - 1, a.d) - Date.UTC(b.y, b.m - 1, b.d)) / 86400000);
-  if (diff === 0) return `今天 ${a.t}`;
-  if (diff === 1) return `明天 ${a.t}`;
-  if (diff === -1) return `昨天 ${a.t}`;
-  return `${a.m}月${a.d}日 ${a.t}`;
-}
 function until(iso) {
   const ms = Date.parse(iso) - Date.now();
   if (!Number.isFinite(ms)) return '';
@@ -62,32 +38,70 @@ function until(iso) {
 const LIMIT_LABEL = {
   session: '5 小时额度', weekly_all: '每周额度（所有模型）', weekly_opus: '每周额度（Opus）', weekly_sonnet: '每周额度（Sonnet）',
 };
-const limitLabel = (l) => LIMIT_LABEL[l.kind] || (l.group === 'weekly' ? `每周额度（${l.scope || l.kind}）` : l.kind);
+const limitLabel = (l) => l.name || LIMIT_LABEL[l.kind] || (l.group === 'weekly' ? `每周额度（${l.scope || l.kind}）` : l.kind || '套餐额度');
 
-const settings = { data: null, error: '', loading: false };
-
-// Built once per opening, so a half-filled machine form survives the re-renders below.
+const settings = {
+  data: null, error: '', loading: false, runtime: null, seq: 0, ctrl: null, cache: new Map(),
+  usageSlot: null, acctSlot: null, aboutSlot: null, claudeSlot: null,
+};
 let machinesSec = null;
+
+const runtimeOf = (id) => h.runtimes().find((r) => r.id === id) || null;
+function pillShortName(r) {
+  if (r.short) return r.short;
+  if (r.provider === 'claude' && !r.machine) {
+    const claudeCount = h.runtimes().filter((x) => x.provider === 'claude' && !x.machine).length;
+    return claudeCount > 1 ? r.name.replace(/^Claude\s*·\s*/, 'Claude ') : 'Claude';
+  }
+  return r.name.split('·')[0].trim();
+}
+function pillDotLevel(r) {
+  if (!r.available) return 'out';
+  const cached = settings.cache.get(r.id)?.data;
+  const limits = cached?.usage?.limits || [];
+  if (limits.some((l) => l.exhausted || (l.percent ?? 0) >= 95)) return 'out';
+  if (limits.some((l) => (l.percent ?? 0) >= 75 || l.severity === 'warning' || l.severity === 'critical')) return 'warn';
+  return cached ? 'ok' : 'unknown';
+}
 
 export function openSettings() {
   const dlg = $('settings-dialog');
-  if (!dlg.open) { dlg.showModal(); machinesSec = null; }
-  renderSettings();
-  loadAccount(false);
+  const firstOpen = !dlg.open;
+  if (firstOpen) {
+    dlg.showModal();
+    machinesSec = null;
+  }
+  settings.runtime = h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
+  buildSettingsLayout();
+  loadAccount(false, settings.runtime);
 }
 
-async function loadAccount(force) {
+async function loadAccount(force, targetRuntime = settings.runtime) {
+  const rt = targetRuntime || h.defaultRuntime() || 'claude';
+  settings.runtime = rt;
+  const my = ++settings.seq;
+  settings.ctrl?.abort();
+  const ctrl = new AbortController();
+  settings.ctrl = ctrl;
+  const hit = !force ? settings.cache.get(rt) : null;
+  settings.data = hit ? hit.data : (settings.data?.runtime === rt ? settings.data : null);
   settings.loading = true;
   settings.error = '';
-  renderSettings();
+  renderDynamicSettings();
   try {
-    settings.data = await h.api(`/api/account${force ? '?refresh=1' : ''}`);
+    const qs = `?runtime=${encodeURIComponent(rt)}${force ? '&refresh=1' : ''}`;
+    const data = await h.api(`/api/account${qs}`, { signal: ctrl.signal });
+    settings.cache.set(rt, { at: Date.now(), data });
+    if (my !== settings.seq) return;
+    settings.data = data;
   } catch (err) {
-    if (err.status === 401) return;
+    if (err.name === 'AbortError' || my !== settings.seq || err.status === 401) return;
     settings.error = err.message;
   } finally {
-    settings.loading = false;
-    renderSettings();
+    if (my === settings.seq) {
+      settings.loading = false;
+      renderDynamicSettings();
+    }
   }
 }
 
@@ -101,7 +115,6 @@ function section(title, ...extra) {
 
 const RESET_KIND = { five_hour: '5 小时', '5-hour': '5 小时', weekly: '每周', full: '全部', fable: 'Fable' };
 
-/** Limit resets (Claude Code's /limit-reset): how many are left, until when, usable now or not. */
 function resetsView(r) {
   const box = el('div', 'usage-resets');
   if (!r) {
@@ -127,83 +140,153 @@ function resetsView(r) {
   return box;
 }
 
-function renderSettings() {
+function buildSettingsLayout() {
   const body = $('settings-body');
   body.replaceChildren();
-  const { data, error, loading } = settings;
+  settings.claudeSlot = el('div');
+  settings.usageSlot = el('div');
+  const switchSlot = el('div');
+  settings.acctSlot = el('div');
+  const sharesSlot = el('div');
+  settings.aboutSlot = el('div');
+  machinesSec ||= machinesSection(section);
+
+  body.append(
+    settings.claudeSlot,
+    settings.usageSlot,
+    permissionSection(),
+    remoteImagesSection(),
+    runSection(),
+    notifySection(),
+    machinesSec,
+    switchSlot,
+    settings.acctSlot,
+    sharesSlot,
+    settings.aboutSlot,
+  );
+  renderProviders(settings.claudeSlot);
+  renderDynamicSettings();
+  renderAccountLinks(switchSlot);
+  renderSharesSection(sharesSlot);
+}
+
+/** Updates Usage, Account and About in place without rebuilding forms or jumping scroll position. */
+function renderDynamicSettings() {
+  if (!settings.usageSlot || !$('settings-dialog')?.open) return;
+  const { data, error, loading, runtime } = settings;
+  const runtimes = h.runtimes();
+  const defRt = h.defaultRuntime();
+  const selectedRt = runtimeOf(runtime) || runtimeOf(defRt) || runtimes[0] || null;
 
   const stamp = el('span', 'sheet-meta', data ? `更新于 ${when(data.fetchedAt)}` : '');
-  const refresh = button(loading ? '读取中…' : '刷新', 'link-btn', () => loadAccount(true));
+  const refresh = button(loading ? '读取中…' : '刷新', 'link-btn', () => loadAccount(true, settings.runtime));
   refresh.disabled = loading;
-  // Own request and fixed slot, like the site links below: switching must work even when the
-  // current account's CLI cannot answer.
-  const claudeSlot = el('div');
-  body.append(claudeSlot);
-  renderProviders(claudeSlot);
-  const usage = section('用量', stamp, refresh);
-  if (error) usage.append(el('p', 'sheet-error', `读取失败：${error}`));
-  if (!data && !error) usage.append(el('p', 'sheet-muted', '正在读取…'));
-  if (data && !data.usage.available) usage.append(el('p', 'sheet-muted', '暂时拿不到用量数据。'));
-  for (const l of data?.usage.limits || []) {
+  const titleName = selectedRt && runtimes.length > 1 ? `用量 · ${selectedRt.name}` : '用量';
+  const usage = section(titleName, stamp, refresh);
+
+  if (runtimes.length > 1) {
+    const bar = el('div', 'usage-switch');
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', '选择要查看额度的 AI 服务');
+    runtimes.forEach((r) => {
+      const active = r.id === (selectedRt?.id || runtime);
+      const pill = el('button', 'usage-pill');
+      pill.type = 'button';
+      pill.setAttribute('role', 'tab');
+      pill.setAttribute('aria-selected', String(active));
+      pill.tabIndex = active ? 0 : -1;
+      pill.dataset.runtime = r.id;
+      const dot = el('span', 'pill-dot');
+      dot.dataset.level = pillDotLevel(r);
+      dot.setAttribute('aria-hidden', 'true');
+      pill.append(dot, el('span', 'pill-label', pillShortName(r)));
+      if (r.id === defRt) {
+        const tag = el('span', 'pill-tag', '默认');
+        tag.title = '新对话默认使用的服务';
+        pill.append(tag);
+      }
+      pill.addEventListener('click', () => {
+        if (settings.runtime !== r.id) loadAccount(false, r.id);
+      });
+      bar.append(pill);
+    });
+    bar.addEventListener('keydown', (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const tabs = [...bar.querySelectorAll('[role="tab"]')];
+      const idx = tabs.indexOf(document.activeElement);
+      if (idx < 0) return;
+      e.preventDefault();
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (idx + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+      tabs[next].focus();
+      tabs[next].click();
+    });
+    usage.append(bar);
+  }
+
+  const panel = el('div', 'usage-panel');
+  panel.setAttribute('aria-busy', String(loading));
+  if (data?.machineName) panel.append(el('p', 'sheet-muted', `这是「${data.machineName}」上登录的账号和额度；这个服务的回复在那台电脑上运行。`));
+  if (error) panel.append(el('p', 'sheet-error', `读取失败：${error}`));
+  if (!data && !error) panel.append(el('p', 'sheet-muted', '正在读取…'));
+  if (data && !data.usage?.available) panel.append(el('p', 'sheet-muted', '当前服务暂未返回配额明细。'));
+  for (const l of data?.usage?.limits || []) {
     const row = el('div', 'usage-row');
     const top = el('div', 'usage-top');
-    top.append(el('span', 'usage-name', limitLabel(l)), el('span', 'usage-pct', l.percent === null ? '—' : `已用 ${l.percent}%`));
-    const bar = el('div', 'usage-bar');
-    bar.setAttribute('role', 'progressbar');
-    bar.setAttribute('aria-label', limitLabel(l));
-    bar.setAttribute('aria-valuemin', '0');
-    bar.setAttribute('aria-valuemax', '100');
-    bar.setAttribute('aria-valuenow', String(l.percent ?? 0));
+    const label = limitLabel(l);
+    top.append(el('span', 'usage-name', label), el('span', 'usage-pct', l.percent === null ? '—' : `已用 ${l.percent}%`));
+    const pBar = el('div', 'usage-bar');
+    pBar.setAttribute('role', 'progressbar');
+    pBar.setAttribute('aria-label', label);
+    pBar.setAttribute('aria-valuemin', '0');
+    pBar.setAttribute('aria-valuemax', '100');
+    pBar.setAttribute('aria-valuenow', String(l.percent ?? 0));
     const fill = el('span', `usage-fill${(l.percent ?? 0) >= 90 || l.severity === 'critical' ? ' crit' : (l.percent ?? 0) >= 75 || l.severity === 'warning' ? ' warn' : ''}`);
     fill.style.width = `${l.percent ?? 0}%`;
-    bar.append(fill);
-    row.append(top, bar);
+    pBar.append(fill);
+    row.append(top, pBar);
     if (l.resetsAt) row.append(el('p', 'usage-reset', `${when(l.resetsAt)} 重置（${until(l.resetsAt)}）`));
-    usage.append(row);
+    else if (l.idle) row.append(el('p', 'usage-reset', '尚未开始计时（首次调用后开启 5 小时窗口）'));
+    panel.append(row);
   }
-  if (data?.usage.available) {
-    const xu = data.usage.extraUsage;
-    usage.append(el('p', 'sheet-muted', data.provider === 'codex'
-      ? '额度来自当前 ChatGPT 账号；此处不会修改套餐或开通独立 API 计费。'
-      : xu.enabled
-      ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
-      : '额外用量：未开启（额度用完后会暂停，等重置，不会额外扣费）'));
-    usage.append(resetsView(data.usage.resets));
+  if (data?.usage?.available) {
+    const xu = data.usage.extraUsage || {};
+    if (data.provider === 'gemini') {
+      panel.append(el('p', 'sheet-muted', '额度来自当前 Google AI（Antigravity）套餐，各模型组共享各自的 5 小时与每周窗口；查询配额不调用模型。'));
+    } else if (data.provider === 'codex') {
+      panel.append(el('p', 'sheet-muted', '额度来自当前 ChatGPT 账号；此处不会修改套餐或开通独立 API 计费。'));
+    } else {
+      panel.append(el('p', 'sheet-muted', xu.enabled
+        ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
+        : '额外用量：未开启（额度用完后会暂停，等重置，不会额外扣费）'));
+      panel.append(resetsView(data.usage.resets));
+    }
   }
-  body.append(usage);
+  usage.append(panel);
+  settings.usageSlot.replaceChildren(usage);
 
-  body.append(permissionSection(), remoteImagesSection(), runSection(), notifySection());
-  machinesSec ||= machinesSection(section);
-  body.append(machinesSec);
-
-  // Own request and fixed slot: switching must still work when this account's CLI cannot answer.
-  const switchSlot = el('div');
-  body.append(switchSlot);
-  renderAccountLinks(switchSlot);
-
-  const acct = section('账号');
+  const acct = section(selectedRt && runtimes.length > 1 ? `账号 · ${pillShortName(selectedRt)}` : '账号');
   const dl = el('dl', 'kv');
   const kv = (k, v) => { if (v) dl.append(el('dt', '', k), el('dd', '', v)); };
-  kv('邮箱', data?.account.email);
-  kv('套餐', data?.account.plan);
-  kv('组织', data?.account.organization);
+  kv('邮箱', data?.account?.email);
+  kv('套餐', data?.account?.plan);
+  kv('组织', data?.account?.organization);
   if (dl.children.length) acct.append(dl);
-  else acct.append(el('p', 'sheet-muted', data ? '没有账号信息' : '正在读取…'));
-  body.append(acct);
+  else acct.append(el('p', 'sheet-muted', data ? '当前账号尚未登录或未公开账号信息' : '正在读取…'));
+  settings.acctSlot.replaceChildren(acct);
 
   const about = section('关于');
   const dl2 = el('dl', 'kv');
-  if (data?.version) dl2.append(el('dt', '', data.provider === 'codex' ? 'Codex CLI' : data.provider === 'gemini' ? 'Google CLI' : 'Claude Code'), el('dd', '', data.version));
+  if (data?.version) {
+    const cliName = data.provider === 'codex' ? 'Codex CLI' : data.provider === 'gemini' ? 'Antigravity CLI' : 'Claude Code';
+    dl2.append(el('dt', '', cliName), el('dd', '', data.version));
+  }
   dl2.append(el('dt', '', '网址'), el('dd', '', location.host));
   about.append(dl2, el('p', 'sheet-muted', data?.provider === 'codex'
     ? '通过官方 Codex app-server 使用 ChatGPT 账号，账号与额度直接读取自 Codex。'
     : data?.provider === 'gemini'
-    ? '通过 Google 官方 Antigravity CLI 使用 Gemini。这里不显示尚未接入的套餐剩余额度。'
+    ? '通过 Google 官方 Antigravity CLI 接入 Google AI 套餐（含 Gemini 及套餐内模型），账号与实时配额直接读取自 CLI，不消耗额度。'
     : '用量和账号直接读取自 Claude Code（与终端里的 /usage 相同），读取不会调用模型，也不消耗额度。'));
-  // Fixed slot so the async share list cannot land out of order across re-renders.
-  const sharesSlot = el('div');
-  body.append(sharesSlot, about);
-  renderSharesSection(sharesSlot);
+  settings.aboutSlot.replaceChildren(about);
 }
 
 /* ================= notifications ================= */
@@ -214,10 +297,6 @@ function notifyEnabled() {
   try { return localStorage.getItem(NOTIFY_KEY) === '1'; } catch { return false; }
 }
 
-/**
- * Called when a reply finishes or needs approval. Only while the page is in the background:
- * marks the tab title and, if the owner turned it on, shows a system notification.
- */
 export function notify(text) {
   if (document.visibilityState === 'visible') return;
   if (!document.title.startsWith('● ')) document.title = `● ${document.title}`;
@@ -264,7 +343,6 @@ function notifySection() {
 
 /* ================= Markdown export ================= */
 
-/** Downloads the chat's current branch as Markdown (text, shown/attached file names). */
 export async function exportMarkdown(id) {
   let conv;
   try {
@@ -279,7 +357,8 @@ export async function exportMarkdown(id) {
   const title = conv.title || '新对话';
   const out = [`# ${title}`, '', `导出于 ${new Date().toLocaleString('zh-CN', { hour12: false })}`, ''];
   for (const m of path) {
-    out.push(m.role === 'user' ? '## 我' : '## Claude', '');
+    const who = m.role === 'user' ? '我' : (m.provider === 'codex' ? 'Codex' : m.provider === 'gemini' ? 'Antigravity' : 'Claude');
+    out.push(`## ${who}`, '');
     for (const a of m.attachments || []) out.push(`> 附件：${a.name}`);
     for (const p of m.parts) {
       if (p.type === 'text' && p.text) out.push(p.text, '');
@@ -394,7 +473,7 @@ function remoteImagesSection() {
 
 /* ================= concurrency ================= */
 
-const PER_RUN_MB = 400; // observed ~300–400 MB per Claude Code process on this host
+const PER_RUN_MB = 400;
 
 function runSection() {
   const sec = section('同时进行的回复');
@@ -431,32 +510,10 @@ function runSection() {
   return sec;
 }
 
-/* ================= model labels ================= */
-
-const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
-const runtimeOf = (id) => h.runtimes().find((r) => r.id === id) || null;
-const taskRuntime = (t) => (t?.provider ? (t.provider === 'claude' && t.account ? `claude:${t.account}` : t.provider) : null);
-const findModel = (value, rt = null) => (rt ? runtimeOf(rt)?.models || [] : h.models()).find((m) => m.value === value) || null;
-
-/** What a task will actually run with; null model/effort follow its service's default. */
-function selText(model, effort, rt = null) {
-  const r = rt ? runtimeOf(rt) : null;
-  const def = r ? r.defaultModel : h.prefs();
-  const m = findModel(model || def?.model || 'default', rt);
-  const name = m?.displayName || model || def?.model || 'default';
-  const eff = effort || (model ? null : def?.effort);
-  const effText = eff ? (EFFORT_LABEL[eff] || eff) : '模型默认强度';
-  const where = r && h.runtimes().length > 1 ? `${r.name} · ` : '';
-  if (model) return `${where}${name} · ${effText}`;
-  if (effort) return `${where}默认模型（当前 ${name}）· ${effText}`;
-  return `${where}跟随默认（当前 ${name} · ${effText}）`;
-}
-
 /* ================= sharing ================= */
 
 const shareUrl = (token) => `${location.origin}/s/${token}`;
 
-/** Create / copy / refresh / revoke the read-only link of one conversation. */
 export async function openShare(convId) {
   const dlg = $('share-dialog');
   const body = $('share-body');
@@ -514,6 +571,7 @@ export async function openShare(convId) {
 }
 
 async function renderProviders(container) {
+  container.replaceChildren();
   try {
     const { providers, active } = await h.api('/api/providers');
     if (providers.length > 1) {
@@ -525,24 +583,27 @@ async function renderProviders(container) {
         const opt = el('label', 'perm-opt');
         const input = el('input');
         input.type = 'radio'; input.name = 'ai-provider'; input.value = p.id; input.checked = p.active;
-        input.disabled = Boolean(p.availability && p.availability.state !== 'ready');
+        input.disabled = p.remote ? !p.remote.available && !p.active : Boolean(p.availability && !['ready', 'unknown'].includes(p.availability.state));
         input.dataset.available = String(!input.disabled);
         const text = el('span', 'perm-text');
-        text.append(el('span', 'perm-label', p.name), el('span', 'perm-desc', p.email || '保留现有 Claude 账号'));
+        const desc = p.remote && !p.remote.available ? p.remote.message || '暂不可用' : p.email || '本机已登录账号';
+        text.append(el('span', 'perm-label', p.name), el('span', 'perm-desc', desc));
         opt.append(input, text); group.append(opt);
         if (p.availability) {
-          const status = el('p', 'sheet-muted', p.availability.message);
-          status.setAttribute('role', 'status');
-          group.append(status);
+          const st = el('p', 'sheet-muted', p.availability.message);
+          st.setAttribute('role', 'status');
+          group.append(st);
           const actions = el('div', 'sheet-section-head');
-          const label = p.id === 'codex' ? 'Codex' : 'Gemini';
+          const label = p.id === 'codex' ? 'Codex' : 'Antigravity';
           const check = button(`检查 ${label} 连接`, 'link-btn', async () => {
             check.disabled = true;
             check.textContent = '检查中…';
             try {
               const result = await h.api(`/api/providers/${p.id}/check`, { method: 'POST', body: {} });
               h.toast(result.availability.message);
-              renderSettings();
+              await h.reloadModels();
+              renderProviders(container);
+              renderDynamicSettings();
             } catch (err) {
               check.disabled = false; check.textContent = `检查 ${label} 连接`;
               if (err.status !== 401) h.toast(err.message);
@@ -556,22 +617,23 @@ async function renderProviders(container) {
           if (!input.checked) return;
           group.querySelectorAll('input').forEach((x) => { x.disabled = true; });
           try {
-            const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: { provider: p.id } });
+            const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: p.machine ? { runtime: p.id } : { provider: p.id } });
             h.setPrefs(prefs);
             await h.reloadModels();
             h.toast(`新对话将默认使用 ${p.name}；已有对话和定时任务不变`);
-            loadAccount(false);
+            await renderProviders(container);
+            loadAccount(false, h.defaultRuntime());
           } catch (err) {
             input.checked = false;
             const old = group.querySelector(`input[value="${CSS.escape(active)}"]`);
             if (old) old.checked = true;
             group.querySelectorAll('input').forEach((x) => { x.disabled = x.dataset.available !== 'true'; });
             if (err.status !== 401) h.toast(err.message);
-            loadAccount(false);
+            renderDynamicSettings();
           }
         });
       }
-      sec.append(group, el('p', 'sheet-muted', '这里只决定新对话从哪个服务开始。每个对话、每个定时任务都固定在自己的服务和账号上，切换这里不会改动它们，正在进行的回复也不受影响。要让某个对话换服务，在对话顶部的模型菜单里改，只影响那一个对话；跨服务续聊时会把当前分支的可见文字带过去。Codex 支持旁路提问和上下文压缩，Gemini 暂不支持。'));
+      sec.append(group, el('p', 'sheet-muted', '这里只决定新对话从哪个服务开始。每个对话、每个定时任务都固定在自己的服务和账号上，切换这里不会改动它们。想查看其他服务的实时配额，直接点下方“用量”里的服务胶囊即可，不用切默认服务。'));
       container.append(sec);
     }
   } catch { /* Older servers only have Claude accounts. */ }
@@ -598,16 +660,18 @@ async function renderClaudeAccounts(container) {
     r.value = a.id;
     r.checked = a.active;
     const text = el('span', 'perm-text');
-    text.append(el('span', 'perm-label', a.name), el('span', 'perm-desc', a.sharedHistory
-      ? a.id : `${a.id}：没有共享对话记录和记忆，用它续聊旧对话时会把可见文字带过去`));
+    const desc = [a.email, a.plan, a.sharedHistory ? '共享对话记录和记忆' : '独立对话记录（跨号续聊会附带可见文字）'].filter(Boolean).join(' · ');
+    text.append(el('span', 'perm-label', a.name), el('span', 'perm-desc', desc));
     opt.append(r, text);
     r.addEventListener('change', async () => {
       if (!r.checked) return;
       group.querySelectorAll('input').forEach((x) => { x.disabled = true; });
       try {
         await h.api('/api/prefs', { method: 'PUT', body: { claudeAccount: a.id } });
+        await h.reloadModels();
         h.toast(`新的 Claude 对话将默认使用“${a.name}”；已有对话和定时任务不变`);
-        loadAccount(false);
+        await renderProviders(container);
+        loadAccount(false, `claude:${a.id}`);
       } catch (err) {
         if (err.status !== 401) h.toast(err.message);
         group.querySelectorAll('input').forEach((x) => { x.disabled = false; });
@@ -617,7 +681,7 @@ async function renderClaudeAccounts(container) {
     });
     group.append(opt);
   }
-  sec.append(group, el('p', 'sheet-muted', '都是你自己的 Claude 账号，各自用 claude 的 /login 登录，共用同一份记忆和对话记录。这里只决定新对话用哪个账号；已有对话和定时任务各自保持原来的账号，可在对话的模型菜单里单独改。下面的用量和账号信息显示的是默认账号。'));
+  sec.append(group, el('p', 'sheet-muted', '只显示已实际登录的 Claude 账号。这里只决定新对话用哪个账号；已有对话和定时任务各自保持原来的账号。'));
   container.append(sec);
 }
 
@@ -678,369 +742,6 @@ async function renderSharesSection(container) {
   sec.append(ul);
 }
 
-/* ================= scheduled tasks ================= */
-
-const tasks = { list: [], timezone: '', view: 'list', editing: null, error: '', poll: null, loaded: false };
-const zoneLabel = () => ({ 'Asia/Shanghai': '北京时间', 'Asia/Chongqing': '北京时间', 'Asia/Hong_Kong': '香港时间' }[tasks.timezone] || tasks.timezone || '服务器时区');
-
-export function openTasks() {
-  const dlg = $('tasks-dialog');
-  tasks.view = 'list';
-  if (!dlg.open) dlg.showModal();
-  renderTasks();
-  loadTasks();
-  clearInterval(tasks.poll);
-  tasks.poll = setInterval(() => { if (tasks.view === 'list') loadTasks(); }, 15000);
-}
-
-async function loadTasks() {
-  try {
-    const data = await h.api('/api/tasks');
-    tasks.list = data.tasks;
-    tasks.timezone = data.timezone;
-    tasks.error = '';
-    tasks.loaded = true;
-  } catch (err) {
-    if (err.status === 401) return;
-    tasks.error = err.message;
-  }
-  if (tasks.view === 'list') renderTasks();
-}
-
-async function taskAction(fn, okText) {
-  try {
-    const data = await fn();
-    if (data?.tasks) tasks.list = data.tasks;
-    if (okText) h.toast(okText);
-  } catch (err) {
-    if (err.status !== 401) h.toast(err.message);
-  }
-  renderTasks();
-}
-
-function renderTasks() {
-  const body = $('tasks-body');
-  body.replaceChildren();
-  if (tasks.view === 'form') { body.append(taskForm(tasks.editing)); return; }
-
-  const bar = el('div', 'tasks-bar');
-  bar.append(el('p', 'sheet-muted', `按服务器时间（${zoneLabel()}）运行。任务里需要授权的操作，仍会在对应对话里等你确认。`));
-  bar.append(button('新建任务', 'btn btn-primary btn-sm', () => { tasks.view = 'form'; tasks.editing = null; renderTasks(); }, 'plus'));
-  body.append(bar);
-  if (tasks.error) body.append(el('p', 'sheet-error', tasks.error));
-  if (!tasks.loaded) {
-    if (!tasks.error) body.append(el('p', 'sheet-muted', '正在读取…'));
-    return;
-  }
-  if (!tasks.list.length) {
-    const empty = el('div', 'tasks-empty');
-    empty.append(el('p', 'sheet-h', '还没有定时任务'), el('p', 'sheet-muted', '可以在这里新建，也可以直接对助理说“每天早上 9 点帮我……”，它会创建任务并请你确认。'));
-    body.append(empty);
-    return;
-  }
-  const list = el('ul', 'task-list');
-  for (const t of tasks.list) list.append(taskCard(t));
-  body.append(list);
-}
-
-function taskCard(t) {
-  const li = el('li', `task-card${t.enabled ? '' : ' off'}`);
-  const head = el('div', 'task-head');
-  head.append(el('span', 'task-name', t.name));
-  if (t.createdBy === 'claude') head.append(el('span', 'task-badge', '助理创建'));
-  const sw = el('button', 'switch');
-  sw.type = 'button';
-  sw.setAttribute('role', 'switch');
-  sw.setAttribute('aria-checked', String(t.enabled));
-  sw.setAttribute('aria-label', `${t.enabled ? '停用' : '启用'}「${t.name}」`);
-  sw.addEventListener('click', () => taskAction(() => h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body: { enabled: !t.enabled } }), t.enabled ? '已停用' : '已启用'));
-  head.append(sw);
-
-  const sched = el('p', 'task-sched');
-  sched.append(icon('clock', 14), el('span', '', t.scheduleText));
-  if (t.enabled && t.nextRunAt) sched.append(el('span', 'task-next', `下次 ${when(t.nextRunAt, tasks.timezone)}`));
-  if (!t.enabled) sched.append(el('span', 'task-next', '已停用'));
-  const prompt = el('p', 'task-prompt', t.prompt);
-
-  const meta = el('div', 'task-meta');
-  if (t.lastRunAt) {
-    const status = t.lastStatus === 'failed' ? `上次 ${when(t.lastRunAt, tasks.timezone)} 未能运行：${t.lastError || '未知原因'}` : `上次 ${when(t.lastRunAt, tasks.timezone)} 已运行`;
-    meta.append(el('span', t.lastStatus === 'failed' ? 'task-fail' : '', status));
-    if (t.lastConversationId && t.lastStatus !== 'failed') {
-      meta.append(button('查看对话', 'link-btn', () => { $('tasks-dialog').close(); h.openConversation(t.lastConversationId); }));
-    }
-  } else {
-    meta.append(el('span', '', '还没有运行过'));
-  }
-  meta.append(el('span', '', t.target === 'same' ? '· 写入同一个对话' : '· 每次新建对话'));
-  const modelLine = el('p', 'task-model', `模型：${selText(t.model, t.effort, taskRuntime(t))}`);
-
-  const actions = el('div', 'task-actions');
-  actions.append(
-    button('编辑', 'btn btn-ghost btn-sm', () => { tasks.view = 'form'; tasks.editing = t; renderTasks(); }, 'pencil'),
-    button('立即运行', 'btn btn-ghost btn-sm', () => taskAction(() => h.api(`/api/tasks/${t.id}/run`, { method: 'POST', body: {} }), '已开始运行'), 'arrow-up'),
-    button('让助理修改', 'btn btn-ghost btn-sm', () => {
-      $('tasks-dialog').close();
-      h.newChat();
-      h.setComposer(`请帮我修改定时任务「${t.name}」（id: ${t.id}）：`);
-    }, 'edit'),
-    button('删除', 'btn btn-ghost btn-sm danger-text', async () => {
-      if (!(await h.confirm('删除定时任务？', `将删除“${t.name}”，之后不会再运行。已产生的对话会保留。`))) return;
-      taskAction(() => h.api(`/api/tasks/${t.id}`, { method: 'DELETE' }), '已删除');
-    }, 'trash'),
-  );
-  li.append(head, sched, modelLine, prompt, meta, actions);
-  return li;
-}
-
-/* ---- schedule builder: friendly modes that compile to a 5-field cron ---- */
-
-const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['cron', '自定义']];
-const DAYS = [['1', '一'], ['2', '二'], ['3', '三'], ['4', '四'], ['5', '五'], ['6', '六'], ['0', '日']];
-
-function fromCron(cron) {
-  const p = String(cron || '').split(' ');
-  const s = { mode: 'daily', time: '09:00', days: ['1'], every: 30, unit: 'm', cron: cron || '0 9 * * *' };
-  if (p.length !== 5) return s;
-  const [mi, hr, dom, mon, dow] = p;
-  const num = (x) => /^\d+$/.test(x);
-  if (num(mi) && num(hr) && dom === '*' && mon === '*') {
-    s.time = `${pad(hr)}:${pad(mi)}`;
-    if (dow === '*') return { ...s, mode: 'daily' };
-    if (dow === '1-5') return { ...s, mode: 'weekdays' };
-    if (/^[0-7](,[0-7])*$/.test(dow)) return { ...s, mode: 'weekly', days: dow.split(',').map((d) => String(Number(d) % 7)) };
-  }
-  const em = mi.match(/^\*\/(\d+)$/);
-  if (em && hr === '*' && dom === '*' && mon === '*' && dow === '*') return { ...s, mode: 'interval', every: Number(em[1]), unit: 'm' };
-  const eh = hr.match(/^\*\/(\d+)$/);
-  if (mi === '0' && eh && dom === '*' && mon === '*' && dow === '*') return { ...s, mode: 'interval', every: Number(eh[1]), unit: 'h' };
-  return { ...s, mode: 'cron' };
-}
-
-function toCron(s) {
-  const [hh, mm] = (s.time || '09:00').split(':').map(Number);
-  switch (s.mode) {
-    case 'daily': return `${mm} ${hh} * * *`;
-    case 'weekdays': return `${mm} ${hh} * * 1-5`;
-    case 'weekly': return `${mm} ${hh} * * ${(s.days.length ? s.days : ['1']).slice().sort().join(',')}`;
-    case 'interval': return s.unit === 'h' ? `0 */${Math.max(1, Math.min(23, s.every | 0))} * * *` : `*/${Math.max(1, Math.min(59, s.every | 0))} * * * *`;
-    default: return s.cron.trim();
-  }
-}
-
-function field(label, control, id) {
-  const wrap = el('div', 'field');
-  const l = el('label', 'field-label', label);
-  l.htmlFor = id;
-  control.id = id;
-  wrap.append(l, control);
-  return wrap;
-}
-
-function taskForm(t) {
-  const s = fromCron(t?.cron);
-  const form = el('form', 'task-form');
-  form.noValidate = true;
-
-  const name = el('input');
-  name.maxLength = 60;
-  name.value = t?.name || '';
-  name.placeholder = '例如：每日晨报';
-  const prompt = el('textarea', 'task-textarea');
-  prompt.rows = 4;
-  prompt.maxLength = 8000;
-  prompt.value = t?.prompt || '';
-  prompt.placeholder = '到点时发给助理的完整指令，例如：汇总我关注的新闻，列出 5 条要点。';
-
-  // schedule
-  const sched = el('fieldset', 'sched');
-  sched.append(el('legend', 'field-label', '时间'));
-  const seg = el('div', 'seg');
-  seg.setAttribute('role', 'radiogroup');
-  seg.setAttribute('aria-label', '重复方式');
-  const detail = el('div', 'sched-detail');
-  const preview = el('p', 'sched-preview', '');
-  preview.setAttribute('aria-live', 'polite');
-  let previewTimer = null;
-  const updatePreview = () => {
-    clearTimeout(previewTimer);
-    previewTimer = setTimeout(async () => {
-      const cron = toCron(s);
-      try {
-        const r = await h.api('/api/tasks/preview', { method: 'POST', body: { cron } });
-        preview.className = 'sched-preview';
-        preview.textContent = `${r.text} · 接下来：${r.next.map((x) => when(x, tasks.timezone)).join('、')}`;
-      } catch (err) {
-        preview.className = 'sched-preview bad';
-        preview.textContent = err.message;
-      }
-    }, 250);
-  };
-  const renderDetail = () => {
-    detail.replaceChildren();
-    for (const b of seg.children) b.setAttribute('aria-checked', String(b.dataset.mode === s.mode));
-    if (['daily', 'weekdays', 'weekly'].includes(s.mode)) {
-      const time = el('input');
-      time.type = 'time';
-      time.value = s.time;
-      time.addEventListener('input', () => { s.time = time.value || '09:00'; updatePreview(); });
-      detail.append(field('时刻', time, 'task-time'));
-    }
-    if (s.mode === 'weekly') {
-      const days = el('div', 'days');
-      days.setAttribute('role', 'group');
-      days.setAttribute('aria-label', '星期');
-      for (const [v, label] of DAYS) {
-        const b = el('button', 'day', label);
-        b.type = 'button';
-        b.setAttribute('aria-pressed', String(s.days.includes(v)));
-        b.setAttribute('aria-label', `周${label}`);
-        b.addEventListener('click', () => {
-          s.days = s.days.includes(v) ? s.days.filter((d) => d !== v) : [...s.days, v];
-          b.setAttribute('aria-pressed', String(s.days.includes(v)));
-          updatePreview();
-        });
-        days.append(b);
-      }
-      detail.append(days);
-    }
-    if (s.mode === 'interval') {
-      const row = el('div', 'inline-row');
-      const n = el('input');
-      n.type = 'number';
-      n.min = '1';
-      n.max = '59';
-      n.value = String(s.every);
-      n.setAttribute('aria-label', '间隔');
-      const unit = el('select');
-      unit.setAttribute('aria-label', '单位');
-      for (const [v, l] of [['m', '分钟'], ['h', '小时']]) { const o = el('option', '', l); o.value = v; unit.append(o); }
-      unit.value = s.unit;
-      n.addEventListener('input', () => { s.every = Number(n.value) || 1; updatePreview(); });
-      unit.addEventListener('change', () => { s.unit = unit.value; updatePreview(); });
-      row.append(el('span', '', '每'), n, unit);
-      detail.append(row);
-    }
-    if (s.mode === 'cron') {
-      const c = el('input', 'mono');
-      c.value = s.cron;
-      c.placeholder = '分 时 日 月 星期，例如 0 9 * * 1-5';
-      c.spellcheck = false;
-      c.addEventListener('input', () => { s.cron = c.value; updatePreview(); });
-      detail.append(field('cron 表达式', c, 'task-cron'));
-    }
-    updatePreview();
-  };
-  for (const [mode, label] of MODES) {
-    const b = el('button', '', label);
-    b.type = 'button';
-    b.dataset.mode = mode;
-    b.setAttribute('role', 'radio');
-    b.addEventListener('click', () => {
-      if (mode === 'cron') s.cron = toCron(s);
-      s.mode = mode;
-      renderDetail();
-    });
-    seg.append(b);
-  }
-  sched.append(seg, detail, preview);
-
-  // runtime + model + effort + target + enabled. A task keeps its own service and account.
-  const runtimes = h.runtimes();
-  const runtime = el('select');
-  for (const r of runtimes) { const o = el('option', '', r.available ? r.name : `${r.name}（${r.message || '不可用'}）`); o.value = r.id; runtime.append(o); }
-  runtime.value = (taskRuntime(t) && runtimeOf(taskRuntime(t)) ? taskRuntime(t) : null) || h.currentRuntime()?.id || h.defaultRuntime() || runtimes[0]?.id || '';
-  const model = el('select');
-  const effort = el('select');
-  const defOf = () => runtimeOf(runtime.value)?.defaultModel || h.prefs();
-  const fillModels = (keep) => {
-    const r = runtimeOf(runtime.value);
-    const list = r ? r.models : h.models();
-    const dm = findModel(defOf().model || 'default', r ? runtime.value : null);
-    model.replaceChildren();
-    const def = el('option', '', `跟随默认（当前 ${dm?.displayName || defOf().model || 'default'}）`);
-    def.value = '';
-    model.append(def);
-    for (const m of list) { const o = el('option', '', m.displayName); o.value = m.value; model.append(o); }
-    model.value = list.some((m) => m.value === keep) ? keep : '';
-  };
-  const fillEffort = (keep) => {
-    const rt = runtimeOf(runtime.value) ? runtime.value : null;
-    const m = model.value ? findModel(model.value, rt) : findModel(defOf().model || 'default', rt);
-    const levels = m?.efforts || [];
-    effort.replaceChildren();
-    const de = defOf().effort;
-    const d = el('option', '', model.value ? '模型默认' : `跟随默认（当前 ${de ? EFFORT_LABEL[de] : '模型默认'}）`);
-    d.value = '';
-    effort.append(d);
-    for (const e of levels) { const o = el('option', '', EFFORT_LABEL[e] || e); o.value = e; effort.append(o); }
-    effort.value = levels.includes(keep) ? keep : '';
-    effort.disabled = !levels.length;
-  };
-  fillModels(t?.model || '');
-  fillEffort(t?.effort || '');
-  runtime.addEventListener('change', () => { fillModels(model.value); fillEffort(effort.value); });
-  model.addEventListener('change', () => fillEffort(effort.value));
-
-  const target = el('fieldset', 'radios');
-  target.append(el('legend', 'field-label', '结果发到'));
-  for (const [v, l] of [['new', '每次新建一个对话'], ['same', '始终写入同一个对话']]) {
-    const lab = el('label', 'radio');
-    const r = el('input');
-    r.type = 'radio';
-    r.name = 'task-target';
-    r.value = v;
-    r.checked = (t?.target || 'new') === v;
-    lab.append(r, el('span', '', l));
-    target.append(lab);
-  }
-  const enabledLab = el('label', 'radio');
-  const enabled = el('input');
-  enabled.type = 'checkbox';
-  enabled.checked = t ? t.enabled : true;
-  enabledLab.append(enabled, el('span', '', '启用'));
-
-  const err = el('p', 'sheet-error');
-  err.hidden = true;
-  const actions = el('div', 'dialog-actions');
-  const cancel = button('取消', 'btn btn-ghost', () => { tasks.view = 'list'; renderTasks(); loadTasks(); });
-  const save = el('button', 'btn btn-primary', t ? '保存' : '创建');
-  save.type = 'submit';
-  actions.append(cancel, save);
-
-  form.append(
-    el('h3', 'sheet-h', t ? '编辑定时任务' : '新建定时任务'),
-    field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), sched,
-    ...(runtimes.length > 1 ? [field('AI 服务与账号', runtime, 'task-runtime')] : []),
-    field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'), target, enabledLab, err, actions,
-  );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const body = {
-      name: name.value, prompt: prompt.value, cron: toCron(s), enabled: enabled.checked,
-      ...(runtime.value ? { runtime: runtime.value } : {}),
-      model: model.value || null, effort: effort.value || null, target: form.querySelector('input[name="task-target"]:checked')?.value || 'new',
-    };
-    save.disabled = true;
-    try {
-      const data = t
-        ? await h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body })
-        : await h.api('/api/tasks', { method: 'POST', body });
-      tasks.list = data.tasks;
-      tasks.view = 'list';
-      h.toast(t ? '已保存' : '已创建');
-      renderTasks();
-    } catch (ex) {
-      if (ex.status === 401) return;
-      err.textContent = ex.message;
-      err.hidden = false;
-      save.disabled = false;
-    }
-  });
-  queueMicrotask(() => { renderDetail(); name.focus(); });
-  return form;
-}
-
 /* ================= /status: context window and spend ================= */
 
 const CATEGORY_LABEL = {
@@ -1095,7 +796,7 @@ function renderStatusSheet() {
   if (error) ctxSec.append(el('p', 'sheet-error', `读取失败：${error}`));
   if (!data && !error) ctxSec.append(el('p', 'sheet-muted', h.currentRuntime()?.provider === 'claude' || !h.currentRuntime() ? '正在读取…（会短暂启动一次 Claude Code，不调用模型）' : '正在读取…'));
   const ctx = data?.context;
-  if (data && !ctx) ctxSec.append(el('p', 'sheet-error', `拿不到上下文数据：${data.contextError || '未知原因'}`));
+  if (data && !ctx) ctxSec.append(el('p', 'sheet-muted', data.contextError || '暂无上下文数据'));
   if (ctx) {
     const pct = ctx.percentage ?? (ctx.maxTokens ? Math.round((ctx.totalTokens / ctx.maxTokens) * 100) : 0);
     const row = el('div', 'usage-row');
@@ -1116,7 +817,7 @@ function renderStatusSheet() {
     const model = data.model.resolvedModel || ctx.model;
     dl.append(el('dt', '', '模型'), el('dd', '', `${data.model.displayName}${model && model !== data.model.displayName ? `（${model}）` : ''}`));
     dl.append(el('dt', '', '最大上下文'), el('dd', '', `${(ctx.maxTokens ?? 0).toLocaleString()} tokens`));
-    for (const c of ctx.categories) {
+    for (const c of ctx.categories || []) {
       if (c.kind === 'deferred' || (!c.tokens && c.kind !== 'free')) continue;
       dl.append(el('dt', '', CATEGORY_LABEL[c.id] || c.name), el('dd', '', `${tokens(c.tokens)}`));
     }
@@ -1127,14 +828,17 @@ function renderStatusSheet() {
     ctxSec.append(el('p', 'sheet-muted', `当前分支已压缩 ${data.compactions} 次，最近一次在${when(data.lastCompact.at)}。`));
   }
   const cur = h.currentConv();
-  const canCompact = data?.hasSession && cur?.id === status.convId && !cur.live && !data.running;
+  const rtFeatures = (data?.runtime && runtimeOf(data.runtime)?.features) || h.currentRuntime()?.features;
+  const canCompact = data?.hasSession && cur?.id === status.convId && !cur.live && !data.running && rtFeatures?.compact !== false;
   const compactRow = el('div', 'status-actions');
   const compact = button('压缩上下文', 'btn btn-ghost btn-sm', () => {
     $('status-dialog').close();
     h.sendCommand('/compact');
   }, 'collapse');
-  compact.disabled = !canCompact || data?.provider === 'gemini';
-  compactRow.append(compact, el('span', 'sheet-muted', '把较早的对话总结成摘要，释放上下文空间。也可以在输入框发送 /compact，后面可以跟上要保留的重点。'));
+  compact.disabled = !canCompact;
+  compactRow.append(compact, el('span', 'sheet-muted', rtFeatures?.compact === false
+    ? '当前服务由 CLI 自动管理会话上下文。'
+    : '把较早的对话总结成摘要，释放上下文空间。也可以在输入框发送 /compact，后面可以跟上要保留的重点。'));
   ctxSec.append(compactRow);
   body.append(ctxSec);
 
@@ -1146,16 +850,17 @@ function renderStatusSheet() {
       dl.append(el('dt', '', '本对话累计'), el('dd', '', `${usd(cli.costUsd)}（含所有分支）`));
     }
     const recorded = branch.replies - branch.unrecorded;
-    const codexChat = data.provider === 'codex';
-    dl.append(el('dt', '', '当前分支'), el('dd', '', recorded ? (codexChat && !branch.costUsd ? `${recorded} 条回复有记录` : `${usd(branch.costUsd)}（${recorded} 条回复有记录）`) : '暂无逐条记录'));
+    const planOnly = data.provider === 'codex' || data.provider === 'gemini';
+    dl.append(el('dt', '', '当前分支'), el('dd', '', recorded ? (planOnly && !branch.costUsd ? `${recorded} 条回复有记录` : `${usd(branch.costUsd)}（${recorded} 条回复有记录）`) : `共 ${branch.replies} 条回复（按套餐额度计入）`));
     if (recorded) dl.append(el('dt', '', '当前分支 tokens'), el('dd', '', `输入 ${tokens(branch.inputTokens)} · 输出 ${tokens(branch.outputTokens)} · 缓存读 ${tokens(branch.cacheReadTokens)} · 缓存写 ${tokens(branch.cacheWriteTokens)}`));
     spendSec.append(dl);
     if (cli && cli.missing < cli.sessions) {
       spendSec.append(el('p', 'sheet-muted', `“本对话累计”是 Claude Code 在会话记录里记下的总数（与终端 /cost 同源）${cli.missing ? `，有 ${cli.missing} 个会话记录缺失，未计入` : ''}。`));
     }
-    if (branch.unrecorded) spendSec.append(el('p', 'sheet-muted', `当前分支有 ${branch.unrecorded} 条回复生成于逐条记录上线之前，没有单独的花费，未计入“当前分支”。`));
-    spendSec.append(el('p', 'sheet-muted', codexChat
+    spendSec.append(el('p', 'sheet-muted', data.provider === 'codex'
       ? 'Codex 回复按 ChatGPT 套餐额度消耗，只记录 tokens，不折算金额。'
+      : data.provider === 'gemini'
+      ? 'Antigravity 回复按 Google AI 套餐额度消耗，不折算单次 API 金额；实时配额可在“用量与设置”查看。'
       : '金额是 Claude Code 按 API 标价折算的等价费用。用订阅账号登录时不按这个金额扣费，实际消耗看套餐额度。'));
     spendSec.append(button('查看套餐用量', 'link-btn', () => { $('status-dialog').close(); openSettings(); }));
   } else {
@@ -1166,9 +871,6 @@ function renderStatusSheet() {
 
 /* ================= "/" command palette ================= */
 
-// Handled by the page: each web reply is its own CLI process, so session settings like
-// /model or /effort would not outlive that one reply.
-// `needs`: a feature of the chat's service (runtimes in /api/models); hidden where it is missing.
 const WEB_COMMANDS = [
   { name: 'new', description: '新建对话', run: () => h.newChat() },
   { name: 'clear', description: '开始新对话（网页端每个对话的上下文相互独立）', run: () => h.newChat() },
@@ -1179,13 +881,13 @@ const WEB_COMMANDS = [
   { name: 'status', description: '查看上下文占用、最大上下文和本对话花费', run: () => openStatus() },
   { name: 'context', description: '同 /status：上下文占用明细', needs: 'context', run: () => openStatus() },
   { name: 'cost', description: '同 /status：本对话花费', run: () => openStatus() },
-  { name: 'usage', description: '查看用量、重置时间和账号', run: () => openSettings() },
+  { name: 'usage', description: '查看各服务用量、重置时间和账号', run: () => openSettings() },
   { name: 'tasks', description: '查看和管理定时任务', run: () => openTasks() },
   { name: 'rename', description: '重命名当前对话', run: () => h.renameCurrent() },
   { name: 'browser', description: '打开云端浏览器面板', run: () => h.openBrowser() },
   { name: 'upload', description: '上传文件或图片', run: () => h.pickFiles() },
 ];
-// Terminal-only, session-scoped or replaced by a page feature above.
+
 const HIDDEN = new Set([
   'color', 'focus', 'heapdump', 'config', 'autocompact', 'reload-plugins', 'reload-skills', 'auto-mode-setup',
   'agents', 'extra-usage', 'usage-credits', 'output-style', 'mcp', 'fast', 'loop', 'schedule', 'ultrareview',
@@ -1194,7 +896,6 @@ const HIDDEN = new Set([
 
 const palette = { cli: null, cliFor: null, loading: false, items: [], active: 0, open: false };
 
-/** The CLI's own commands for the chat's runtime (Claude accounts each have theirs). */
 async function loadCommands() {
   const rt = h.currentRuntime()?.id || '';
   if ((palette.cli && palette.cliFor === rt) || palette.loading) return;
@@ -1308,6 +1009,7 @@ export function openPlusMenu(anchor) {
     { icon: 'globe', label: '浏览器', run: () => h.openBrowser() },
     { icon: 'question', label: '旁路提问', run: () => h.openSide() },
     { icon: 'clock', label: '定时任务', run: () => openTasks() },
+    { icon: 'monitor', label: '设备监控', run: () => openMonitor() },
     { icon: 'collapse', label: '上下文与花费', run: () => openStatus() },
     { icon: 'gauge', label: '用量与设置', run: () => openSettings() },
   ]);
@@ -1317,15 +1019,14 @@ export function openPlusMenu(anchor) {
 
 export function initExtras(hooks) {
   h = hooks;
+  initTasks(hooks);
   const input = h.input();
   input.setAttribute('aria-controls', 'slash-pop');
   input.setAttribute('aria-autocomplete', 'list');
   input.addEventListener('input', () => { palette.active = 0; updatePalette(); });
   input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) closePalette(); }, 150));
-  // Capture on the form so the palette sees Enter before the composer's send handler.
   input.form.addEventListener('keydown', onKeydown, true);
   const viewer = $('image-viewer');
-  // Tap anywhere except the bar's links closes the viewer.
   viewer.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]') || !e.target.closest('.viewer-bar, .viewer-nav')) viewer.close();
   });
@@ -1335,6 +1036,9 @@ export function initExtras(hooks) {
     dlg.addEventListener('click', (e) => {
       if (e.target.closest('[data-close]') || e.target === dlg) dlg.close();
     });
-    dlg.addEventListener('close', () => { if (id === 'tasks-dialog') clearInterval(tasks.poll); });
+    dlg.addEventListener('close', () => {
+      if (id === 'tasks-dialog') stopTasksPoll();
+      if (id === 'settings-dialog') settings.ctrl?.abort();
+    });
   }
 }

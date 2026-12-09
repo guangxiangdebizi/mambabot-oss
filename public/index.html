@@ -12,6 +12,8 @@
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
+  <link rel="modulepreload" href="/time.js">
+  <link rel="modulepreload" href="/steer.js">
   <link rel="modulepreload" href="/markdown.js">
   <link rel="modulepreload" href="/highlight.js">
   <link rel="modulepreload" href="/reader.js">
@@ -19,6 +21,7 @@
   <link rel="modulepreload" href="/machines.js">
   <link rel="modulepreload" href="/browser.js">
   <link rel="modulepreload" href="/terminal.js">
+  <link rel="modulepreload" href="/tasks.js">
   <link rel="modulepreload" href="/extras.js">
   <link rel="modulepreload" href="/resize.js">
   <link rel="modulepreload" href="/conversation-load.js">
@@ -62,6 +65,7 @@
         <div id="conv-groups"></div>
       </nav>
       <div class="sb-foot">
+        <button id="open-monitor" type="button" class="sb-row" data-icon-lead="monitor"><span>设备监控</span></button>
         <button id="open-tasks" type="button" class="sb-row" data-icon-lead="clock"><span>定时任务</span></button>
         <button id="open-settings" type="button" class="sb-row" data-icon-lead="settings"><span>用量与设置</span></button>
         <button id="theme" type="button" class="sb-row" data-icon-lead="theme"><span id="theme-label">主题：跟随系统</span></button>
@@ -333,6 +337,13 @@
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
     <div id="settings-body" class="sheet-body"></div>
+  </dialog>
+  <dialog id="monitor-dialog" class="dialog sheet" aria-labelledby="monitor-title">
+    <div class="sheet-head">
+      <h2 id="monitor-title" class="dialog-title">设备监控</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div id="monitor-body" class="sheet-body"></div>
   </dialog>
   <dialog id="tasks-dialog" class="dialog sheet" aria-labelledby="tasks-title">
     <div class="sheet-head">

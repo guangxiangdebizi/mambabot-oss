@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { parseClaudeAccounts } from './claude-accounts.js';
+import { parseClaudeAccounts, parseGeminiAccounts } from './claude-accounts.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -42,6 +42,10 @@ export function loadConfig(overrides = {}) {
     geminiDir: env.AW_GEMINI_DIR || join(home, '.config/mambabot-antigravity'),
     geminiEmail: env.AW_GEMINI_EMAIL || '',
     geminiPlan: env.AW_GEMINI_PLAN || '',
+    geminiFlavor: (env.AW_GEMINI_FLAVOR || 'auto').trim().toLowerCase(),
+    geminiAuth: (env.AW_GEMINI_AUTH || 'auto').trim().toLowerCase(),
+    geminiApiKey: env.AW_GEMINI_API_KEY || '',
+    geminiAccounts: parseGeminiAccounts(env.AW_GEMINI_ACCOUNTS, home),
     codexBin: env.AW_CODEX_BIN || '',
     codexPrefixArgs: [],
     codexHome: env.AW_CODEX_HOME || join(home, '.config/mambabot-codex'),
@@ -76,6 +80,12 @@ export function loadConfig(overrides = {}) {
     // Remote machines (远程机器): largest file copied over SFTP for the reader, in MB. Files go
     // through the owner's tunnel, which a big transfer can clog.
     remoteMaxBytes: Math.max(1, Number(env.AW_REMOTE_MAX_MB) || 20) * 1024 * 1024,
+    // Device monitor (设备监控): seconds between scans of one machine while the panel is open,
+    // and SSH aliases never connected to (comma-separated; empty = monitor all configured hosts).
+    monitorEnabled: env.AW_MONITOR !== '0',
+    monitorIntervalSec: Math.max(30, Number(env.AW_MONITOR_INTERVAL) || 120),
+    monitorExclude: (env.AW_MONITOR_EXCLUDE || '').split(/[\s,]+/).filter(Boolean),
+    monitorHosts: list(env.AW_MONITOR_HOSTS),
     ...overrides,
   };
 }

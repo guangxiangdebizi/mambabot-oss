@@ -25,6 +25,11 @@ import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts } from './drafts.js';
 import { el, iconButton } from './dom.js';
+import { initMonitor, openMonitor } from './monitor.js';
+import { dayKey, dayLabel } from './time.js';
+import {
+  createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
+} from './steer.js';
 
 const conversationReads = new LatestRequest();
 const historyReads = new LatestRequest();
@@ -56,9 +61,19 @@ const ui = {
 };
 
 const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
+const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const EFFORT_HINT = {
   low: '最快，适合简单问题', medium: '速度与质量平衡', high: '更深入的推理', xhigh: '更长时间思考', max: '最充分的推理，最慢', ultra: '更高推理预算，可能自动委派子任务',
 };
+function nearestEffort(effort, supported) {
+  if (!effort || !supported?.length) return null;
+  if (supported.includes(effort)) return effort;
+  const idx = EFFORT_RANK.indexOf(effort);
+  if (idx < 0) return null;
+  for (let i = idx - 1; i >= 0; i -= 1) if (supported.includes(EFFORT_RANK[i])) return EFFORT_RANK[i];
+  for (let i = idx + 1; i < EFFORT_RANK.length; i += 1) if (supported.includes(EFFORT_RANK[i])) return EFFORT_RANK[i];
+  return null;
+}
 // Aliases track the newest model of a family; pinned versions go under "更多版本".
 const PRIMARY = new Set(['default', 'opus', 'sonnet', 'fable', 'haiku']);
 const TOOL_LABELS = {
@@ -276,8 +291,13 @@ async function loadModels() {
   updateModelChrome();
 }
 
-/* Every chat runs on its own runtime (service + account, see src/runtimes.js). */
-const runtimeIdOf = (st) => (st?.provider ? (st.provider === 'claude' && st.account ? `claude:${st.account}` : st.provider) : null);
+/* Every chat runs on its own runtime (service + account, or a service on another computer; see src/runtimes.js). */
+const runtimeIdOf = (st) => {
+  if (!st?.provider) return null;
+  if (st.machine) return `${st.provider}@${st.machine}`;
+  return (st.provider === 'claude' || st.provider === 'gemini') && st.account ? `${st.provider}:${st.account}` : st.provider;
+};
+const machineOf = (rt) => (rt?.machine ? { machine: rt.machine } : {});
 const runtimeInfo = (id) => state.runtimes.find((r) => r.id === id) || null;
 /** The runtime the next reply in the open chat (or the draft) will use. */
 function currentRuntime() {
@@ -289,15 +309,31 @@ const modelsOf = (id = currentRuntime()) => runtimeInfo(id)?.models || state.mod
 function runtimeShort(id) {
   const r = runtimeInfo(id);
   if (!r) return '';
+  if (r.short) return r.short;
   if (r.provider !== 'claude') return r.name.split('·')[0].trim();
-  return state.runtimes.filter((x) => x.provider === 'claude').length > 1 ? r.name.replace(/^Claude\s*·\s*/, '') : 'Claude';
+  return state.runtimes.filter((x) => x.provider === 'claude' && !x.machine).length > 1 ? r.name.replace(/^Claude\s*·\s*/, '') : 'Claude';
 }
 
-const findModel = (value, rt = currentRuntime()) => modelsOf(rt).find((m) => m.value === value)
-  || state.runtimes.flatMap((r) => r.models).find((m) => m.value === value) || null;
+function matchModelIn(list, value) {
+  if (!value || !Array.isArray(list)) return null;
+  const direct = list.find((m) => m.value === value);
+  if (direct) return direct;
+  for (const m of list) {
+    if (!m.variants) continue;
+    for (const [eff, vid] of Object.entries(m.variants)) {
+      if (vid === value) return { ...m, inferredEffort: eff };
+    }
+  }
+  return null;
+}
+const findModel = (value, rt = currentRuntime()) => matchModelIn(modelsOf(rt), value)
+  || matchModelIn(state.runtimes.flatMap((r) => r.models), value) || null;
 const modelByResolved = (id) => {
   const all = [...modelsOf(), ...state.runtimes.flatMap((r) => r.models)];
-  return all.find((m) => m.resolvedModel === id && !PRIMARY.has(m.value)) || all.find((m) => m.resolvedModel === id) || null;
+  return all.find((m) => m.resolvedModel === id && !PRIMARY.has(m.value))
+    || all.find((m) => m.resolvedModel === id)
+    || matchModelIn(all, id)
+    || null;
 };
 
 /** The selection the next reply will use. */
@@ -305,17 +341,18 @@ function currentSel() {
   const runtime = currentRuntime();
   const rt = runtimeInfo(runtime);
   const list = modelsOf(runtime);
-  const own = (m) => (m && list.includes(m) ? m : null);
+  const own = (m) => (m && list.some((x) => x.value === m.value) ? m : null);
   const base = state.conv?.settings?.model ? state.conv.settings : (state.draftSel || (runtime === state.defaultRuntime ? state.prefs : rt?.defaultModel) || {});
   const m = own(findModel(base.model, runtime)) || own(findModel(rt?.defaultModel?.model, runtime)) || own(findModel('default', runtime)) || list[0] || null;
-  let effort = base.effort || null;
+  let effort = base.effort || m?.inferredEffort || null;
   if (m && effort && !m.efforts.includes(effort)) effort = null;
   return { runtime, model: m?.value || null, effort, info: m, rt };
 }
 
 function effortText(sel) {
   if (!sel.info?.efforts?.length) return '';
-  return sel.effort ? EFFORT_LABEL[sel.effort] : '默认强度';
+  if (sel.effort) return EFFORT_LABEL[sel.effort] || sel.effort;
+  return sel.info.defaultEffort ? `默认（${EFFORT_LABEL[sel.info.defaultEffort] || sel.info.defaultEffort}）` : '默认强度';
 }
 
 function updateModelChrome() {
@@ -343,6 +380,7 @@ function updatePermChip() {
 
 function renderModelPop() {
   const sel = currentSel();
+  const focused = ui.modelPop.contains(document.activeElement) ? document.activeElement.dataset : null;
   const option = (m) => {
     const b = el('button', 'model-opt');
     b.type = 'button';
@@ -391,20 +429,27 @@ function renderModelPop() {
 
   const efforts = sel.info?.efforts || [];
   ui.effortSeg.replaceChildren();
-  const opts = [['', '默认'], ...['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((e) => [e, EFFORT_LABEL[e]])];
+  const opts = efforts.length
+    ? [['', '默认'], ...efforts.map((e) => [e, EFFORT_LABEL[e] || e])]
+    : [['', '固定档位']];
   for (const [value, label] of opts) {
     const b = el('button', '', label);
     b.type = 'button';
     b.setAttribute('role', 'radio');
     b.dataset.effort = value;
     b.setAttribute('aria-checked', String((sel.effort || '') === value));
-    b.disabled = !efforts.length || (value && !efforts.includes(value));
+    b.disabled = !efforts.length || Boolean(value && !efforts.includes(value));
     ui.effortSeg.append(b);
   }
-  ui.effortHint.textContent = !efforts.length ? '此模型不支持调节' : (sel.effort ? EFFORT_HINT[sel.effort] : '由当前 AI 服务决定');
+  ui.effortHint.textContent = !efforts.length
+    ? '此模型不支持调节推理强度'
+    : (sel.effort ? (EFFORT_HINT[sel.effort] || '') : (sel.info?.defaultEffort ? `默认使用「${EFFORT_LABEL[sel.info.defaultEffort] || sel.info.defaultEffort}」强度` : '由当前 AI 服务决定'));
   const live = isLive();
   ui.modelTiming.hidden = !live;
   ui.modelTiming.textContent = live ? '当前回复仍在进行，所做更改从下一条回复开始生效。' : '';
+  const again = focused?.runtime ? `[data-runtime="${CSS.escape(focused.runtime)}"]`
+    : focused?.model ? `[data-model="${CSS.escape(focused.model)}"]` : null;
+  if (again && !ui.modelPop.contains(document.activeElement)) ui.modelPop.querySelector(again)?.focus();
 }
 
 /**
@@ -412,14 +457,15 @@ function renderModelPop() {
  * choice also becomes the default for new chats, never for other chats or tasks.
  */
 async function setSelection(model, effort, runtime = currentRuntime()) {
-  const m = modelsOf(runtime).find((x) => x.value === model);
-  if (!m) return;
-  if (effort && !m.efforts.includes(effort)) effort = null;
+  const m = findModel(model, runtime);
+  if (!m || !modelsOf(runtime).some((x) => x.value === m.value)) return;
+  model = m.value;
+  effort = nearestEffort(effort, m.efforts);
   const rt = runtimeInfo(runtime);
   const prev = { conv: state.conv?.settings, draft: state.draftSel, prefs: state.prefs, def: state.defaultRuntime };
   const moved = runtime !== currentRuntime();
   const sel = { runtime, model, effort: effort || null };
-  if (state.conv) state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, model, effort: sel.effort };
+  if (state.conv) state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort };
   else state.draftSel = sel;
   state.prefs = { ...state.prefs, model, effort: sel.effort };
   state.defaultRuntime = runtime;
@@ -485,6 +531,8 @@ function openModelPop() {
   renderModelPop();
   openPop(ui.modelPop, ui.modelBtn);
   (ui.modelPop.querySelector('[aria-checked="true"]') || ui.modelPop.querySelector('.model-opt'))?.focus();
+  // Service states change (a check finishing after a restart, a computer coming online).
+  loadModels();
 }
 
 function openMenu(anchor, items) {
@@ -536,7 +584,7 @@ function projectLocation() {
   manual.autocomplete = 'off';
   manual.spellcheck = false;
   manual.placeholder = m.roots[0]?.display || '';
-  const label = el('label', 'field-label', '或直接填写路径');
+  const label = el('label', 'field-label', '或直接填写路径（填写后以它为准）');
   label.htmlFor = manual.id;
   ui.projectRemote.append(el('span', 'field-label', '选择文件夹'), folderPicker(m, (path) => { pickedDir = path; }), label, manual);
   ui.projectHint.textContent = `项目文件留在 ${m.name} 上，Claude 仍在服务器上运行（工作目录 projects/<名称>，放这个项目的 CLAUDE.md 和记忆），通过 ssh ${m.host} 操作这些文件。只能选设置里允许浏览的目录。`;
@@ -582,7 +630,8 @@ function convMenu(anchor, id) {
 }
 
 /** The shared rename dialog: calls `save(name)` when the owner changes the name. */
-function askName(title, current, max, save) {
+/** `allowSame`: saving the unchanged name is a choice too (a default offered for a new name). */
+function askName(title, current, max, save, { allowSame = false } = {}) {
   ui.renameDialog.querySelector('.dialog-title').textContent = title;
   ui.renameInput.maxLength = max;
   ui.renameInput.value = current;
@@ -591,7 +640,7 @@ function askName(title, current, max, save) {
   ui.renameDialog.onclose = async () => {
     if (ui.renameDialog.returnValue !== 'ok') return;
     const name = ui.renameInput.value.trim();
-    if (!name || name === current) return;
+    if (!name || (name === current && !allowSame)) return;
     try {
       await save(name);
     } catch (err) {
@@ -930,24 +979,28 @@ function updateChrome() {
   document.title = conv?.title ? `${conv.title} · MambaBot` : 'MambaBot';
   const live = isLive();
   const uploading = state.attachments.some((a) => a.status === 'uploading');
-  const hasContent = ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready');
-  // One button: while a reply runs it stops it when the composer is empty, and otherwise
-  // sends the text into the running turn (as in the Claude Code terminal).
-  const showStop = live && !ui.input.value.trim() && !state.attachments.length;
+  const hasContent = Boolean(ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready'));
+  const rt = runtimeInfo(currentRuntime());
+  const who = runtimeDisplayName(rt);
+  const canBtw = rt?.features?.btw !== false;
+  if (!canBtw && state.askMode === 'ask') state.askMode = 'add';
+  const asking = live && canBtw && state.askMode === 'ask';
+  const queuedCount = (runMessage()?.queued || []).filter((q) => !q.sending).length;
+  const steerMode = live && !asking && (queuedCount > 0 || hasContent);
+  const showStop = live && (!hasContent || !asking);
   ui.stop.hidden = !showStop;
-  ui.send.hidden = showStop;
-  ui.input.placeholder = live ? '补充或纠正，会在当前步骤完成后交给 Claude' : '给 MambaBot 发消息';
-  const asking = live && state.askMode === 'ask';
-  ui.askMode.hidden = !live;
+  ui.send.hidden = live && !hasContent;
+  ui.askMode.hidden = !live || !canBtw;
   for (const b of ui.askMode.querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.mode === state.askMode));
-  if (live) ui.input.placeholder = asking ? '提问：在右侧“提问”面板马上回答，不打断当前任务' : '补充要求：Claude 完成当前步骤后会看到';
-  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? '追加到当前任务' : '发送'));
+  ui.input.placeholder = !live
+    ? '给 MambaBot 发消息'
+    : (asking ? '提问：在右侧“提问”面板马上回答，不打断当前任务' : `补充要求：点发送排队交给 ${who}，或点旁边的快进键打断立即发送`);
+  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? '排队补充到当前任务' : '发送'));
   const stopping = runMessage()?.status === 'stopping';
-  ui.stop.disabled = stopping;
-  ui.stop.setAttribute('aria-label', stopping ? '正在停止' : '停止生成');
+  syncStopButton(ui.stop, { live, stopping, steerMode, hasDraft: hasContent, queuedCount });
   ui.send.disabled = state.sending || state.loading || uploading || !hasContent
     || state.attachments.some((a) => a.status === 'error') || !modelsOf().length;
-  ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? '追加到当前任务' : '发送'));
+  ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? '排队补充（不打断当前工作）' : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   const project = currentProject();
   ui.projChip.hidden = !project;
@@ -1098,7 +1151,15 @@ function renderMessages() {
     box.append(more);
     earlierObserver.observe(more);
   }
+  let day = '';
   for (const msg of path.slice(start)) {
+    if (dayKey(msg.createdAt) && dayKey(msg.createdAt) !== day) {
+      day = dayKey(msg.createdAt);
+      const divider = el('div', 'day-divider');
+      divider.append(el('span', '', dayLabel(msg.createdAt)));
+      divider.setAttribute('role', 'separator');
+      box.append(divider);
+    }
     const node = el('article', `msg msg-${msg.role}`);
     node.dataset.id = msg.id;
     fillMessage(node, msg);
@@ -1345,6 +1406,8 @@ function fillUser(node, msg) {
   }
   const nav = branchNav(msg);
   if (nav) actions.append(nav);
+  const time = timeStamp(msg.createdAt);
+  if (time) actions.append(time);
   node.append(actions);
 }
 
@@ -1379,12 +1442,17 @@ function editBox(msg) {
 
 function modelBadge(msg) {
   const used = msg.modelUsed;
-  const want = msg.requested?.model ? findModel(msg.requested.model) : null;
+  const reqRt = msg.requested ? runtimeIdOf(msg.requested) : currentRuntime();
+  const want = msg.requested?.model ? findModel(msg.requested.model, reqRt) : null;
   const usedInfo = used ? modelByResolved(used) : null;
   const name = usedInfo?.displayName || used || (want ? (want.value === 'default' ? '默认模型' : want.displayName) : '');
   if (!name) return null;
-  const effort = msg.requested?.effort ? ` · ${EFFORT_LABEL[msg.requested.effort]}` : '';
-  const mismatch = used && want && want.resolvedModel !== used;
+  const effVal = msg.requested?.effort || want?.inferredEffort || usedInfo?.inferredEffort || '';
+  const effort = effVal ? ` · ${EFFORT_LABEL[effVal] || effVal}` : '';
+  const stripEff = (s) => String(s || '').replace(/-(low|medium|high|xhigh|max)$/, '');
+  const sameGemini = (msg.provider === 'gemini' || msg.requested?.provider === 'gemini')
+    && want && (want.value.includes('orchestrator') || stripEff(want.resolvedModel) === stripEff(used));
+  const mismatch = Boolean(used && want && want.resolvedModel !== used && !sameGemini);
   const b = el('span', `model-badge${mismatch ? ' mismatch' : ''}`, `${name}${effort}${mismatch ? '（与所选不同）' : ''}`);
   b.title = used ? `运行时报告的模型：${used}` : '等待运行时确认模型';
   return b;
@@ -1467,7 +1535,7 @@ function fillAssistant(node, msg) {
     } else if (part.type === 'file' && part.attachment) {
       body.append(shownFile(part));
     } else if (part.type === 'followup') {
-      body.append(followupView(part));
+      body.append(followupView(part, { rt: runtimeInfo(currentRuntime()), attachmentView }));
     }
   });
   flushTools(live);
@@ -1485,7 +1553,8 @@ function fillAssistant(node, msg) {
     });
     body.append(more);
   }
-  for (const q of msg.queued || []) body.append(followupView(q, true, msg));
+  const msgRt = runtimeInfo(currentRuntime());
+  for (const q of msg.queued || []) body.append(followupView(q, { queued: true, msg, rt: msgRt, attachmentView }));
   node.append(body);
 
   const status = renderStatus(msg);
@@ -1508,6 +1577,8 @@ function fillAssistant(node, msg) {
   if (nav) actions.append(nav);
   const badge = modelBadge(msg);
   if (badge) actions.append(badge);
+  const time = replyTime(msg);
+  if (time) actions.append(time);
   node.append(actions);
 }
 
@@ -1524,49 +1595,6 @@ function markPath(node, path) {
   node.tabIndex = 0;
   node.setAttribute('role', 'link');
   node.title = '在文件面板中打开';
-}
-
-/**
- * Where a queued message waits: Claude sees it once the step it is on ends, so name that step
- * (and how long it has been running) instead of a vague "after the current step".
- */
-function queuedNote(part, msg) {
-  if (part.sending) return '发送中…';
-  const step = [...(msg?.parts || [])].reverse().find((p) => p.type === 'tool' && p.state === 'running');
-  if (step) {
-    const mins = step.at ? Math.floor((Date.now() - new Date(step.at)) / 60000) : 0;
-    return `已排队 · Claude 完成「${toolLabel(step.name)}${mins >= 1 ? `（已 ${mins} 分钟）` : ''}」后会看到`;
-  }
-  if (msg?.parts.some((p) => p.type === 'approval' && p.state === 'pending')) return '已排队 · 你处理完授权、Claude 做完这一步后会看到';
-  return '已排队 · Claude 完成当前这一步后会看到';
-}
-
-/** A message the owner added while this reply ran: queued, seen by Claude, or never delivered. */
-function followupView(part, queued = false, msg = null) {
-  const box = el('div', `followup${queued ? ' queued' : ''}${part.undelivered ? ' undelivered' : ''}`);
-  if (part.attachments?.length) {
-    const files = el('div', 'user-attach');
-    for (const a of part.attachments) files.append(attachmentView(a));
-    box.append(files);
-  }
-  if (part.text) box.append(el('div', 'bubble', part.text));
-  if (queued) {
-    const note = el('div', 'followup-note', queuedNote(part, msg));
-    if (!part.sending) note.title = '想马上得到回答、又不打断任务，可以在右上角“提问”面板里问，或发送 /btw 问题';
-    box.append(note);
-  }
-  if (part.undelivered) {
-    const note = el('div', 'followup-note', '未送达：回复在这条消息送达前已结束');
-    if (part.text) {
-      const b = el('button', 'link-btn', '放回输入框');
-      b.type = 'button';
-      b.dataset.action = 'refill';
-      b.dataset.text = part.text;
-      note.append(b);
-    }
-    box.append(note);
-  }
-  return box;
 }
 
 function handoffCard(part, msg) {
@@ -1763,7 +1791,7 @@ function afterStart(res) {
   state.conv.leafId = res.leafId;
   state.run = { id: res.run.id, messageId: res.run.messageId };
   const req = res.assistantMessage.requested;
-  state.conv.settings = { provider: req.provider, account: req.account ?? null, model: req.model, effort: req.effort || null };
+  state.conv.settings = { provider: req.provider, account: req.account ?? null, ...machineOf(req), model: req.model, effort: req.effort || null };
   renderKeepingPlace();
   openStream(res.run.id, res.run.seq);
   refreshList();
@@ -1800,7 +1828,10 @@ async function send(extra = {}) {
     const question = btw ? (btw[1] || '').trim() : text;
     if (!question) { setError(ui.composerError, '用法：/btw 你的问题'); return; }
     if (ready.length) { setError(ui.composerError, '旁路提问不能带附件'); return; }
-    if (!state.conv?.id || !visiblePath().length) { setError(ui.composerError, '先发一条消息，再旁路提问'); return; }
+    if (runtimeInfo(currentRuntime())?.features?.btw === false) {
+      setError(ui.composerError, '当前服务不支持旁路提问，请直接发送普通消息');
+      return;
+    }
     // Answered in the 提问 panel, never in the transcript; the composer is free again.
     ui.input.value = '';
     saveComposer();
@@ -2035,16 +2066,10 @@ async function regenerate(assistantId) {
   }
 }
 
-async function stop() {
-  if (!state.conv) return;
-  ui.stop.disabled = true;
-  try {
-    await api(`/api/conversations/${state.conv.id}/stop`, { method: 'POST', body: {} });
-  } catch (err) {
-    if (err.status === 409) reloadCurrent();
-    else if (err.status !== 401) setError(ui.composerError, err.message);
-  }
-}
+const steerCtrl = createSteerController({
+  state, ui, api, toast, setError, localId, runMessage, selBody, afterStart,
+  closeStream, reloadCurrent, restoreComposer, renderAttachments, autosize, updateChrome, drafts, draftKey,
+});
 
 async function decide(button) {
   const { approval, decision } = button.dataset;
@@ -2230,6 +2255,11 @@ ui.input.addEventListener('input', () => {
 window.addEventListener('pagehide', () => { if (authed) saveComposer(); });
 ui.input.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse.matches) return;
+  if ((e.metaKey || e.ctrlKey) && isLive() && state.askMode !== 'ask') {
+    e.preventDefault();
+    steerCtrl.steerNow({ includeComposer: true });
+    return;
+  }
   e.preventDefault();
   if (!ui.send.disabled) send();
 });
@@ -2253,6 +2283,7 @@ ui.composer.addEventListener('drop', (e) => {
 });
 ui.attachBtn.addEventListener('click', () => openPlusMenu(ui.attachBtn));
 $('open-tasks').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openTasks(); });
+$('open-monitor').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openMonitor(); });
 $('open-settings').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openSettings(); });
 $('perm-chip').addEventListener('click', () => openSettings());
 initResizers();
@@ -2260,6 +2291,11 @@ initFiles({
   api, toast, openViewer, mdImage: readerImage, machines, closeOthers: () => { closeBrowser({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },
 });
 initMachines({ api, toast, confirm: (title, text) => confirmDialog(title, text, '删除', true) });
+initMonitor({
+  api, toast, confirm: confirmDialog, askName,
+  // Connecting or disconnecting a computer changes the runtimes the model picker offers.
+  modelsChanged: async () => { await loadModels(); updateModelChrome(); },
+});
 onMachinesChange(() => { if (authed) updateChrome(); });
 initTerminal({ api, toast, claudeCommands, loadCommandIndex,
   loadClaudeCommand: (id) => {
@@ -2273,7 +2309,11 @@ initSidebar({
 initSide({
   api, toast, announce, bring: bringBtw,
   conv: () => state.conv,
-  blockedReason: () => (!state.conv?.id || !visiblePath().length ? '先在对话里发一条消息，再旁路提问' : ''),
+  supported: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
+  serviceName: () => runtimeDisplayName(runtimeInfo(currentRuntime())),
+  ensureConv: async () => { await ensureConversation(); refreshList(); return state.conv; },
+  onPromoted: async (newId) => { await refreshList(); await openConversation(newId); },
+  blockedReason: () => '',
   closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeTerminal({ focus: false }); },
 });
 const PANELS = { files: openFiles, terminal: openTerminal, browser: openBrowser, side: openSide };
@@ -2298,7 +2338,7 @@ ui.fileInput.addEventListener('change', () => {
   addFiles([...ui.fileInput.files]);
   ui.fileInput.value = '';
 });
-ui.stop.addEventListener('click', stop);
+ui.stop.addEventListener('click', () => steerCtrl.stopOrSteer());
 // The new chat buttons stay in the current project, as in its sidebar section.
 for (const b of [ui.newChat, ui.sbNew, ui.topNew]) b.addEventListener('click', () => newChat(b === ui.newChat ? null : currentProject()?.id || null));
 ui.sbCollapse.addEventListener('click', toggleSidebar);
@@ -2379,7 +2419,9 @@ ui.messages.addEventListener('click', (e) => {
   else if (action === 'regenerate') regenerate(id);
   else if (action === 'branch') switchBranch(id, Number(btn.dataset.dir));
   else if (action === 'open-browser') openBrowser();
-  else if (action === 'refill') setComposer(btn.dataset.text || '');
+  else if (action === 'steer-now') steerCtrl.steerNow({ includeComposer: false });
+  else if (action === 'withdraw-followup') steerCtrl.withdrawFollowup(id);
+  else if (action === 'refill' || action === 'refill-followup') steerCtrl.refillFollowup(id, btn.dataset.text || '');
 });
 ui.messages.addEventListener('keydown', (e) => {
   const pathLink = e.key === 'Enter' && e.target.closest('.path-link');

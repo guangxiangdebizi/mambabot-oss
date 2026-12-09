@@ -1,9 +1,49 @@
 # Changelog
 
-## Unreleased - Gemini: the signed-in account, and every model its plan offers
+## 2026-12-09 - v0.9.0: Interrupt-and-Steer follow-ups, multi-CLI /btw parity, multi-account Gemini & @google/gemini-cli, timestamps, and faster remote folder browsing
+
+- **Interrupt-and-Steer (`暂停/打断 = 立即发送排队或输入中的新问题`)**:
+  - Pressing the Pause/Stop button while follow-up messages (`补充`) are queued — or while typing a new instruction in `补充` mode (or pressing `Ctrl/⌘ + Enter`) — now transforms into **打断并立即发送 (Steer Now)**: atomically pulls unconsumed queued follow-ups (preserving text and uploaded attachments), interrupts the running reply, transfers its concurrency slot without deadlocking when `maxRuns = 1`, and immediately dispatches the new turn (`POST /api/conversations/<id>/steer`).
+  - Each queued follow-up bubble also provides inline **立即发送** and **撤回改写** (`DELETE /api/conversations/<id>/followups/<fid>`) actions; **放回输入框** on undelivered items restores both text and attachments.
+  - Replaced hardcoded `"Claude"` composer/queue labels with accurate per-runtime status across Claude, Antigravity, Gemini CLI, Codex, and connected remote computers.
+- **Upgraded `/btw` (`提问` panel, #8)**:
+  - Stop a running side question (`停止`) while keeping the partial answer streamed so far (`status: 'stopped'`).
+  - Continuous multi-turn follow-up inside `提问` (carries recent side Q&As automatically, with **新话题** to clear and dividers when the main chat advances).
+  - Optional **只读查文件 / 可跑检查命令** toggle: safely runs allowlisted read-only inspection commands (`ps`, `ss`, `lsof`, `df`, `free`, `tail`, `grep`, `git status`, `git diff`, `git log`, etc.) across Claude, Codex (`read-only` sandbox), and Antigravity/Gemini CLI while hard-blocking file writes and destructive commands, showing live tool steps inside the card.
+  - Works on empty/new project conversations before the first main message, and adds **转为新对话** to promote a side Q&A thread into a standalone sidebar conversation.
+- **Complete Gemini / Antigravity ecosystem support (#12, #13, #14, #15, #16)**:
+  - Negotiates `session/set_mode` against `session.modes.availableModes` (`auto` -> `accept-edits` fallback, preventing `-32602` errors) and preserves `ready` state across restarts (#16).
+  - Manual context compaction (`/compact`) for Antigravity / Gemini conversations (#13).
+  - Multiple Antigravity / Gemini accounts on one host via `AW_GEMINI_ACCOUNTS="Name|dir,..."` (`gemini:<id>`), automatically hiding unauthenticated secondary profile slots (#14).
+  - Support for open-source `@google/gemini-cli` (`gemini --experimental-acp`) and optional `AW_GEMINI_API_KEY` / `GEMINI_API_KEY` / Vertex AI authentication in an isolated shadow home (#15).
+- **Message timestamps & faster remote folder browsing (#10, #11)**:
+  - Every message and follow-up shows its local send time (full date & seconds on hover), day dividers (`今天` / `昨天` / date) separate days, and replies show completion time and duration (`public/time.js`, #10).
+  - File-manager-style remote folder picker with breadcrumbs, folder previews, remembered last path, offline retry, and persistent `ssh -MNf` `ControlMaster` reuse bypassing `sftp -oControlMaster no` (#11).
+
+## 2026-12-09 - v0.8.0: Antigravity CLI first-class parity, multi-service usage dashboard, zombie account governance, and modular server architecture
+
+- **Antigravity CLI (`agy` ACP) first-class support**:
+  - **Live quota & usage**: reads 5-hour and weekly quota buckets for both Gemini models and Claude/GPT models directly via `agy usage --json` (isolated shadow `HOME`, single-flight, zero token cost), handling untouched 5-hour windows and reset countdowns cleanly.
+  - **Base-model + reasoning effort selector**: collapses flat `(model, effort)` ACP variants into clean base models (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`, `Orchestrator`, `Claude Opus 5.5`, `Claude Sonnet 5.5`) with dynamic per-model effort pills (`低` / `中` / `高` / `超高`), nearest-effort preservation on model switches, negative 404 variant filtering, and full backward compatibility for existing chats and scheduled tasks stored with flat variant IDs.
+  - **Persistent ACP sessions & native system prompt**: appends MambaBot's system handoff via ACP `_meta.antigravity.systemPrompt.append` instead of polluting user messages, and natively resumes active branch tips via `session/resume` (falling back to `session/new` + visible history when branching from older turns or switching services).
+  - **`/status` context window & `/btw` side questions**: `/status` displays the live context window reported by ACP `usage_update`; `/btw` answers side questions in an isolated read-only forked ACP session (`plan` mode, write permissions denied) without mutating the main conversation.
+  - **Unified tool calls & per-reply approvals**: normalizes ACP `tool_call` kinds (`execute`, `read`, `edit`, `search`, `fetch`, MCP) to `Bash` / `Read` / `Edit` / `Grep` / `WebFetch` so Antigravity commands appear in the Terminal panel and file paths link to the File panel; supports `本次回复内都允许` strictly within the running reply without writing global `allow_always` rules.
+- **Multi-service usage switcher & zombie account governance**:
+  - **Service switcher pills in 用量与设置**: inspect live quota bars, reset countdowns, and account details across any active service (`Claude`, `Antigravity · Google AI`, `Codex · ChatGPT`, and connected remote computers) on demand without switching the default service for new chats.
+  - **Zombie Claude account filtering**: secondary `AW_CLAUDE_ACCOUNTS` directories that are not signed in (e.g. unauthenticated placeholder configs) are automatically detected and excluded from active runtimes, model pickers, and account radio lists until logged in; single-account setups show the real signed-in email and plan directly in the service list.
+- **Modular backend & architectural guardrails**:
+  - Split the 2,068-line `src/server.js` monolith into `src/http.js`, `src/routes-account.js`, `src/routes-panels.js`, `src/routes-chat.js`, and `src/server.js` (570 lines), extracted `src/gemini-protocol.js` and `public/tasks.js`, and added `scripts/archscan.mjs` + `test/architecture.test.js` enforcing zero circular dependencies, strict one-way layering, and file-size ratchets (all new/refactored modules <= 600 lines).
+
+## 2026-12-08 - Gemini: the signed-in account, and every model its plan offers
 
 - The Gemini (Antigravity CLI) runtime shows the Google account and plan the CLI is actually signed in with: the email from its saved login, the plan from the ACP session's tier. `AW_GEMINI_EMAIL` / `AW_GEMINI_PLAN` are now only a fallback.
 - It lists every model the account's plan offers, Gemini first. On Google AI Ultra that adds Claude Opus/Sonnet (and GPT when offered), each labelled with its vendor, and a reply runs on whichever one the chat picks. The connection check still runs on a Gemini model, so it never spends the plan's Claude/GPT allowance.
+
+## Unreleased - Device monitor (设备监控)
+
+- New 设备监控 panel (sidebar, or "+" menu): every machine this server reaches through `~/.ssh/config` (aliases of one computer grouped by `ssh -G`), plus the server itself — online or not, and which AI tools are running on each: Claude Code, Codex, Gemini CLI, Qwen Code, OpenCode, Copilot CLI, Aider as one row per session; Cursor, Windsurf, Trae, Kiro, Antigravity, ChatGPT/Claude desktop, Ollama, LM Studio, Codex app-server and Copilot in VS Code as one chip per app. Each session shows its working folder, the last task given, what it is doing now (current tool call) or its last reply, and 工作中 / 空闲 from CPU time between scans and the transcript's last write. MambaBot's own replies on the server are labelled with their chat.
+- Light on a small server: one fixed read-only script per machine (`ps` / `Get-CimInstance Win32_Process` plus the last 32 KB of Claude Code / Codex transcripts written in the last hour), each machine at most every 2 minutes (`AW_MONITOR_INTERVAL`), two at a time, reusing SSH connections, and only while the panel has been open in the last few minutes. Offline machines are retried every 6 minutes. Text that looks like a key, token or password is masked.
+- `AW_MONITOR_EXCLUDE` (comma-separated SSH aliases): hosts never connected to, under any alias that leads to the same address; the panel only says they are excluded. `AW_MONITOR_HOSTS` limits the monitor to some aliases; `AW_MONITOR=0` turns it off. `GET /api/monitor`, `POST /api/monitor/refresh`.
 
 ## Unreleased - Pinned and sortable projects, captcha hand-off on phones, limit resets
 

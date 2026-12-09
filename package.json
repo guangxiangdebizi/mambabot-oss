@@ -1,8 +1,8 @@
 {
   "name": "assistant-web",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "private": true,
-  "description": "MambaBot: an open-source, self-hosted, always-on AI agent (like Grok Bot, ChatGPT dots, Meta Muse) on your own server with Claude Code",
+  "description": "MambaBot: an open-source, self-hosted, always-on AI agent (like Grok Bot, ChatGPT dots, Meta Muse) on your own server with Claude Code, Codex and Antigravity",
   "keywords": [
     "ai-agent",
     "always-on-agent",

@@ -53,8 +53,15 @@ export function codexModels(list) {
   }));
 }
 
-export function codexPermissions(mode = 'manual') {
+/**
+ * `noSandbox`: Codex on one of the owner's Windows computers. Its sandbox needs a one-time setup
+ * with an elevation prompt on that desktop, which an SSH session can never answer (the reply would
+ * hang). So it runs unsandboxed there and every command that is not plainly read-only waits for
+ * the owner's approval card instead, whatever the mode, except 完全放行.
+ */
+export function codexPermissions(mode = 'manual', { noSandbox = false } = {}) {
   if (mode === 'bypassPermissions') return { approvalPolicy: 'never', sandbox: 'danger-full-access' };
+  if (noSandbox) return { approvalPolicy: 'untrusted', sandbox: 'danger-full-access' };
   return { approvalPolicy: mode === 'auto' ? 'on-request' : 'untrusted', sandbox: mode === 'manual' ? 'read-only' : 'workspace-write' };
 }
 
@@ -64,9 +71,11 @@ export function codexPermissions(mode = 'manual') {
  * forks it after that reply's last turn, and anything else (first reply, or the branch so far
  * came from another service) starts a new thread that gets the visible history as text.
  */
-export function codexThreadPlan(conv, parentId) {
+export function codexThreadPlan(conv, parentId, machine = null) {
   const prior = pathTo(conv, parentId).filter(m => m.role === 'assistant').at(-1);
   if (prior?.provider !== 'codex' || !prior.codexPersistent || !prior.codexThreadId) return { mode: 'new' };
+  // Threads live in the CODEX_HOME of the computer that ran them (remote-runtimes.js).
+  if ((prior.machine || null) !== (machine || null)) return { mode: 'new' };
   if (conv.tips?.[`codex:${prior.codexThreadId}`] === prior.id) return { mode: 'resume', threadId: prior.codexThreadId };
   if (prior.codexTurnId) return { mode: 'fork', threadId: prior.codexThreadId, lastTurnId: prior.codexTurnId };
   return { mode: 'new' };
@@ -88,14 +97,23 @@ const sumUsage = (a, b) => Object.fromEntries(['inputTokens', 'cachedInputTokens
   .map(k => [k, (a?.[k] || 0) + (b?.[k] || 0)]));
 
 export class CodexClient {
-  constructor(cfg, { cwd = cfg.claudeCwd, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null } = {}) {
-    const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
-    this.child = spawn(cfg.codexBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null } = {}) {
+    if (cfg.codexSpawn) {
+      // Codex on another computer (remote-runtimes.js): its own config, login and MCP servers;
+      // `cwd` is a path there (empty: that computer's home), never one of this server's.
+      this.child = cfg.codexSpawn(cfg.codexBin, ['app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    } else {
+      const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
+      this.child = spawn(cfg.codexBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    }
     this.pending = new Map(); this.serverRequests = new Set(); this.serial = 0; this.stderr = '';
     this.child.stdin.on('error', () => {});
     this.child.stderr.on('data', data => { this.stderr = (this.stderr + data).slice(-4000); });
     this.child.on('error', error => this.fail(error));
-    this.child.on('close', () => { this.exited = true; this.fail(new Error('Codex CLI 连接已关闭')); });
+    this.child.on('close', (code) => {
+      this.exited = true;
+      this.fail(new Error(cfg.codexExplain?.(this.stderr, code) || 'Codex CLI 连接已关闭'));
+    });
     let buffer = '';
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => {
@@ -203,17 +221,35 @@ function rateUsage(response) {
 }
 
 export class CodexService {
-  constructor(cfg) { this.cfg = cfg; this.models = []; this.statePath = join(cfg.configDir, 'codex-state.json'); this.availability = { state: 'unknown', message: '尚未检查 Codex 连接', checkedAt: null }; }
+  /**
+   * `cfg.codexSpawn` set: Codex on one of the owner's other computers (remote-runtimes.js). Its
+   * state is kept in memory only, its login is whatever that computer has, and the check only
+   * reads the account and models (no model call).
+   */
+  constructor(cfg) {
+    this.cfg = cfg; this.models = []; this.remote = Boolean(cfg.codexSpawn);
+    this.statePath = this.remote ? null : join(cfg.configDir, 'codex-state.json');
+    this.availability = { state: 'unknown', message: '尚未检查 Codex 连接', checkedAt: null };
+  }
   async load() {
+    if (!this.statePath) return;
     const saved = await readJson(this.statePath, null);
     if (saved && ['ready', 'authentication_required', 'error'].includes(saved.state)) this.availability = saved;
   }
-  async setAvailability(state, message) { this.availability = { state, message, checkedAt: new Date().toISOString() }; await writeJsonAtomic(this.statePath, this.availability); return this.availability; }
-  noteFailure(error) { return this.setAvailability(AUTH_ERROR.test(error.message) ? 'authentication_required' : 'error', AUTH_ERROR.test(error.message) ? 'Codex 登录已失效，请通过官方 ChatGPT 登录重新授权' : 'Codex 连接未通过检查'); }
+  async setAvailability(state, message) {
+    this.availability = { state, message, checkedAt: new Date().toISOString() };
+    if (this.statePath) await writeJsonAtomic(this.statePath, this.availability);
+    return this.availability;
+  }
+  noteFailure(error) {
+    if (AUTH_ERROR.test(error.message)) return this.setAvailability('authentication_required', 'Codex 登录已失效，请通过官方 ChatGPT 登录重新授权');
+    // Another computer's Codex: say why (offline, not installed there...), the owner can act on it.
+    return this.setAvailability('error', this.remote ? `Codex 暂不可用：${error.message}` : 'Codex 连接未通过检查');
+  }
   async read(client) {
     const [account, models, usage] = await Promise.all([client.request('account/read'), client.request('model/list', { includeHidden: false }), client.request('account/rateLimits/read').catch(() => ({}))]);
     if (account.account?.type !== 'chatgpt') throw new Error('Codex 需要登录指定的 ChatGPT 订阅账号');
-    if (this.cfg.codexEmail && account.account.email.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
+    if (!this.remote && this.cfg.codexEmail && account.account.email.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
     this.models = codexModels(models.data);
     if (!this.models.length) throw new Error('Codex 没有返回可用模型');
     this.defaultModel = models.data.find(m => m.isDefault)?.model || this.models[0].value;
@@ -229,6 +265,11 @@ export class CodexService {
   async get({ force = false } = {}) { if (force || !this.account || Date.now() - Date.parse(this.fetchedAt) > 60000) await this.refresh(); return { account: this.account, usage: this.usage, version: this.version, fetchedAt: this.fetchedAt }; }
   check() {
     if (this.checking) return this.checking;
+    if (this.remote) {
+      this.checking = this.refresh().then(() => this.setAvailability('ready', 'Codex 连接正常'), (error) => this.noteFailure(error))
+        .finally(() => { this.checking = null; });
+      return this.checking;
+    }
     if (Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
     this.checking = (async () => {
       let text = '';
@@ -251,31 +292,36 @@ export class CodexRunner {
     const manager = this.manager;
     if (manager.shuttingDown) throw new Error('服务正在重启');
     const input = codexInput(content);
-    const run = { id: opts.runId || randomUUID(), conv, msg: message, cwd: opts.cwd || manager.cfg.claudeCwd,
+    const remote = opts.remote || null;
+    const run = { id: opts.runId || randomUUID(), conv, msg: message, cwd: remote ? remote.cwd : opts.cwd || manager.cfg.claudeCwd, remote,
       seq: 0, events: [], listeners: new Set(), approvals: new Map(), killTimers: [], stderr: '',
-      stopRequested: false, finished: false, backend: this, queued: [], toolIndex: new Map(), items: new Map(), textByItem: new Map(),
+      stopRequested: false, finished: false, steering: false, backend: this, queued: [], toolIndex: new Map(), items: new Map(), textByItem: new Map(),
       compactIndex: new Map(), usage: null, inTurn: false };
+    run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
     message.provider = 'codex';
+    if (remote) message.machine = remote.host;
     run.translator = new StreamTranslator(message, event => manager.emit(run, event));
     manager.active.set(conv.id, run); manager.recent.delete(conv.id);
     this.execute(run, input, opts).catch(error => {
-      if (!run.stopRequested && !run.terminated && AUTH_ERROR.test(error.message)) manager.catalog?.codex?.noteFailure(error).catch(() => {});
-      if (!run.finished) { run.translator.result = { subtype: 'error', is_error: true, result: error.message }; manager.finish(run, 1); }
+      if (!run.stopRequested && !run.terminated && AUTH_ERROR.test(error.message)) (remote ? remote.service : manager.catalog?.codex)?.noteFailure(error).catch(() => {});
+      const why = remote && (remote.explain?.(run.client?.stderr || run.stderr, run.client?.child?.exitCode) || null);
+      if (!run.finished) { run.translator.result = { subtype: 'error', is_error: true, result: why || error.message }; manager.finish(run, 1); }
     }).finally(() => run.client?.close());
     return run;
   }
   async execute(run, input, opts) {
     const manager = this.manager;
-    const client = new CodexClient(manager.cfg, { cwd: run.cwd, servers: opts.mcpServers || [], permissionMode: opts.permissionMode,
+    const cfg = run.remote ? { ...manager.cfg, codexSpawn: run.remote.spawn, codexExplain: run.remote.explain } : manager.cfg;
+    const client = new CodexClient(cfg, { cwd: run.cwd, servers: run.remote ? [] : opts.mcpServers || [], permissionMode: opts.permissionMode,
       onNotification: (method, params) => this.update(run, method, params), onRequest: (method, params, id) => this.permission(run, method, params, id) });
     run.client = client; run.child = client.child;
-    client.child.on('close', () => { if (!run.finished) { run.stderr = client.stderr; manager.finish(run, 1); } });
+    client.child.on('close', (code) => { if (!run.finished) { run.stderr = client.stderr; manager.finish(run, code ?? 1); } });
     await client.open();
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const user = run.conv.messages.find(m => m.id === run.msg.parentId);
-    const plan = opts.thread || codexThreadPlan(run.conv, user?.parentId);
-    const base = { model: opts.model, cwd: run.cwd, ...codexPermissions(opts.permissionMode),
-      developerInstructions: manager.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'codex') + '\n你是 Codex。需要向所有者提问时，直接在回复里提出，不调用结构化 request_user_input。' };
+    const plan = opts.thread || codexThreadPlan(run.conv, user?.parentId, run.remote?.host || null);
+    const base = { model: opts.model, cwd: run.cwd, ...codexPermissions(opts.permissionMode, { noSandbox: run.remote?.os === 'windows' }),
+      developerInstructions: manager.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'codex', run.remote) + '\n你是 Codex。需要向所有者提问时，直接在回复里提出，不调用结构化 request_user_input。' };
     let thread = null;
     try {
       if (plan.mode === 'resume') thread = await client.resumeThread({ ...base, threadId: plan.threadId });
@@ -300,7 +346,7 @@ export class CodexRunner {
       if (history.length > 2 * 1024 * 1024) throw new Error('当前分支历史过长，请新建 Codex 对话');
       await this.step(run, () => client.turn(history ? [{ type: 'text', text: `以下是当前分支的可见文字历史：\n${history}\n\n当前消息：` }, ...input] : input, opts.effort ? { effort: opts.effort } : {}));
     }
-    while (run.queued.length && !run.stopRequested && !run.terminated) {
+    while (run.queued.length && !run.stopRequested && !run.terminated && !run.steering) {
       const { entry, input: next } = run.queued.shift();
       run.msg.queued = (run.msg.queued || []).filter(x => x.id !== entry.id);
       run.translator.pushPart({ type: 'followup', ...entry }); manager.emit(run, { type: 'meta', queued: run.msg.queued });
@@ -407,9 +453,26 @@ export class CodexRunner {
     run.translator.updatePart(approval.index); approval.resolve(approval.result(allow)); return true;
   }
   followup(run, entry, content) {
-    if (run.finished || run.stopRequested || run.terminated) return false;
+    if (run.finished || run.stopRequested || run.terminated || run.steering) return false;
     run.queued.push({ entry, input: codexInput(content) }); run.msg.queued = [...(run.msg.queued || []), entry];
     this.manager.emit(run, { type: 'meta', queued: run.msg.queued }); return true;
+  }
+  drainQueued(run) {
+    run.steering = true;
+    const items = run.queued.splice(0).map((x) => x.entry);
+    const rest = (run.msg.queued || []).filter((q) => !items.some((i) => i.id === q.id));
+    const all = [...items, ...rest];
+    run.msg.queued = [];
+    this.manager.emit(run, { type: 'meta', queued: [] });
+    return all;
+  }
+  withdrawQueued(run, id) {
+    const idx = run.queued.findIndex((x) => x.entry.id === id);
+    if (idx < 0) return null;
+    const [{ entry }] = run.queued.splice(idx, 1);
+    run.msg.queued = (run.msg.queued || []).filter((q) => q.id !== id);
+    this.manager.emit(run, { type: 'meta', queued: run.msg.queued });
+    return entry;
   }
   cancel(run) {
     run.terminated = true;

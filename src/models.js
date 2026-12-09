@@ -32,7 +32,10 @@ export class ModelCatalog {
     this.claudeDir = () => undefined;
     this.provider = () => 'claude';
     this.gemini = null;
+    this.geminiOf = null;
     this.codex = null;
+    // Model lists of the services on the owner's other computers (RemoteServices), by `service@host`.
+    this.remote = null;
     this.path = join(cfg.dataDir, 'models.json');
     this.models = [];
     this.fetchedAt = null;
@@ -66,10 +69,33 @@ export class ModelCatalog {
 
   /** `provider` defaults to the one new chats use; every chat and task names its own. */
   find(value, provider = this.provider()) {
-    return this.modelsFor(provider).find((m) => m.value === value) || null;
+    if (!value) return null;
+    const list = this.modelsFor(provider);
+    const direct = list.find((m) => m.value === value);
+    if (direct) return direct;
+    // Legacy flat variant IDs (e.g. `gemini-4-carbon-high` -> base `gemini-4-carbon` + effort `high`).
+    for (const m of list) {
+      if (!m.variants) continue;
+      for (const [eff, vid] of Object.entries(m.variants)) {
+        if (vid === value) return { ...m, inferredEffort: eff };
+      }
+    }
+    return null;
   }
 
-  modelsFor(provider = this.provider()) { return provider !== 'claude' ? this[provider]?.models || [] : this.models; }
+  serviceFor(provider = this.provider()) {
+    const key = String(provider || '');
+    if (key === 'gemini' || key.startsWith('gemini:')) {
+      return this.geminiOf?.(key.startsWith('gemini:') ? key.slice(7) : null) || this.gemini;
+    }
+    return this[key] || null;
+  }
+
+  /** `provider` is a service, `gemini:<dir>`, or `service@host` for one on the owner's other computers. */
+  modelsFor(provider = this.provider()) {
+    if (String(provider).includes('@')) return this.remote?.modelsFor(provider) || [];
+    return provider !== 'claude' ? this.serviceFor(provider)?.models || [] : this.models;
+  }
 
   currentModels() { return this.modelsFor(); }
 
@@ -78,23 +104,26 @@ export class ModelCatalog {
     if (!this.modelsFor(provider).length) throw new Error('模型列表尚未加载，请稍后重试');
     const m = this.find(model, provider);
     if (!m) throw new Error('所选模型当前不可用，请重新选择');
-    if (effort && !m.efforts.includes(effort)) throw new Error(`${m.displayName} 不支持这个推理强度`);
+    const effective = effort || m.inferredEffort || '';
+    if (effective && !m.efforts.includes(effective)) throw new Error(`${m.displayName} 不支持这个推理强度`);
     return m;
   }
 
   /** The configured service whose list has this model (Claude first), or null. */
   providerOf(model) {
     if (!model) return null;
-    return ['claude', 'codex', 'gemini'].find((p) => this.modelsFor(p).some((m) => m.value === model)) || null;
+    return ['claude', 'codex', 'gemini'].find((p) => Boolean(this.find(model, p))) || null;
   }
 
   publicList(provider = this.provider()) {
-    return { models: this.modelsFor(provider), fetchedAt: provider !== 'claude' ? this[provider]?.fetchedAt : this.fetchedAt };
+    if (String(provider).includes('@')) return { models: this.modelsFor(provider), fetchedAt: this.remote?.fetchedAt(provider) || null };
+    return { models: this.modelsFor(provider), fetchedAt: provider !== 'claude' ? this.serviceFor(provider)?.fetchedAt : this.fetchedAt };
   }
 
   /** Starts a CLI just long enough to answer `initialize`; no model call is made. */
   refresh(provider = this.provider()) {
-    if (provider !== 'claude') return this[provider].refresh().then(() => this.publicList(provider));
+    if (String(provider).includes('@')) return this.remote.refresh(provider, { force: true, manual: true }).then(() => this.publicList(provider));
+    if (provider !== 'claude') return this.serviceFor(provider).refresh().then(() => this.publicList(provider));
     if (this.probing) return this.probing;
     this.probing = new Promise((resolve, reject) => {
       const child = this.spawnImpl(this.cfg.claudeBin, [

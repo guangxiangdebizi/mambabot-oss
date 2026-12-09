@@ -1,6 +1,9 @@
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { pathTo } from './store.js';
+import { pathTo, resumePlan } from './store.js';
+import { codexContext, codexThreadPlan } from './codex.js';
+import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
+import { sessionCost } from './context.js';
 
 const compress = promisify(gzip);
 const PAGE_BYTES = 64 * 1024;
@@ -79,4 +82,132 @@ export async function sendConversationJson(req, res, body) {
   for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
   res.writeHead(200);
   res.end(data);
+}
+
+export const conversationSummary = (conv, runs) => ({
+  id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running: runs.isRunning(conv.id),
+  settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,
+  pinned: Number.isFinite(conv.pin),
+});
+
+/** About 60 characters of message text around the first match of `q` (lowercase), or null. */
+export function messageExcerpt(conv, q) {
+  for (const m of conv.messages) {
+    for (const p of m.parts || []) {
+      if ((p.type !== 'text' && p.type !== 'followup') || !p.text) continue;
+      const text = p.text.replace(/\s+/g, ' ');
+      const i = text.toLowerCase().indexOf(q);
+      if (i < 0) continue;
+      const start = Math.max(0, i - 20);
+      return `${start ? '…' : ''}${text.slice(start, i + q.length + 40)}${i + q.length + 40 < text.length ? '…' : ''}`;
+    }
+  }
+  return null;
+}
+
+export function makeTitle(text) {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > 40 ? `${line.slice(0, 39)}…` : line;
+}
+
+export function filterConversations(all, params, runs) {
+  const q = (params.get('q') || '').trim().toLowerCase();
+  let list = all.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+  const project = params.get('project');
+  if (project === 'none') list = list.filter((c) => !c.projectId);
+  else if (project) list = list.filter((c) => c.projectId === project);
+  const pinned = params.get('pinned');
+  if (pinned === '1') list = list.filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
+  else if (pinned === '0') list = list.filter((c) => !Number.isFinite(c.pin));
+  const snippets = new Map();
+  if (q) {
+    list = list.filter((c) => {
+      if ((c.title || '新对话').toLowerCase().includes(q)) return true;
+      const hit = messageExcerpt(c, q);
+      if (hit) snippets.set(c.id, hit);
+      return Boolean(hit);
+    });
+  }
+  const view = (c) => (snippets.has(c.id) ? { ...conversationSummary(c, runs), snippet: snippets.get(c.id) } : conversationSummary(c, runs));
+  if (!params.has('limit')) return { conversations: list.map(view) };
+  const limit = Math.min(200, Math.max(1, Number(params.get('limit')) || 40));
+  const before = params.get('before');
+  if (before) {
+    const [u, id] = before.split('|');
+    list = list.filter((c) => c.updatedAt < u || (c.updatedAt === u && c.id < id));
+  }
+  const page = list.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    conversations: page.map(view),
+    nextCursor: list.length > limit && last ? `${last.updatedAt}|${last.id}` : null,
+  };
+}
+
+export function summarizeMessagesSpend(msgs) {
+  const t = { costUsd: 0, replies: 0, unrecorded: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  for (const m of msgs) {
+    if (m.role !== 'assistant' || m.status === 'running' || m.status === 'stopping') continue;
+    t.replies += 1;
+    if (!m.usage || (m.usage.costUsd === null && m.provider !== 'codex' && m.provider !== 'gemini')) { t.unrecorded += 1; continue; }
+    t.costUsd += m.usage.costUsd || 0;
+    for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']) t[k] += m.usage[k] || 0;
+  }
+  t.costUsd = Math.round(t.costUsd * 1e6) / 1e6;
+  return t;
+}
+
+export async function buildConversationStatus(conv, {
+  cfg, catalog, runs, remoteSvcs, contextProbe, rt, sel, providerName, cwd, dir,
+  geminiContextOf = null, geminiPlanOf = null,
+}) {
+  const path = pathTo(conv, conv.leafId);
+  const compacts = path.flatMap((m) => (m.role === 'assistant' ? m.parts.filter((p) => p.type === 'compact' && p.state === 'done').map((p) => ({ ...p, at: m.finishedAt })) : []));
+  const leaf = path[path.length - 1];
+  const lastReply = path.filter((x) => x.role === 'assistant').at(-1);
+  const info = catalog.find(sel.model, catalogKey(rt));
+  let context = null;
+  let contextError = null;
+  let plan = resumePlan(conv, leaf?.id ?? null);
+  if (rt.provider === 'codex') {
+    context = lastReply?.provider === 'codex' && (lastReply.machine || null) === (rt.machine || null) ? codexContext(lastReply) : null;
+    if (!context) contextError = '这个分支还没有 Codex 回复，发出一条消息后会显示';
+    plan = { ok: true, resume: codexThreadPlan(conv, leaf?.id ?? null, rt.machine || null).mode !== 'new' ? {} : null };
+  } else if (rt.provider === 'gemini' && geminiContextOf) {
+    const last = [...path].reverse().find((m) => m.role === 'assistant' && m.provider === 'gemini' && m.geminiContext);
+    context = last ? geminiContextOf(last) : null;
+    if (!context) contextError = '这个分支还没有 Antigravity 上下文记录，发出一条消息后会显示';
+    const gp = geminiPlanOf ? geminiPlanOf(conv, leaf?.id ?? null, cwd, rt.account || null) : { mode: 'new' };
+    plan = { ok: true, resume: gp.mode === 'resume' ? {} : null };
+  } else if (rt.machine) {
+    contextError = `「${remoteSvcs.nameOf(rt.machine)}」上的 Claude 暂不支持实时统计上下文`;
+    if ((lastReply?.machine || null) !== rt.machine) plan = { ok: true, resume: null };
+  } else if (rt.provider !== 'claude') {
+    contextError = `${providerName(rt.provider)} 上下文统计暂不支持实时探测`;
+  } else if (!plan.ok) {
+    contextError = plan.error;
+  } else {
+    try {
+      context = await contextProbe.get({ resume: plan.resume, model: sel.model, cwd, dir });
+    } catch (err) {
+      contextError = err.message;
+    }
+  }
+  const sessionIds = [...new Set(conv.messages.filter((m) => m.role === 'assistant' && m.sessionId).map((m) => m.sessionId))];
+  const costs = await Promise.all(sessionIds.map((id) => sessionCost(cfg, id, cwd)));
+  const cli = sessionIds.length ? {
+    costUsd: Math.round(costs.reduce((a, c) => a + (c?.costUsd || 0), 0) * 1e6) / 1e6,
+    sessions: sessionIds.length, missing: costs.filter((c) => !c).length,
+  } : null;
+  return {
+    runtime: idOfRuntime(rt), provider: rt.provider, ...machineField(rt),
+    model: { value: sel.model, effort: sel.effort || null, displayName: info?.displayName || sel.model, resolvedModel: info?.resolvedModel || null },
+    running: runs.isRunning(conv.id),
+    hasSession: Boolean(plan.ok && plan.resume),
+    context, contextError,
+    spend: { branch: summarizeMessagesSpend(path), all: summarizeMessagesSpend(conv.messages), cli },
+    compactions: compacts.length,
+    lastCompact: compacts.length ? compacts[compacts.length - 1] : null,
+    fetchedAt: new Date().toISOString(),
+  };
 }

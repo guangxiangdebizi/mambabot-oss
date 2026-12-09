@@ -8,7 +8,7 @@ const args = process.argv.slice(2);
 const host = args[args.length - 1];
 const ROOT = realpathSync(process.env.FAKE_SFTP_ROOT);
 if (host === 'offline-pc') {
-  process.stderr.write('ssh: connect to host 127.0.0.1 port 23662: Connection refused\r\nConnection closed\r\n');
+  process.stderr.write('ssh: connect to host 127.0.0.1 port 22022: Connection refused\r\nConnection closed\r\n');
   process.exit(255);
 }
 

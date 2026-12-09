@@ -13,6 +13,9 @@ test('Codex content, dynamic models, permissions, and MCP secrets use native bou
   assert.equal(codexPermissions('acceptEdits').approvalPolicy, 'untrusted');
   assert.equal(codexPermissions('auto').sandbox, 'workspace-write');
   assert.equal(codexPermissions('bypassPermissions').sandbox, 'danger-full-access');
+  // Another computer running Windows: no sandbox (its setup needs that desktop), approvals instead.
+  assert.deepEqual(codexPermissions('auto', { noSandbox: true }), { approvalPolicy: 'untrusted', sandbox: 'danger-full-access' });
+  assert.equal(codexPermissions('bypassPermissions', { noSandbox: true }).approvalPolicy, 'never');
   const processConfig = codexProcessConfig({ codexHome: '/private' }, [{ name: 'test', url: 'http://127.0.0.1/mcp', headers: [{ name: 'Authorization', value: 'private-mcp-token' }] }]);
   assert.equal(processConfig.env.CODEX_HOME, '/private');
   assert.equal(processConfig.env.AW_CODEX_MCP_0_0, 'private-mcp-token');

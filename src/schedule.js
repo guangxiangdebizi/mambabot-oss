@@ -169,27 +169,32 @@ export class TaskScheduler {
     if (input.runtime !== undefined && input.runtime !== null) {
       const rt = this.resolveRuntime ? this.resolveRuntime(input.runtime) : null;
       if (!rt) throw new Error('没有这个 AI 服务或账号');
-      Object.assign(out, rt);
+      // `machine` only for a service on another computer; a local one clears it.
+      Object.assign(out, { machine: undefined }, rt);
     }
     // Model and effort can change independently; null means "the service's default".
     if (input.model !== undefined) out.model = input.model ? String(input.model) : null;
     if (input.effort !== undefined) out.effort = input.effort ? String(input.effort) : null;
     if (out.model !== undefined || out.effort !== undefined || out.provider !== undefined) {
       const provider = out.provider ?? existing?.provider ?? null;
+      const machine = out.provider !== undefined ? out.machine ?? null : existing?.machine ?? null;
+      // The catalog key of the task's model list: its service, or `service@host` on another computer.
+      const key = provider && machine ? `${provider}@${machine}` : provider;
       let model = out.model !== undefined ? out.model : existing?.model ?? null;
       const effort = out.effort !== undefined ? out.effort : existing?.effort ?? null;
       // Another service without a model named: the old one belongs to the old service.
-      if (input.model === undefined && model && out.provider !== undefined && out.provider !== existing?.provider) {
+      const moved = out.provider !== undefined && (out.provider !== existing?.provider || machine !== (existing?.machine ?? null));
+      if (input.model === undefined && model && moved) {
         model = null;
         out.model = null;
       }
       try {
-        this.validateModel?.(model, effort, provider);
+        this.validateModel?.(model, effort, key);
       } catch (err) {
         // A new model that lacks the old effort level: drop the stale level instead of failing.
         if (input.effort !== undefined || !effort) throw err;
         out.effort = null;
-        this.validateModel?.(model, null, provider);
+        this.validateModel?.(model, null, key);
       }
     }
     if (input.target !== undefined) {
@@ -206,6 +211,7 @@ export class TaskScheduler {
     const task = {
       id: randomUUID(), name: fields.name, prompt: fields.prompt, cron: fields.cron,
       enabled: fields.enabled ?? true, provider: fields.provider ?? 'claude', account: fields.account ?? null,
+      ...(fields.machine ? { machine: fields.machine } : {}),
       model: fields.model ?? null, effort: fields.effort ?? null,
       target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
       lastRunAt: null, lastStatus: null, lastError: null, lastConversationId: null, nextRunAt: null,
@@ -343,7 +349,7 @@ const TOOLS = [
 
 const view = (t) => ({
   id: t.id, name: t.name, cron: t.cron, schedule: describeCron(t.cron), prompt: t.prompt, enabled: t.enabled,
-  runtime: runtimeId(t.provider || 'claude', t.account), model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
+  runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
   lastStatus: t.lastStatus, lastError: t.lastError,
 });
 

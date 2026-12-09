@@ -10,7 +10,7 @@ import { isAbsolute, join, resolve } from 'node:path';
  * default directory (~/.claude), which must run with CLAUDE_CONFIG_DIR unset: setting it, even
  * to ~/.claude, moves `.claude.json` and so loses the default account's MCP and project state.
  */
-export function parseClaudeAccounts(value, home) {
+export function parseAccountDirs(value, home, { nullIfPath = null } = {}) {
   const accounts = [];
   const seen = new Set();
   for (const item of (value || '').split(',')) {
@@ -23,9 +23,17 @@ export function parseClaudeAccounts(value, home) {
     path = resolve(path);
     if (seen.has(path)) continue;
     seen.add(path);
-    accounts.push({ id: path, name, dir: path === join(home, '.claude') ? null : path });
+    accounts.push({ id: path, name, dir: nullIfPath && path === nullIfPath ? null : path });
   }
   return accounts;
+}
+
+export function parseClaudeAccounts(value, home) {
+  return parseAccountDirs(value, home, { nullIfPath: join(home, '.claude') });
+}
+
+export function parseGeminiAccounts(value, home) {
+  return parseAccountDirs(value, home);
 }
 
 /**
@@ -37,6 +45,15 @@ export function claudeEnv(dir, extra = {}) {
   if (dir === null) delete env.CLAUDE_CONFIG_DIR;
   else if (dir) env.CLAUDE_CONFIG_DIR = dir;
   return env;
+}
+
+/**
+ * Whether an `initialize` account payload represents an active login. An unauthenticated
+ * Claude Code config directory still reports `apiProvider: "firstParty"` with null email/plan.
+ */
+export function isClaudeAuthenticated(acct) {
+  if (!acct || typeof acct !== 'object') return false;
+  return Boolean(acct.email || acct.plan || acct.subscriptionType || (acct.provider && acct.provider !== 'firstParty') || (acct.apiProvider && acct.apiProvider !== 'firstParty'));
 }
 
 /**

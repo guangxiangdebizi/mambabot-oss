@@ -1,44 +1,230 @@
 import readline from 'node:readline';
-const emit = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
-const update = (u) => emit({ method: 'session/update', params: { sessionId: 'fake-gemini-session', update: u } });
-let permission;
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+if (args[0] === 'usage') {
+  const home = process.env.HOME || '';
+  const link = join(home, '.gemini');
+  const isLink = existsSync(link) && lstatSync(link).isSymbolicLink();
+  process.stdout.write(`Checking Antigravity quota (symlink=${isLink})...\n`);
+  process.stdout.write(`${JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.72, reset_time: '2026-12-09T12:00:00Z' },
+              { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.996, reset_time: '2026-12-15T16:00:00Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+              { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.85, reset_time: '2026-12-15T16:00:00Z' },
+            ],
+          },
+        ],
+      },
+    },
+  })}\n`);
+  process.exit(0);
+}
+
+const dirIdx = args.indexOf('--gemini-dir');
+const geminiDir = dirIdx >= 0 ? args[dirIdx + 1] : '';
+const storePath = geminiDir ? join(geminiDir, 'fake-acp-sessions.json') : '';
+const loadSessions = () => {
+  if (!storePath || !existsSync(storePath)) return {};
+  try { return JSON.parse(readFileSync(storePath, 'utf8')); } catch { return {}; }
+};
+const saveSessions = (data) => {
+  if (storePath) writeFileSync(storePath, JSON.stringify(data));
+};
+
+let seq = 0;
+let sessionId = 'fake-gemini-session';
 let model = 'gemini-test-high';
+let mode = 'default';
+let systemAppend = '';
+let permission = null;
+
+const AVAILABLE_MODELS = [
+  { modelId: 'gemini-test-high', name: 'Gemini Test (High)' },
+  { modelId: 'gemini-test-xhigh', name: 'Gemini Test (XHigh)' },
+  { modelId: 'gemini-test-medium', name: 'Gemini Test (Medium)' },
+  { modelId: 'gemini-test-low', name: 'Gemini Test (Low)' },
+  { modelId: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+  { modelId: 'claude-test-high', name: 'Claude Test (High)' },
+  { modelId: 'claude-test-medium', name: 'Claude Test (Medium)' },
+  { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+  { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+];
+
+const CONFIG_OPTIONS = [
+  {
+    id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-test',
+    options: [
+      { value: 'gemini-test', name: 'Gemini Test' },
+      { value: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+      { value: 'claude-test', name: 'Claude Test' },
+      { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    ],
+  },
+  {
+    id: 'thought_level', name: 'Thinking Level', category: 'thought_level', type: 'select', currentValue: 'high',
+    options: [
+      { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra' },
+    ],
+  },
+];
+
+const emit = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
+const update = (u) => emit({ method: 'session/update', params: { sessionId, update: u } });
+
+const sessionPayload = () => ({
+  sessionId,
+  models: { currentModelId: 'gemini-test-high', availableModels: AVAILABLE_MODELS },
+  modes: { currentModeId: mode, availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'auto' }, { id: 'plan' }] },
+  configOptions: CONFIG_OPTIONS,
+  _meta: { antigravity: { tier: { name: 'Fake Starter Tier', id: 'free-tier' } } },
+});
+
 const answer = (id, text) => {
+  const sessions = loadSessions();
+  sessions[sessionId] = (sessions[sessionId] || 0) + 1;
+  saveSessions(sessions);
+  update({ sessionUpdate: 'usage_update', used: 14200, size: 1000000 });
   update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
   emit({ id, result: { stopReason: 'end_turn' } });
 };
+
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
-  if (m.id === 'permission') {
-    answer(permission, m.result?.outcome?.optionId === 'yes' ? 'ALLOWED' : 'DENIED');
+  if (m.id === 'permission-1') {
+    if (m.result?.outcome?.optionId !== 'yes') {
+      answer(permission, 'DENIED');
+      return;
+    }
+    // Ask a second command permission to test per-run `allow_run` ("本次回复内都允许").
+    emit({
+      id: 'permission-2', method: 'session/request_permission',
+      params: {
+        toolCall: { kind: 'execute', title: 'Run second command', rawInput: { command: 'echo two' } },
+        options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }],
+      },
+    });
     return;
   }
+  if (m.id === 'permission-2') {
+    const opt = m.result?.outcome?.optionId;
+    answer(permission, opt === 'yes' ? 'ALLOWED' : opt === 'always' ? 'LEAKED_ALWAYS' : 'DENIED_SECOND');
+    return;
+  }
+
   switch (m.method) {
-    case 'initialize': emit({ id: m.id, result: { protocolVersion: 1, agentInfo: { version: 'fake' } } }); break;
-    case 'session/new': emit({ id: m.id, result: { sessionId: 'fake-gemini-session', models: {
-      currentModelId: 'gemini-test-high', availableModels: [
-        { modelId: 'claude-test-high', name: 'Claude Test (High)' }, { modelId: 'gemini-test-high', name: 'Gemini Test' },
-      ],
-    }, _meta: { antigravity: { tier: { name: 'Fake Starter Tier', id: 'free-tier' } } } } }); break;
-    case 'session/set_model': model = m.params.modelId; emit({ id: m.id, result: {} }); break;
-    case 'session/set_mode': emit({ id: m.id, result: {} }); break;
-    case 'session/prompt': {
-      const text = m.params.prompt.at(-1)?.text || '';
-      // The connection check must not spend the plan's Claude/GPT allowance.
-      if (text.startsWith('Reply with exactly MAMBABOT_READY')) answer(m.id, model.startsWith('gemini-') ? 'MAMBABOT_READY' : `CHECK_ON:${model}`);
-      else if (text === 'which model') answer(m.id, `MODEL:${model}`);
-      else if (text === 'ask permission') {
-        permission = m.id;
-        emit({ id: 'permission', method: 'session/request_permission', params: { toolCall: { title: 'Run test command' }, options: [
-          { optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' },
-        ] } });
-      } else if (text === 'verification') answer(m.id, '⚠ Verification Required');
-      else if (text === 'slow') setTimeout(() => answer(m.id, 'SLOW'), 300);
-      else if (text === 'capture context') answer(m.id, JSON.stringify(m.params.prompt));
-      else answer(m.id, `GEMINI:${text}`);
+    case 'initialize':
+      emit({
+        id: m.id,
+        result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.5.26-fake' },
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { resume: {}, fork: {} },
+            _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
+          },
+        },
+      });
+      break;
+    case 'session/new': {
+      const sessions = loadSessions();
+      sessionId = `fake-agy-${Date.now()}-${++seq}`;
+      sessions[sessionId] = 0;
+      saveSessions(sessions);
+      systemAppend = m.params?._meta?.antigravity?.systemPrompt?.append || '';
+      emit({ id: m.id, result: sessionPayload() });
       break;
     }
-    case 'session/cancel': process.exit(0); break;
-    default: emit({ id: m.id, error: { code: -32601, message: 'Unsupported test request' } });
+    case 'session/resume': {
+      const sessions = loadSessions();
+      const target = m.params?.sessionId;
+      if (!(target in sessions)) {
+        emit({ id: m.id, error: { code: -32004, message: 'Session not found' } });
+        break;
+      }
+      sessionId = target;
+      systemAppend = m.params?._meta?.antigravity?.systemPrompt?.append || '';
+      emit({ id: m.id, result: sessionPayload() });
+      break;
+    }
+    case 'session/fork': {
+      const sessions = loadSessions();
+      const target = m.params?.sessionId;
+      if (!(target in sessions)) {
+        emit({ id: m.id, error: { code: -32004, message: 'Session not found' } });
+        break;
+      }
+      sessionId = `fork-${target}-${++seq}`;
+      sessions[sessionId] = sessions[target];
+      saveSessions(sessions);
+      systemAppend = m.params?._meta?.antigravity?.systemPrompt?.append || '';
+      emit({ id: m.id, result: sessionPayload() });
+      break;
+    }
+    case 'session/set_model':
+      model = m.params.modelId;
+      emit({ id: m.id, result: {} });
+      break;
+    case 'session/set_mode':
+      mode = m.params.modeId;
+      emit({ id: m.id, result: {} });
+      break;
+    case 'session/prompt': {
+      const text = m.params.prompt.at(-1)?.text || '';
+      const sessions = loadSessions();
+      const priorTurns = sessions[sessionId] || 0;
+      if (text.startsWith('Reply with exactly MAMBABOT_READY')) {
+        answer(m.id, model.startsWith('gemini-') ? 'MAMBABOT_READY' : `CHECK_ON:${model}`);
+      } else if (text === 'which model') {
+        answer(m.id, `MODEL:${model}`);
+      } else if (text === 'session info') {
+        answer(m.id, `SID:${sessionId} PRIOR:${priorTurns} SYS:${Boolean(systemAppend)} PARTS:${m.params.prompt.length}`);
+      } else if (text.includes('btw side')) {
+        answer(m.id, `AGY_SIDE:${sessionId.startsWith('fork-')}:${priorTurns}:${mode}`);
+      } else if (text === 'run bash tool') {
+        update({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', kind: 'execute', title: 'List workspace', rawInput: { command: 'ls -la' }, status: 'in_progress' });
+        update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', kind: 'execute', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'total 42' } }] });
+        answer(m.id, 'TOOL_OK');
+      } else if (text === 'ask permission') {
+        permission = m.id;
+        emit({
+          id: 'permission-1', method: 'session/request_permission',
+          params: {
+            toolCall: { kind: 'execute', title: 'Run test command', rawInput: { command: 'echo one' } },
+            options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }],
+          },
+        });
+      } else if (text === 'verification') {
+        answer(m.id, '⚠ Verification Required');
+      } else if (text === 'slow') {
+        setTimeout(() => answer(m.id, 'SLOW'), 300);
+      } else if (text === 'capture context') {
+        answer(m.id, JSON.stringify(m.params.prompt));
+      } else {
+        answer(m.id, `GEMINI:${text}`);
+      }
+      break;
+    }
+    case 'session/cancel':
+      process.exit(0);
+      break;
+    default:
+      emit({ id: m.id, error: { code: -32601, message: 'Unsupported test request' } });
   }
 });

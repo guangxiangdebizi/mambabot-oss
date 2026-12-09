@@ -2,8 +2,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
 import { StreamTranslator, approvalDetail, summarizeTool } from './stream.js';
-import { GeminiRunner } from './gemini.js';
+import { GeminiRunner, splitGeminiModelId } from './gemini.js';
 import { CodexRunner } from './codex.js';
+import { PERMISSION_MODES, buildHandoff, catalogKey, projectNote, remoteNote } from './runtimes.js';
+
+export { PERMISSION_MODES, projectNote, remoteNote };
 
 const RECENT_KEEP_MS = 2 * 60 * 1000;
 const STDERR_KEEP = 2000;
@@ -11,39 +14,6 @@ const STDERR_KEEP = 2000;
 // if none starts within this time the reply is over.
 const BACKGROUND_SETTLE_MS = 15 * 1000;
 const RESULT_SETTLE_MS = 100;
-
-// Appended to Claude's system prompt on every web run. Facts about one particular host
-// (machine, other sessions, SSH aliases, sudo) belong in `<configDir>/handoff.md`, which is
-// appended after these lines when present.
-const HANDOFF = [
-  '你正在通过 MambaBot 网页界面为唯一的所有者工作，对方从手机或浏览器访问。',
-  '网页端无法回答交互式提问。需要授权的工具调用会交给所有者在网页上允许或拒绝；被拒绝时说明影响并给出替代方案。',
-];
-// Claude Code asks for these even under bypassPermissions; avoiding them keeps 完全放行 quiet.
-const CLAUDE_HANDOFF = [
-  '写 Bash 命令时避开 Claude Code 在任何权限模式下（包括完全放行）都要人工确认的写法：不要把 cd 和写文件、重定向、rm 放进同一条命令（直接用绝对路径，或 git -C、make -C、--prefix 之类的参数）；rm 的目标写成不带通配符的绝对路径（要清空目录就 rm -rf 绝对路径后再 mkdir，或用 find 绝对路径 -delete）；不要用进程替换 <(...) 或 >(...)（改用临时文件、管道或 heredoc）；写入目标路径里不要用 $变量、~user、反引号或引号拼接。能拆成几条简单命令就拆开。',
-];
-const BROWSER_HANDOFF = [
-  '浏览器：browseros-neo 工具连接的是这台服务器上的一个真实浏览器，所有者可以在网页右侧实时看到它。',
-  '遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：调用 request_human_help（kind 选 login/captcha/approval/other，reason 用中文简述需要所有者做什么），然后反复调用 await_human_help 直到状态为 resolved，期间不要操作页面。',
-  '所有者交还控制后，先用 snapshot 或 read 核实页面上确实已登录或已完成，再继续任务；没有核实之前不要声称登录成功。',
-];
-const TOOLS_HANDOFF = [
-  '图文并茂：网页会把回复里的 Markdown 图片直接显示出来。讲解时需要配图（截图、图表、示意图、网上的图片），就在正文相应位置写 ![简短说明](地址)，可以和文字穿插、一条回复放多张。地址可以是本机文件的绝对路径、相对当前工作目录的路径，或 https 图片链接（服务器代为加载，所有者在国内也能看到）。本机图片在回复结束时自动保存一份，之后文件被删也不影响显示。不要为了显示图片再额外调用工具。',
-  '让所有者阅读文件：PDF、Word（docx）、Excel（xlsx）、PPT（pptx）、CSV、Markdown、代码、Jupyter 笔记本、音视频都能在网页里直接打开。正文里写 Markdown 链接 [报告.pdf](/绝对/路径/报告.pdf) 或用反引号写出路径，所有者点一下就能在网页右侧阅读。要把成品文件作为附件交付（保存一份副本、方便下载），用 assistant-media 的 show_file。',
-  '定时任务：所有者在网页“定时任务”里能看到和编辑的任务，用 assistant-tasks 工具查看、新建、修改、删除（cron 为 5 段表达式，按服务器本地时间）。每个任务固定自己的 AI 服务、账号和模型，切换网页默认服务不会改变已有任务。不要用 CronCreate、系统 crontab 或 /loop 代替，它们在网页端不会持续存在或不可见。',
-  '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
-];
-
-// Owner-selectable in 用量与设置. "manual" is the CLI's normal prompting mode; prompts are
-// relayed to the page as approval cards in every mode that still prompts.
-export const PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'bypassPermissions'];
-const MODE_NOTE = {
-  manual: '当前权限模式：逐条确认。',
-  acceptEdits: '当前权限模式：自动允许文件编辑，其他需要授权的操作仍由所有者在网页上确认。',
-  auto: '当前权限模式：auto，由 Claude Code 自动判断，拿不准的操作仍由所有者在网页上确认。',
-  bypassPermissions: '当前权限模式：完全放行，所有者选择了不逐条确认，工具调用（包括 sudo -n）会直接执行。正因为没有确认环节：删除数据、修改系统或服务配置、对外发送消息/发帖/付款这类不可逆操作，先在回复里说明并得到所有者明确同意再做。',
-};
 
 /** One Claude Code process per running reply, driven over the stream-json control channel. */
 export class RunManager {
@@ -82,37 +52,48 @@ export class RunManager {
    * @param opts.cwd  the chat's working directory (its project's); the default one otherwise
    * @param opts.project  { name } of the chat's project, mentioned to Claude
    */
+  /**
+   * @param opts.remote  the reply runs on one of the owner's other computers (remote-runtimes.js):
+   *   { host, name, os, cwd (a path there), spawn(bin, args, opts), onModels?, explain?, service }
+   */
   start(conv, message, content, {
     model = '', effort = '', resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
     cwd = this.cfg.claudeCwd, project = null, mcpServers = [], provider = this.provider(),
-    // The chat's own Claude account (claude-accounts.js); undefined = the server's default.
-    account = null, claudeDir = this.claudeDir(), codexThread = null, compact = false,
+    // The chat's own Claude or Gemini account; undefined = the server's default.
+    account = null, claudeDir = this.claudeDir(), geminiDir = undefined, geminiService = undefined, geminiAccount = undefined,
+    codexThread = null, compact = false, remote = null,
   } = {}) {
+    if (account && geminiAccount !== undefined) return this.gemini.start(conv, message, content, {
+      model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
+    });
     if (provider === 'gemini') return this.gemini.start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers,
+      model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
     });
     if (provider === 'codex') return this.codex.start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers, thread: codexThread, compact,
+      model, effort, runId, permissionMode, cwd, project, mcpServers, thread: codexThread, compact, remote,
     });
     message.provider = 'claude';
-    if (account) message.account = account;
+    if (account && !remote) message.account = account;
+    if (remote) message.machine = remote.host;
     const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : 'manual';
     if (this.shuttingDown) throw new Error('服务正在重启');
     const run = {
       id: runId, conv, msg: message, cwd, seq: 0, events: [], listeners: new Set(),
-      approvals: new Map(), stopRequested: false, finished: false, stderr: '', killTimers: [],
+      approvals: new Map(), stopRequested: false, finished: false, steering: false, stderr: '', killTimers: [],
       // uuids of the user messages written to this process; their replays are not transcript tails.
-      sent: new Set(), inputClosed: false,
+      sent: new Set(), inputClosed: false, pendingStdin: [],
       // Between turns (after a result) and the background tasks Claude left running: while any
       // run, Claude Code wakes the reply up again when they finish, so input stays open.
-      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null,
+      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, remote,
     };
+    run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
     run.translator = new StreamTranslator(message, (ev) => this.emit(run, ev));
     this.active.set(conv.id, run);
     this.recent.delete(conv.id);
 
     const args = [
-      ...this.cfg.claudePrefixArgs,
+      // A remote computer runs its own `claude` (remote-runtimes.js), not this server's command.
+      ...(remote ? [] : this.cfg.claudePrefixArgs),
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages',
       // Echoes each user message when Claude Code takes it in: the delivery signal for follow-ups.
@@ -121,7 +102,7 @@ export class RunManager {
       '--permission-mode', mode, '--permission-prompt-tool', 'stdio',
       // Session-scoped cron dies with this one-reply process; scheduled work uses assistant-tasks.
       '--disallowedTools', 'AskUserQuestion,CronCreate,CronDelete,CronList,ScheduleWakeup',
-      '--append-system-prompt', this.handoff(mode, cwd, project),
+      '--append-system-prompt', this.handoff(mode, cwd, project, 'claude', remote),
     ];
     if (resume?.sessionId) {
       args.push('--resume', resume.sessionId);
@@ -132,11 +113,13 @@ export class RunManager {
     if (effort) args.push('--effort', effort);
     args.push(...extraArgs);
 
-    const child = this.spawnImpl(this.cfg.claudeBin, args, {
-      cwd,
-      env: claudeEnv(claudeDir),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const child = remote
+      ? remote.spawn(this.cfg.claudeBin, args, { remoteCwd: remote.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+      : this.spawnImpl(this.cfg.claudeBin, args, {
+        cwd,
+        env: claudeEnv(claudeDir),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
     run.child = child;
     child.stdin.on('error', () => {});
     let buf = '';
@@ -160,27 +143,29 @@ export class RunManager {
 
     this.send(run, { type: 'control_request', request_id: `init_${run.id}`, request: { subtype: 'initialize', hooks: null } });
     this.sendUser(run, randomUUID(), content);
-    this.log.info(`回复开始 conv=${conv.id} run=${run.id} pid=${child.pid ?? '-'}`);
+    this.log.info(`回复开始 conv=${conv.id} run=${run.id} pid=${child.pid ?? '-'}${remote ? ` host=${remote.host}` : ''}`);
     return run;
   }
 
   /** System prompt addition for one run; `provider` drops the lines only Claude Code needs. */
-  handoff(mode, cwd = this.cfg.claudeCwd, project = null, provider = 'claude') {
-    return [
-      ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []),
-      projectNote(project, cwd),
-      ...(this.cfg.browserEnabled ? BROWSER_HANDOFF : []), ...TOOLS_HANDOFF,
-      ...(this.handoffExtra ? [this.handoffExtra] : []), MODE_NOTE[mode],
-    ].join('\n');
+  handoff(mode, cwd = this.cfg.claudeCwd, project = null, provider = 'claude', remote = null) {
+    return buildHandoff({
+      mode, cwd, project, provider, remote,
+      browserEnabled: this.cfg.browserEnabled, handoffExtra: this.handoffExtra,
+    });
   }
 
   /** A reply must never silently come from a different model than the one selected. */
   checkModel(run) {
     const { msg } = run;
-    const want = msg.requested?.model && this.catalog?.find(msg.requested.model, msg.requested.provider || msg.provider)?.resolvedModel;
-    if (want && msg.modelUsed && msg.modelUsed !== want) {
-      run.translator.pushPart({ type: 'notice', text: `注意：运行时实际使用的是 ${msg.modelUsed}，不是所选的 ${want}。` });
+    const req = msg.requested ? { provider: msg.requested.provider || msg.provider, machine: msg.requested.machine } : null;
+    const want = req && msg.requested.model && this.catalog?.find(msg.requested.model, catalogKey(req))?.resolvedModel;
+    if (!want || !msg.modelUsed || msg.modelUsed === want) return;
+    if ((req?.provider || msg.provider) === 'gemini') {
+      if (want.includes('orchestrator')) return;
+      if (splitGeminiModelId(want).base === splitGeminiModelId(msg.modelUsed).base) return;
     }
+    run.translator.pushPart({ type: 'notice', text: `注意：运行时实际使用的是 ${msg.modelUsed}，不是所选的 ${want}。` });
   }
 
   /** Working directory of a live run (relative paths from its tools resolve against it). */
@@ -204,12 +189,49 @@ export class RunManager {
   followup(convId, entry, content) {
     const run = this.active.get(convId);
     if (run?.backend) return run.backend.followup(run, entry, content);
-    if (!run || run.finished || run.stopRequested || run.terminated || run.inputClosed || !run.child?.stdin?.writable) return false;
+    if (!run || run.finished || run.stopRequested || run.terminated || run.steering || run.inputClosed || !run.child?.stdin?.writable) return false;
     clearTimeout(run.settleTimer);
+    if (run.approvals.size > 0) {
+      run.pendingStdin.push({ entry, content });
+      run.msg.queued = [...(run.msg.queued || []), entry];
+      this.emit(run, { type: 'meta', queued: run.msg.queued });
+      return true;
+    }
+    entry.stdinWritten = true;
     run.msg.queued = [...(run.msg.queued || []), entry];
     this.emit(run, { type: 'meta', queued: run.msg.queued });
     this.sendUser(run, entry.id, content);
     return true;
+  }
+
+  /** Pulls all unconsumed queued follow-ups out of a live run so Steer can send them immediately as a new turn. */
+  drainQueued(convId) {
+    const run = this.active.get(convId);
+    if (!run || run.finished) return [];
+    if (run.backend?.drainQueued) return run.backend.drainQueued(run);
+    run.steering = true;
+    run.pendingStdin.splice(0);
+    const items = [...(run.msg.queued || [])];
+    run.msg.queued = [];
+    this.emit(run, { type: 'meta', queued: [] });
+    return items;
+  }
+
+  /** Withdraws one unconsumed follow-up back to the composer (`null` if missing, `false` if already flushed to Claude stdin). */
+  withdrawQueued(convId, followupId) {
+    const run = this.active.get(convId);
+    if (!run || run.finished) return null;
+    if (run.backend?.withdrawQueued) return run.backend.withdrawQueued(run, followupId);
+    const pIdx = run.pendingStdin.findIndex((x) => x.entry.id === followupId);
+    if (pIdx >= 0) {
+      const [{ entry }] = run.pendingStdin.splice(pIdx, 1);
+      run.msg.queued = (run.msg.queued || []).filter((q) => q.id !== followupId);
+      this.emit(run, { type: 'meta', queued: run.msg.queued });
+      return entry;
+    }
+    const existing = (run.msg.queued || []).find((q) => q.id === followupId);
+    if (!existing) return null;
+    return false;
   }
 
   sendUser(run, uuid, content) {
@@ -255,7 +277,8 @@ export class RunManager {
     if (m.type === 'control_request') return this.onControlRequest(run, m);
     if (m.type === 'control_cancel_request') return this.resolveApproval(run, this.approvalByRequest(run, m.request_id), 'expired', false);
     if (m.type === 'control_response') {
-      if (m.response?.request_id === `init_${run.id}`) this.catalog?.update(m.response.response?.models);
+      // A remote computer's list is its own: it must not replace this server's.
+      if (m.response?.request_id === `init_${run.id}`) (run.remote ? run.remote.onModels?.(m.response.response?.models) : this.catalog?.update(m.response.response?.models));
       return undefined;
     }
     if (m.type === 'user' && m.isReplay && run.sent.has(m.uuid)) return this.delivered(run, m.uuid);
@@ -373,6 +396,12 @@ export class RunManager {
       const message = decision === 'deny' ? '所有者在网页上拒绝了这个操作。' : '授权请求已失效，操作未执行。';
       const allow = decision === 'allow' || decision === 'allow_run';
       this.send(run, this.permissionResponse(a.requestId, a.input, allow ? 'allow' : 'deny', message, decision === 'allow_run' ? a.suggestions : null));
+      if (!run.approvals.size && !run.stopRequested && !run.steering && run.pendingStdin.length) {
+        for (const item of run.pendingStdin.splice(0)) {
+          item.entry.stdinWritten = true;
+          this.sendUser(run, item.entry.id, item.content);
+        }
+      }
     }
     return true;
   }
@@ -433,7 +462,8 @@ export class RunManager {
     const result = translator.result;
     let status = 'done';
     let error;
-    const runtime = run.backend?.name || (run.backend ? 'Gemini' : 'Claude');
+    const base = run.backend?.name || (run.backend ? 'Gemini' : 'Claude');
+    const runtime = run.remote ? `「${run.remote.name}」上的 ${base}` : base;
     if (run.stopRequested) {
       status = 'stopped';
     } else if (run.terminated) {
@@ -444,11 +474,13 @@ export class RunManager {
       error = `无法启动 ${runtime}，请检查服务配置。`;
     } else if (!result) {
       status = 'error';
-      error = `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
+      error = (run.remote && run.remote.explain?.(run.stderr, code)) || `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
     } else if (result.is_error || result.subtype !== 'success') {
       status = 'error';
       error = clipError(result.result) || `${runtime} 返回错误（${result.subtype}）。`;
     }
+    // An account reason on another computer (no balance, logged out, limit reached): say so in the picker.
+    if (run.remote && status === 'error' && error) run.remote.fail?.(error);
     const denials = result?.permission_denials || [];
     if (denials.length && status !== 'stopped') {
       const names = [...new Set(denials.map((d) => d.tool_name))].join('、');
@@ -470,6 +502,7 @@ export class RunManager {
       this.emit(run, { type: 'end' });
       run.listeners.clear();
       run.onFinished?.();
+      run._resolveDone?.();
     };
     // Last changes to the reply before it is saved (images it shows are copied, see server.js).
     Promise.resolve()
@@ -502,20 +535,6 @@ export class RunManager {
       this.terminate(run);
     })));
   }
-}
-
-/** Where the chat's project lives: this server, or one of the owner's computers over SSH. */
-export function projectNote(project, cwd) {
-  if (!project) return `工作目录：${cwd}。`;
-  const r = project.remote;
-  if (!r) return `这个对话属于项目“${project.name}”，工作目录就是项目目录：${cwd}。项目的文件、文档和 CLAUDE.md 都放在这里，所有者可以在网页右侧的“文件”面板里浏览和预览。`;
-  return [
-    `这个对话属于项目“${project.name}”。项目文件在所有者的远程机器「${r.name}」上：${r.path}${r.host ? `（服务器上的 SSH 别名 ${r.host}：用 ssh ${r.host} 执行命令，用 scp/sftp 传文件）` : ''}。`,
-    r.windows ? '这台机器是 Windows，ssh 登录后的默认 shell 是 PowerShell 或 cmd，不是 bash；路径用 Windows 写法。' : '',
-    `服务器上的工作目录 ${cwd} 只用来放这个项目的 CLAUDE.md、记忆和临时文件；所有者在网页右侧“文件”面板里看到的是远程目录，回复里写远程文件的完整路径即可。`,
-    r.missing ? '注意：这台远程机器已经从设置里删除。' : '',
-    r.offline ? `注意：发送这条消息时「${r.name}」无法连接（离线、休眠或网络断开）。不要反复尝试连接；先告诉所有者机器离线，说明哪些事要等它上线后再做。` : '',
-  ].filter(Boolean).join('');
 }
 
 /** Why Claude Code asks (e.g. a safety check that applies even under bypassPermissions). */

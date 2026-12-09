@@ -85,6 +85,13 @@ async function onUser(content) {
   const text = textOf(content);
   out({ type: 'system', subtype: 'init', session_id: sessionId, model: runtimeModel });
   if (text.includes('crash')) process.exit(3);
+  if (text.includes('nobalance')) {
+    // What the CLI reports for an API account with no balance left.
+    const s = 'Failed to authenticate. API Error: 403 Insufficient account balance';
+    streamText('msg_b', [s]);
+    out({ type: 'result', subtype: 'success', is_error: true, result: s, session_id: sessionId, permission_denials: [] });
+    return;
+  }
   if (text.startsWith('/compact')) {
     out({ type: 'system', subtype: 'status', status: 'compacting', session_id: sessionId, uuid: randomUUID() });
     out({ type: 'system', subtype: 'status', status: null, compact_result: 'success', session_id: sessionId, uuid: randomUUID() });
@@ -206,9 +213,12 @@ process.stdin.on('data', (chunk) => {
     if (!line.trim()) continue;
     const m = JSON.parse(line);
     if (m.type === 'control_request' && m.request.subtype === 'initialize') {
+      const unlogged = (process.env.FAKE_UNLOGGED_DIRS || '').split(',').filter(Boolean).includes(process.env.CLAUDE_CONFIG_DIR || '');
       out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {
         models: MODELS,
-        account: { email: process.env.CLAUDE_CONFIG_DIR ? `${basename(process.env.CLAUDE_CONFIG_DIR)}@example.test` : 'owner@example.test', organization: 'Test Org', subscriptionType: 'Claude Pro', apiProvider: 'firstParty' },
+        account: unlogged
+          ? { email: null, organization: null, subscriptionType: null, apiProvider: 'firstParty' }
+          : { email: process.env.CLAUDE_CONFIG_DIR ? `${basename(process.env.CLAUDE_CONFIG_DIR)}@example.test` : 'owner@example.test', organization: 'Test Org', subscriptionType: 'Claude Pro', apiProvider: 'firstParty' },
         claude_code_version: '9.9.9',
         commands: [
           { name: 'compact', description: 'Free up context', argumentHint: '<instructions>' },

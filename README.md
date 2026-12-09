@@ -91,6 +91,7 @@ MambaBot 把同样的体验放到**你自己的服务器**上：一台云主机�
 - **项目**：侧边栏可以新建项目。每个项目对应服务器上的一个目录：默认新建 `<工作目录>/projects/<项目名>`，也可以指定已有目录。项目里的对话都以这个目录为工作目录运行 `claude -p`，所以共用其中的文件、项目级 `CLAUDE.md` 和 Claude Code 的记忆，不用每次重新交代背景。不用项目时一切照旧。
 - **文件面板**：右侧的“文件”面板（和浏览器面板切换）显示当前项目的目录树，点文件就用上面的阅读器打开。Claude 改完文件后面板自动刷新；回复里提到的文件路径可以点击打开。手机上全屏显示。
 - **终端面板**：右侧的“终端”里可以自己在项目目录下运行命令，输出实时显示，`cd` 会保留到下一条命令，命令需要输入时直接打字回车，随时可以停止（Ctrl+C）。Claude 在当前对话里运行过的每条命令也列在这里（标着“Claude”），点开能看完整命令和输出；回复里的“运行命令”也能一键跳过去。这里不是完整的终端模拟器（不能跑 vim、top 这类全屏程序），颜色和分页器都关掉了。
+- **设备监控**：侧边栏“设备监控”一页看全：云主机和 `~/.ssh/config` 里每台能连上的电脑是否在线，每台上有哪些 AI 工具在跑（Claude Code、Codex、Gemini CLI、Cursor、Antigravity、Ollama……），每个会话在哪个目录、接到的任务、正在执行的操作或最后的回复，工作中还是空闲。只读，每台约 2 分钟扫一次，且只在面板打开时扫描；`AW_MONITOR_EXCLUDE` 里的机器从不连接。
 - **远程机器（你自己的电脑）**：在“用量与设置 › 远程机器”里添加服务器上已经配置好的 SSH 别名（`~/.ssh/config` 里的 Host，比如通过 Tailscale 或反向隧道连到的家里电脑）和允许浏览的目录（如 `D:\Projects`、`/home/me/work`）。之后文件面板顶部可以在“云机”和这些目录之间切换，浏览、预览、下载和服务器上的文件一样；电脑关机或断网时直接显示“离线”，不会一直转圈。用的是系统自带的 `sftp`（复用连接），Windows OpenSSH 和 Linux 都能用；只读，不能修改或删除远程文件；MambaBot 不保存密码，也不生成或导出密钥。单个文件预览上限 20 MB（`AW_REMOTE_MAX_MB`），避免大文件堵住隧道。
 - **远程项目**：新建项目时“位置”可以选一台远程机器，用目录选择器逐级点选允许的文件夹（也可以直接填路径）。Claude 仍在服务器上运行（工作目录 `projects/<名称>` 放项目的 `CLAUDE.md` 和记忆），系统提示里自动写明“项目文件在哪台电脑的哪个目录、用 `ssh 别名` 操作、Windows 默认是 PowerShell/cmd”，不用每次重新交代。侧边栏显示项目所在的机器和离线状态，文件面板默认打开远程目录，回复里提到的远程路径（包括 `D:\…` 这样的 Windows 路径）可以直接点开。机器离线时发消息会先问你，确认仍然发送时 Claude 会被告知机器离线、不要反复重连。（`sshfs` 挂载暂不提供。）
 <p align="center">
@@ -189,6 +190,13 @@ node src/server.js                # 默认监听 127.0.0.1:3400
 | `AW_DATA_DIR` / `AW_CONFIG_DIR` | `~/.local/share/assistant-web` / `~/.config/assistant-web` | 对话数据 / 登录凭据 |
 | `AW_BROWSER_BIN` / `AW_BROWSER_PROFILE` | — | 开启实时浏览器面板，需要 BrowserOS、Xvfb、x11vnc、noVNC，以及 `sudo -n iptables`（把 BrowserOS 的端口限制在本机） |
 | `AW_REMOTE_IMAGES_FAKE_IP` | `0` | 回复里的网络图片只从公网地址下载。服务器的 DNS 经过本机代理（TUN/fake-ip 模式，域名都解析到 198.18.x.x）时设成 `1` |
+| `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | 未启用 / `~/.config/mambabot-antigravity` | Antigravity CLI（`agy`）或官方 `@google/gemini-cli`（`gemini`）可执行文件及其配置目录 |
+| `AW_GEMINI_ACCOUNTS` | — | 这台机器上的多个 Antigravity / Gemini 账号目录，格式 `名称\|目录`，逗号分隔，未登录的空目录自动隐藏 |
+| `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | 可选：`agy` 或 `gemini-cli`；认证模式 `oauth`、`env`（透传 `GEMINI_API_KEY` / `AW_GEMINI_API_KEY`）或 `vertex` |
+| `AW_MONITOR_INTERVAL` | `120` | 设备监控：每台机器两次扫描之间的秒数（最少 30）；只在面板打开时扫描 |
+| `AW_MONITOR_EXCLUDE` | — | 设备监控：从不连接的 SSH 别名（逗号分隔，同一地址的其他别名一并排除）；默认为空（监控全部配置主机） |
+| `AW_MONITOR_HOSTS` | | 设备监控：只监控这些别名（逗号分隔）；默认 `~/.ssh/config` 里的全部 |
+| `AW_MONITOR` | `1` | 设为 `0` 关闭设备监控 |
 | `AW_REMOTE_MAX_MB` | `20` | 远程机器上的文件，单个文件在网页里预览/下载的上限（MB），文件经过 SSH 隧道传到服务器 |
 | `TZ` | `serve.sh` 中为 `UTC` | 定时任务按服务器本地时间计算 |
 

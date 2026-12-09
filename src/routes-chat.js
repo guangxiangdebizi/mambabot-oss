@@ -1,0 +1,529 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathTo, resumePlan } from './store.js';
+import {
+  buildConversationStatus, conversationSummary as summary, conversationWindow,
+  filterConversations, makeTitle, messageView, sendConversationJson,
+} from './conversation-view.js';
+import { historyText } from './gemini.js';
+import { codexThreadPlan } from './codex.js';
+import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
+import { explainRemote } from './remote-runtimes.js';
+import { MAX_ATTACHMENTS } from './uploads.js';
+import { readJson } from './fsutil.js';
+import { MEDIA_SERVER } from './media.js';
+import { TASK_SERVER } from './schedule.js';
+import { displayPath } from './machines.js';
+import { HttpError, readBody, sendJson } from './http.js';
+import { createSteerRoutes } from './routes-steer.js';
+
+const MAX_MESSAGE = 20000;
+const COMPACT_RE = /^\/compact(?:\s|$)/;
+
+export function createChatRoutes({
+  cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
+  contextProbe, side, shares, browser, taskMcp, mediaMcp, runMcpDir,
+  getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
+  serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
+  dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null,
+}) {
+  function streamEvents(req, res, conv, url) {
+    const runId = url.searchParams.get('run') || '';
+    let after = Number(url.searchParams.get('after') ?? 0);
+    const lastId = Number(req.headers['last-event-id']);
+    if (Number.isFinite(lastId) && lastId > after) after = lastId;
+    if (!Number.isFinite(after)) after = 0;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    let sawEnd = false;
+    const write = (ev) => {
+      if (res.writableEnded) return;
+      res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+      if (ev.type === 'end') {
+        sawEnd = true;
+        res.end();
+      }
+    };
+    const sub = runs.subscribe(conv.id, runId, after, write);
+    if (!sub || (!sub.live && !sawEnd)) {
+      if (!res.writableEnded) res.end('event: gone\ndata: {}\n\n');
+      return;
+    }
+    if (res.writableEnded) return;
+    res.write(': ok\n\n');
+    const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15000);
+    res.on('close', () => {
+      clearInterval(ping);
+      sub.unsubscribe();
+    });
+  }
+
+  function selection(body, conv) {
+    const own = runtimeOf(conv);
+    let rt = own;
+    if (typeof body.runtime === 'string' && body.runtime) {
+      rt = resolveRuntime(body.runtime);
+      if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+    }
+    const key = catalogKey(rt);
+    const svc = serviceOf(key);
+    const usable = svc?.availability.state === 'ready' || (!rt.machine && svc?.availability.state === 'unknown');
+    if (svc && !usable) throw new HttpError(409, svc.availability.message || 'AI 服务暂不可用');
+    const same = rt.provider === own.provider && (rt.machine || null) === (own.machine || null);
+    const fallback = defaultSel(key);
+    const explicit = typeof body.model === 'string' && body.model;
+    let model = explicit || (same && conv.settings?.model) || fallback.model;
+    if (!explicit && !catalog.find(model, key)) model = fallback.model;
+    const explicitEffort = typeof body.effort === 'string' && body.effort ? body.effort : '';
+    let m;
+    try {
+      m = catalog.validate(model, null, key);
+    } catch (err) {
+      throw new HttpError(400, err.message);
+    }
+    // A legacy flat variant ID (e.g. `gemini-4-carbon-high`) resolves to its base model + effort.
+    model = m.value;
+    let effort = explicitEffort || m.inferredEffort || ((same && conv.settings?.effort) || fallback.effort || '');
+    if (effort && !m.efforts.includes(effort)) {
+      if (explicitEffort) throw new HttpError(400, `${m.displayName} 不支持这个推理强度`);
+      effort = '';
+    }
+    return { model, effort, provider: rt.provider, account: rt.account, ...machineField(rt) };
+  }
+
+  async function ensureRemote(rt) {
+    if (rt?.machine) await remoteSvcs.ensure(catalogKey(rt));
+  }
+
+  function remoteRunFor(sel, conv, project) {
+    const key = catalogKey(sel);
+    const host = sel.machine;
+    const name = remoteSvcs.nameOf(host);
+    const m = project?.remote ? machines.get(project.remote.machineId) : null;
+    const sameMachine = Boolean(m && m.host === host);
+    return {
+      host, name, os: remoteHosts.osOf(host), cwd: sameMachine ? displayPath(project.remote.path) : remoteHosts.homeOf(host) || '',
+      sameMachine,
+      spawn: remoteHosts.spawner(host, sel.provider, { env: { NO_COLOR: '1' } }),
+      onModels: (raw) => remoteSvcs.service(key)?.update?.(raw),
+      explain: (stderr, code) => explainRemote(name, stderr, code),
+      fail: (reason) => remoteSvcs.noteFailure(key, reason),
+      service: remoteSvcs.service(key),
+    };
+  }
+
+  async function contentFor(text, files, rt) {
+    const needsCopy = rt?.machine && files.some((f) => !uploads.publicView(f).image);
+    if (!needsCopy) return uploads.buildContent(text, files);
+    let paths;
+    try {
+      paths = await remoteHosts.upload(rt.machine, files);
+    } catch (err) {
+      throw new HttpError(502, err.message);
+    }
+    return uploads.buildContent(text, files, { pathOf: (u) => paths.get(u.id) || u.path });
+  }
+
+  const lastReply = (conv, parentId) => pathTo(conv, parentId).filter((x) => x.role === 'assistant').at(-1);
+
+  function turnPlan(conv, parentId, sel) {
+    if (sel.provider !== 'claude') return { ok: true, resume: null };
+    const prior = lastReply(conv, parentId);
+    if (prior && (prior.provider || 'claude') !== 'claude') return { ok: true, resume: null, carry: providerName(prior.provider) };
+    if (prior && (prior.machine || null) !== (sel.machine || null)) {
+      return { ok: true, resume: null, carry: prior.machine ? `「${remoteSvcs.nameOf(prior.machine)}」上的 Claude` : '服务器上的 Claude' };
+    }
+    if (prior && !sel.machine && !sharedSessions(prior.account, sel.account)) return { ok: true, resume: null, carry: '另一个 Claude 账号' };
+    const plan = resumePlan(conv, parentId);
+    if (plan.ok && !plan.resume && prior) return { ok: true, resume: null, carry: '上一轮已打断的回复' };
+    return plan;
+  }
+
+  function remoteInfo(project, offline = false) {
+    if (!project?.remote) return null;
+    const m = machines.get(project.remote.machineId);
+    return {
+      name: m?.name || '远程机器', host: m?.host || '', path: displayPath(project.remote.path),
+      windows: /^\/[A-Za-z]:/.test(project.remote.path), offline, missing: !m,
+    };
+  }
+
+  async function remoteGate(project, body) {
+    if (!project?.remote) return false;
+    const m = machines.get(project.remote.machineId);
+    if (!m) return false;
+    let online = true;
+    try { online = (await machines.check(m.id)).online !== false; } catch { online = false; }
+    if (online) return false;
+    if (body.ignoreOffline) return true;
+    throw new HttpError(409, `${m.name} 当前离线，Claude 无法访问项目文件`, { remoteOffline: true, machine: m.name });
+  }
+
+  function preflight(conv, { bypassMaxRuns = false } = {}) {
+    if (runs.isRunning(conv.id)) throw new HttpError(409, '这个对话正在回复中');
+    if (!bypassMaxRuns && runs.activeCount >= maxRuns()) throw new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个，可在设置里调整），请稍后再试`);
+  }
+
+  function parentFor(conv, parentId) {
+    if (parentId === null || parentId === undefined || parentId === '') return null;
+    const p = conv.messages.find((m) => m.id === parentId);
+    if (!p || p.role !== 'assistant') throw new HttpError(400, '无效的上级消息');
+    if (p.status === 'running' || p.status === 'stopping') throw new HttpError(409, '上一条回复还没有结束');
+    return p.id;
+  }
+
+  async function readInput(body) {
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    const ids = Array.isArray(body.attachments) ? body.attachments.filter((x) => typeof x === 'string') : [];
+    if (!text && !ids.length) throw new HttpError(400, '消息不能为空');
+    if (text.length > MAX_MESSAGE) throw new HttpError(400, `消息过长（最多 ${MAX_MESSAGE} 字）`);
+    if (ids.length > MAX_ATTACHMENTS) throw new HttpError(400, `一次最多 ${MAX_ATTACHMENTS} 个附件`);
+    const files = ids.map((id) => uploads.get(id));
+    if (files.some((f) => !f)) throw new HttpError(400, '附件不存在，请重新上传');
+    for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，请重新上传`);
+    return { text, files };
+  }
+
+  async function startTurn(conv, { parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false }) {
+    const prefs = getPrefs();
+    const selectedProvider = sel.provider || provider();
+    if (selectedProvider === 'claude' && carry) {
+      const history = historyText(conv, parentId);
+      if (history.length > 2 * 1024 * 1024) throw new HttpError(400, '当前分支历史过长，请新建对话');
+      content = [{ type: 'text', text: `从 ${carry} 切换到 Claude，以下是当前分支的可见历史：\n${history}\n\n当前消息：` },
+        ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)];
+      resume = null;
+    }
+    const now = new Date().toISOString();
+    const assistantMessage = {
+      id: crypto.randomUUID(), role: 'assistant', parentId: userMessage.id, createdAt: now, status: 'running',
+      requested: sel, parts: [],
+    };
+    conv.messages.push(assistantMessage);
+    conv.leafId = assistantMessage.id;
+    conv.settings = { provider: sel.provider, account: sel.account ?? null, ...machineField(sel), model: sel.model, effort: sel.effort || null };
+    store.touch(conv);
+    const runId = crypto.randomUUID();
+    const project = conv.projectId ? projects.get(conv.projectId) : null;
+    if (sel.machine) {
+      const remote = remoteRunFor(sel, conv, project);
+      const run = runs.start(conv, assistantMessage, content, {
+        model: sel.model, effort: sel.effort, resume, runId, permissionMode: prefs.permissionMode,
+        cwd: cwdOf(conv), project: project && { name: project.name, remote: project.remote ? { sameMachine: remote.sameMachine } : null },
+        provider: selectedProvider, compact, remote,
+      });
+      return { assistantMessage, run };
+    }
+    const servers = { [TASK_SERVER]: taskMcp.serverFor(runId), [MEDIA_SERVER]: mediaMcp.serverFor(runId) };
+    let mcpFile;
+    if (browser) {
+      mcpFile = await browser.mcpConfigFor(runId, conv.id, servers);
+    } else {
+      mcpFile = join(runMcpDir, `mcp-${runId}.json`);
+      await writeFile(mcpFile, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
+    }
+    const extraArgs = ['--mcp-config', mcpFile, '--allowedTools', `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${MEDIA_SERVER}__show_file`];
+    const mcpServers = selectedProvider !== 'claude' ? Object.entries((await readJson(mcpFile, {})).mcpServers || {}).map(([name, s]) => ({
+      name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
+    })) : [];
+    const run = runs.start(conv, assistantMessage, content, {
+      model: sel.model, effort: sel.effort, resume, runId, extraArgs, permissionMode: prefs.permissionMode,
+      cwd: cwdOf(conv), project: project && { name: project.name, remote: remoteInfo(project, offline) },
+      mcpServers, provider: selectedProvider, account: sel.account ?? null,
+      claudeDir: selectedProvider === 'claude' ? dirOf(sel.account ?? null) : undefined,
+      geminiDir: selectedProvider === 'gemini' ? geminiDirOf(sel.account ?? null) : undefined,
+      geminiService: selectedProvider === 'gemini' ? serviceOf(catalogKey(sel)) : undefined,
+      compact,
+    });
+    return { assistantMessage, run };
+  }
+
+  async function beginMessage(conv, body, { text, files }, offline = false, { bypassMaxRuns = false } = {}) {
+    preflight(conv, { bypassMaxRuns });
+    const parentId = parentFor(conv, body.parentId);
+    const sel = selection(body, conv);
+    const plan = turnPlan(conv, parentId, sel);
+    if (!plan.ok) throw new HttpError(409, plan.error);
+    const compact = COMPACT_RE.test(text);
+    if (compact) {
+      if (!featuresOf(sel).compact) throw new HttpError(400, `${providerName(sel.provider)} 暂不支持手动上下文压缩`);
+      const has = sel.provider === 'codex'
+        ? codexThreadPlan(conv, parentId, sel.machine || null).mode !== 'new'
+        : sel.provider === 'gemini'
+          ? Boolean(lastReply(conv, parentId))
+          : Boolean(plan.resume);
+      if (!has) throw new HttpError(400, '这个对话还没有可压缩的上下文');
+      if (files.length) throw new HttpError(400, '压缩上下文时不能附带文件');
+    }
+    const content = await contentFor(text, files, sel);
+
+    const userMessage = {
+      id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
+      parts: [{ type: 'text', text }], attachments: files.map((f) => uploads.publicView(f)),
+    };
+    conv.messages.push(userMessage);
+    if (!conv.title) conv.title = makeTitle(text || files[0].name);
+    const { assistantMessage, run } = await startTurn(conv, {
+      parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry,
+      compact: compact && (sel.provider === 'codex' || sel.provider === 'gemini'), offline,
+    });
+    await store.saveNow(conv);
+    return { userMessage, assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
+  }
+
+  async function postMessage(req, res, conv) {
+    const body = await readBody(req);
+    const input = await readInput(body);
+    preflight(conv);
+    await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
+    const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body);
+    return sendJson(res, 201, await beginMessage(conv, body, input, offline));
+  }
+
+  async function createConversation(req, res) {
+    const body = await readBody(req);
+    const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
+    if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+    let settings = { provider: rt.provider, account: rt.account, ...machineField(rt), ...defaultSel(catalogKey(rt)) };
+    if (body.model) {
+      let m;
+      try { m = catalog.validate(String(body.model), body.effort ? String(body.effort) : null, catalogKey(rt)); } catch (err) { throw new HttpError(400, err.message); }
+      settings = { ...settings, model: m.value, effort: body.effort ? String(body.effort) : (m.inferredEffort || null) };
+    }
+    let project = null;
+    if (body.projectId) {
+      project = projects.get(String(body.projectId));
+      if (!project) throw new HttpError(400, '项目不存在');
+    }
+    let input = null;
+    let offline = false;
+    if (body.message !== undefined && body.message !== null) {
+      if (typeof body.message !== 'object') throw new HttpError(400, '消息格式错误');
+      input = await readInput(body.message);
+      if (COMPACT_RE.test(input.text)) throw new HttpError(400, '新对话还没有可压缩的上下文');
+      if (runs.activeCount >= maxRuns()) throw new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个，可在设置里调整），请稍后再试`);
+      await ensureRemote(rt);
+      selection(body, { settings, messages: [], leafId: null });
+      offline = await remoteGate(project, body);
+    }
+    const conv = await store.create(settings);
+    if (project) Object.assign(conv, { projectId: project.id, cwd: project.dir });
+    if (!input) {
+      if (project) await store.saveNow(conv);
+      return sendJson(res, 201, { conversation: summary(conv, runs) });
+    }
+    let started;
+    try {
+      started = await beginMessage(conv, { parentId: null, model: body.model, effort: body.effort }, input, offline);
+    } catch (err) {
+      await store.delete(conv.id).catch(() => {});
+      throw err;
+    }
+    return sendJson(res, 201, { conversation: summary(conv, runs), ...started });
+  }
+
+  const steer = createSteerRoutes({
+    store, catalog, uploads, runs, projects, side,
+    getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
+    dirOf, geminiDirOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
+  });
+
+  async function regenerate(req, res, conv) {
+    const body = await readBody(req);
+    const userMessage = conv.messages.find((m) => m.id === body.userMessageId && m.role === 'user');
+    if (!userMessage) throw new HttpError(400, '找不到要重新生成的消息');
+    preflight(conv);
+    await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
+    const sel = selection(body, conv);
+    const plan = turnPlan(conv, userMessage.parentId, sel);
+    if (!plan.ok) throw new HttpError(409, plan.error);
+    const files = (userMessage.attachments || []).map((a) => uploads.get(a.id)).filter(Boolean);
+    for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，无法重新生成`);
+    const text = userMessage.parts.map((x) => x.text || '').join('');
+    const content = await contentFor(text, files, sel);
+    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry });
+    await store.saveNow(conv);
+    return sendJson(res, 201, { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } });
+  }
+
+  async function conversationStatus(res, conv) {
+    const prefs = getPrefs();
+    let sel;
+    try {
+      sel = selection({}, conv);
+    } catch {
+      sel = { model: conv.settings?.model || prefs.model || 'default', effort: '' };
+    }
+    const rt = runtimeOf(conv);
+    return sendJson(res, 200, await buildConversationStatus(conv, {
+      cfg, catalog, runs, remoteSvcs, contextProbe, rt, sel, providerName,
+      cwd: cwdOf(conv), dir: dirOf(rt.account), geminiContextOf, geminiPlanOf,
+    }));
+  }
+
+  async function orderPinned(req, res) {
+    const { ids } = await readBody(req);
+    if (!Array.isArray(ids)) throw new HttpError(400, '缺少对话顺序');
+    const rank = new Map(ids.map((id, i) => [String(id), i]));
+    const pinned = store.list().filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
+    const sorted = pinned.map((c, i) => [c, rank.has(c.id) ? rank.get(c.id) : ids.length + i]).sort((a, b) => a[1] - b[1]);
+    for (const [i, [c]] of sorted.entries()) {
+      if (c.pin !== i) { c.pin = i; await store.saveNow(c); }
+    }
+    return sendJson(res, 200, { conversations: sorted.map(([c]) => summary(c, runs)) });
+  }
+
+  async function patchConversation(req, res, conv) {
+    const body = await readBody(req);
+    if (typeof body.title === 'string') {
+      const title = body.title.replace(/\s+/g, ' ').trim();
+      if (!title || title.length > 80) throw new HttpError(400, '标题需要 1–80 个字');
+      conv.title = title;
+    }
+    if (body.settings && typeof body.settings === 'object') {
+      const rt = typeof body.settings.runtime === 'string' && body.settings.runtime ? resolveRuntime(body.settings.runtime) : runtimeOf(conv);
+      if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+      const model = String(body.settings.model || '') || defaultSel(catalogKey(rt)).model;
+      const effort = body.settings.effort ? String(body.settings.effort) : null;
+      let m;
+      try { m = catalog.validate(model, effort, catalogKey(rt)); } catch (err) { throw new HttpError(400, err.message); }
+      conv.settings = { provider: rt.provider, account: rt.account, ...machineField(rt), model: m.value, effort: effort || m.inferredEffort || null };
+    }
+    if (typeof body.leafId === 'string') {
+      if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，暂时不能切换分支');
+      if (!conv.messages.some((m) => m.id === body.leafId)) throw new HttpError(400, '分支不存在');
+      conv.leafId = body.leafId;
+    }
+    if (typeof body.pinned === 'boolean') {
+      if (body.pinned) {
+        const pins = store.list().map((c) => c.pin).filter(Number.isFinite);
+        if (!Number.isFinite(conv.pin)) conv.pin = pins.length ? Math.min(...pins) - 1 : 0;
+      } else delete conv.pin;
+    }
+    if (Object.keys(body).some((k) => k !== 'pinned')) store.touch(conv);
+    await store.saveNow(conv);
+    return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId });
+  }
+
+  function listConversations(res, url) {
+    return sendJson(res, 200, filterConversations(store.list(), url.searchParams, runs));
+  }
+
+  async function handleConversation(req, res, url, method, conv, action, sub) {
+    if (!action && method === 'GET') {
+      let view = { messages: conv.messages, leafId: conv.leafId, tips: conv.tips || {} };
+      if (url.searchParams.get('view') === 'window') {
+        try { view = conversationWindow(conv, url.searchParams); }
+        catch (err) { throw new HttpError(400, err.message); }
+      }
+      return sendConversationJson(req, res, {
+        conversation: { ...summary(conv, runs), ...view, run: runs.publicState(conv.id), btw: conv.btw || [] },
+      });
+    }
+    if (action === 'commands' && method === 'GET') {
+      const commands = pathTo(conv, conv.leafId).flatMap((msg) => msg.parts
+        .filter((p) => p.type === 'tool' && p.name === 'Bash')
+        .map((p) => ({ id: p.id, messageId: msg.id, command: p.summary || '', desc: p.summary,
+          state: p.state, at: p.at || msg.createdAt, deferredDetail: Boolean(p.detail || p.output) })));
+      return sendConversationJson(req, res, { commands });
+    }
+    if (action === 'messages' && sub && method === 'GET') {
+      const msg = conv.messages.find((item) => item.id === sub);
+      if (!msg) throw new HttpError(404, '消息不存在');
+      if (url.searchParams.has('tool')) {
+        const part = msg.parts.find((p) => p.type === 'tool' && p.id === url.searchParams.get('tool'));
+        if (!part) throw new HttpError(404, '操作记录不存在');
+        return sendConversationJson(req, res, { part });
+      }
+      return sendConversationJson(req, res, { message: messageView(msg, { fullText: true }) });
+    }
+    if (!action && method === 'PATCH') return patchConversation(req, res, conv);
+    if (action === 'regenerate' && method === 'POST') return regenerate(req, res, conv);
+    if (action === 'status' && method === 'GET') return conversationStatus(res, conv);
+    if (!action && method === 'DELETE') {
+      if (runs.isRunning(conv.id)) throw new HttpError(409, '请先停止正在进行的回复');
+      for (const b of conv.btw || []) side.cancel(b.id);
+      await shares.removeForConv(conv.id);
+      await store.delete(conv.id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (action === 'share') {
+      const view = (s) => (s ? shares.summary(s) : null);
+      if (method === 'GET') return sendJson(res, 200, { share: view(shares.forConv(conv.id)) });
+      if (method === 'POST') {
+        try {
+          return sendJson(res, 200, { share: view(await shares.upsert(conv)) });
+        } catch (err) {
+          throw new HttpError(400, err.message);
+        }
+      }
+      if (method === 'DELETE') {
+        await shares.removeForConv(conv.id);
+        return sendJson(res, 200, { share: null });
+      }
+    }
+    if (action === 'messages' && method === 'POST') return postMessage(req, res, conv);
+    if (action === 'followups' && !sub && method === 'POST') return steer.postFollowup(req, res, conv);
+    if (action === 'followups' && sub && method === 'DELETE') return steer.deleteFollowup(res, conv, sub);
+    if (action === 'steer' && method === 'POST') return steer.steerConversation(req, res, conv);
+    if (action === 'btw' && !sub && method === 'POST') return steer.postSideQuestion(req, res, conv);
+    if (action === 'btw' && (sub || method === 'DELETE')) return steer.sideQuestionApi(req, res, conv, sub, method);
+    if (action === 'events' && method === 'GET') return streamEvents(req, res, conv, url);
+    if (action === 'stop' && method === 'POST') {
+      const body = await readBody(req);
+      if (body.steer) return steer.steerConversation(req, res, conv, body);
+      if (!runs.stop(conv.id)) throw new HttpError(409, '没有正在进行的回复');
+      return sendJson(res, 200, { ok: true });
+    }
+    if (action === 'approvals' && sub && method === 'POST') {
+      const body = await readBody(req);
+      if (!['allow', 'allow_run', 'deny'].includes(body.decision)) throw new HttpError(400, '无效的决定');
+      if (!runs.decide(conv.id, sub, body.decision)) throw new HttpError(409, '这个授权请求已失效');
+      return sendJson(res, 200, { ok: true });
+    }
+    throw new HttpError(405, '不支持的请求方法');
+  }
+
+  async function fireScheduledTask(task) {
+    const busy = (message) => Object.assign(new Error(message), { retry: true });
+    if (runs.activeCount >= maxRuns()) throw busy('同时进行的回复已达上限');
+    let conv = task.target === 'same' && task.conversationId ? store.get(task.conversationId) : null;
+    if (conv && runs.isRunning(conv.id)) throw busy('目标对话正在回复中');
+    const rt = providerOfTask(task);
+    let runtime = rt && resolveRuntime(idOfRuntime(rt));
+    // Secondary Claude account currently logged out: fall back to the active primary Claude account.
+    if (!runtime && rt?.provider === 'claude' && !rt.machine && rt.account) {
+      runtime = resolveRuntime('claude');
+    }
+    if (!runtime) throw new Error(rt?.machine ? `任务所用的电脑「${rt.machine}」已经不再接入 MambaBot` : `任务所用的 AI 服务（${rt?.provider || task.model}）在这台服务器上不可用`);
+    await ensureRemote(runtime);
+    const body = { runtime: idOfRuntime(runtime), model: task.model || '', effort: task.effort || '' };
+    let plan = null;
+    let sel = null;
+    if (conv) {
+      const leaf = conv.messages.find((m) => m.id === conv.leafId);
+      sel = selection(body, conv);
+      plan = leaf?.role === 'assistant' ? turnPlan(conv, leaf.id, sel) : null;
+      if (!plan?.ok) { conv = null; plan = null; }
+    }
+    if (!conv) conv = await store.create({ provider: runtime.provider, account: runtime.account, ...machineField(runtime) });
+    const parentId = plan ? conv.leafId : null;
+    if (!plan) sel = selection(body, conv);
+    const userMessage = {
+      id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
+      parts: [{ type: 'text', text: task.prompt }], attachments: [], scheduledTask: { id: task.id, name: task.name },
+    };
+    conv.messages.push(userMessage);
+    if (!conv.title) conv.title = makeTitle(`定时：${task.name}`);
+    await startTurn(conv, { parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null });
+    await store.saveNow(conv);
+    return { conversationId: conv.id };
+  }
+
+  return { listConversations, createConversation, orderPinned, handleConversation, fireScheduledTask };
+}

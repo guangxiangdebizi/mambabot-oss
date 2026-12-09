@@ -1,20 +1,114 @@
 // A runtime is where a reply runs: one AI service and, for Claude, one of the owner's accounts
-// (claude-accounts.js). Every chat and every scheduled task keeps its own, so switching the
-// default in Settings only changes what new chats start with.
+// (claude-accounts.js), or a service on one of the owner's own computers (remote-runtimes.js).
+// Every chat and every scheduled task keeps its own, so switching the default in Settings only
+// changes what new chats start with.
 //
-// Ids are `codex`, `gemini`, `claude` (no accounts configured) or `claude:<config dir>`.
+// Ids are `codex`, `gemini`, `claude` (no accounts configured), `claude:<config dir>`, or
+// `claude@<ssh alias>` / `codex@<ssh alias>` for the CLI on another computer.
 
 export const PROVIDERS = ['claude', 'codex', 'gemini'];
+export const REMOTE_PROVIDERS = ['claude', 'codex'];
+const ACCOUNT_PROVIDERS = new Set(['claude', 'gemini']);
+const REMOTE_RE = /^(claude|codex)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 
-export function runtimeId(provider, account = null) {
-  return provider === 'claude' && account ? `claude:${account}` : provider;
+export function runtimeId(provider, account = null, machine = null) {
+  if (machine) return `${provider}@${machine}`;
+  return ACCOUNT_PROVIDERS.has(provider) && account ? `${provider}:${account}` : provider;
 }
 
-/** `codex` -> { provider: 'codex', account: null }; null for anything malformed. */
+/** Id of a { provider, account, machine } (a chat's settings, a task, a selection). */
+export const idOfRuntime = (rt) => (rt ? runtimeId(rt.provider, rt.account ?? null, rt.machine ?? null) : null);
+
+/** Key of a runtime's model list in ModelCatalog: the service, `gemini:<dir>`, or `service@host`. */
+export const catalogKey = (rt) => {
+  if (rt?.machine) return `${rt.provider}@${rt.machine}`;
+  if (rt?.provider === 'gemini' && rt?.account) return `gemini:${rt.account}`;
+  return rt?.provider;
+};
+
+/**
+ * `codex` -> { provider: 'codex', account: null }; `codex@pc` -> { provider: 'codex', account: null,
+ * machine: 'pc' } (only remote runtimes carry `machine`); null for anything malformed.
+ */
 export function parseRuntime(id) {
   if (typeof id !== 'string' || !id) return null;
+  if (id === 'agy') return { provider: 'gemini', account: null };
+  const remote = id.match(REMOTE_RE);
+  if (remote) return { provider: remote[1], account: null, machine: remote[2] };
   const i = id.indexOf(':');
-  const provider = i < 0 ? id : id.slice(0, i);
-  if (!PROVIDERS.includes(provider) || (i >= 0 && provider !== 'claude')) return null;
+  const rawProvider = i < 0 ? id : id.slice(0, i);
+  const provider = rawProvider === 'agy' ? 'gemini' : rawProvider;
+  if (!PROVIDERS.includes(provider) || (i >= 0 && !ACCOUNT_PROVIDERS.has(provider))) return null;
   return { provider, account: i < 0 ? null : id.slice(i + 1) || null };
+}
+
+/** `{ machine }` for a remote runtime, `{}` otherwise: spread into settings so local ones stay as they were. */
+export const machineField = (rt) => (rt?.machine ? { machine: rt.machine } : {});
+
+const HANDOFF = [
+  '你正在通过 MambaBot 网页界面为唯一的所有者工作，对方从手机或浏览器访问。',
+  '网页端无法回答交互式提问。需要授权的工具调用会交给所有者在网页上允许或拒绝；被拒绝时说明影响并给出替代方案。',
+];
+const CLAUDE_HANDOFF = [
+  '写 Bash 命令时避开 Claude Code 在任何权限模式下（包括完全放行）都要人工确认的写法：不要把 cd 和写文件、重定向、rm 放进同一条命令（直接用绝对路径，或 git -C、make -C、--prefix 之类的参数）；rm 的目标写成不带通配符的绝对路径（要清空目录就 rm -rf 绝对路径后再 mkdir，或用 find 绝对路径 -delete）；不要用进程替换 <(...) 或 >(...)（改用临时文件、管道或 heredoc）；写入目标路径里不要用 $变量、~user、反引号或引号拼接。能拆成几条简单命令就拆开。',
+];
+const BROWSER_HANDOFF = [
+  '浏览器：browseros-neo 工具连接的是这台服务器上的一个真实浏览器，所有者可以在网页右侧实时看到它。',
+  '遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：调用 request_human_help（kind 选 login/captcha/approval/other，reason 用中文简述需要所有者做什么），然后反复调用 await_human_help 直到状态为 resolved，期间不要操作页面。',
+  '所有者交还控制后，先用 snapshot 或 read 核实页面上确实已登录或已完成，再继续任务；没有核实之前不要声称登录成功。',
+];
+const TOOLS_HANDOFF = [
+  '图文并茂：网页会把回复里的 Markdown 图片直接显示出来。讲解时需要配图（截图、图表、示意图、网上的图片），就在正文相应位置写 ![简短说明](地址)，可以和文字穿插、一条回复放多张。地址可以是本机文件的绝对路径、相对当前工作目录的路径，或 https 图片链接（服务器代为加载，所有者在国内也能看到）。本机图片在回复结束时自动保存一份，之后文件被删也不影响显示。不要为了显示图片再额外调用工具。',
+  '让所有者阅读文件：PDF、Word（docx）、Excel（xlsx）、PPT（pptx）、CSV、Markdown、代码、Jupyter 笔记本、音视频都能在网页里直接打开。正文里写 Markdown 链接 [报告.pdf](/绝对/路径/报告.pdf) 或用反引号写出路径，所有者点一下就能在网页右侧阅读。要把成品文件作为附件交付（保存一份副本、方便下载），用 assistant-media 的 show_file。',
+  '定时任务：所有者在网页“定时任务”里能看到和编辑的任务，用 assistant-tasks 工具查看、新建、修改、删除（cron 为 5 段表达式，按服务器本地时间）。每个任务固定自己的 AI 服务、账号和模型，切换网页默认服务不会改变已有任务。不要用 CronCreate、系统 crontab 或 /loop 代替，它们在网页端不会持续存在或不可见。',
+  '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
+];
+
+export const PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'bypassPermissions'];
+const MODE_NOTE = {
+  manual: '当前权限模式：逐条确认。',
+  acceptEdits: '当前权限模式：自动允许文件编辑，其他需要授权的操作仍由所有者在网页上确认。',
+  auto: '当前权限模式：auto，由 Claude Code 自动判断，拿不准的操作仍由所有者在网页上确认。',
+  bypassPermissions: '当前权限模式：完全放行，所有者选择了不逐条确认，工具调用（包括 sudo -n）会直接执行。正因为没有确认环节：删除数据、修改系统或服务配置、对外发送消息/发帖/付款这类不可逆操作，先在回复里说明并得到所有者明确同意再做。',
+};
+
+/** Where the chat's project lives: this server, or one of the owner's computers over SSH. */
+export function projectNote(project, cwd) {
+  if (!project) return `工作目录：${cwd}。`;
+  const r = project.remote;
+  if (!r) return `这个对话属于项目“${project.name}”，工作目录就是项目目录：${cwd}。项目的文件、文档和 CLAUDE.md 都放在这里，所有者可以在网页右侧的“文件”面板里浏览和预览。`;
+  return [
+    `这个对话属于项目“${project.name}”。项目文件在所有者的远程机器「${r.name}」上：${r.path}${r.host ? `（服务器上的 SSH 别名 ${r.host}：用 ssh ${r.host} 执行命令，用 scp/sftp 传文件）` : ''}。`,
+    r.windows ? '这台机器是 Windows，ssh 登录后的默认 shell 是 PowerShell 或 cmd，不是 bash；路径用 Windows 写法。' : '',
+    `服务器上的工作目录 ${cwd} 只用来放这个项目的 CLAUDE.md、记忆和临时文件；所有者在网页右侧“文件”面板里看到的是远程目录，回复里写远程文件的完整路径即可。`,
+    r.missing ? '注意：这台远程机器已经从设置里删除。' : '',
+    r.offline ? `注意：发送这条消息时「${r.name}」无法连接（离线、休眠或网络断开）。不要反复尝试连接；先告诉所有者机器离线，说明哪些事要等它上线后再做。` : '',
+  ].filter(Boolean).join('');
+}
+
+/** System prompt lines for a reply that runs on one of the owner's other computers. */
+export function remoteNote(remote, project = null) {
+  const windows = remote.os === 'windows';
+  return [
+    `你运行在所有者自己的电脑「${remote.name}」上（${windows ? 'Windows' : remote.os === 'macos' ? 'macOS' : 'Linux'}），不是 MambaBot 服务器：用的是这台电脑上登录的账号和额度，读写、执行的都是这台电脑上的文件和程序。所有者通过 MambaBot 网页和你对话，网页上只看得到你的文字回复。`,
+    `工作目录：${remote.cwd || '用户主目录'}。${project?.remote?.sameMachine ? `这个对话属于项目“${project.name}”，项目文件就在这个目录里。` : ''}`,
+    windows ? '这台电脑是 Windows：路径用 Windows 写法，Bash 工具如不可用就用 PowerShell。' : '',
+    '服务器上的 MambaBot 工具（定时任务、服务器浏览器、show_file）在这里不可用。回复里引用的本机图片和文件网页上无法直接打开：要交付文件，就写出它在这台电脑上的完整路径。',
+    '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
+  ].filter(Boolean);
+}
+
+export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, handoffExtra = '' }) {
+  if (remote) {
+    return [
+      ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []), ...remoteNote(remote, project),
+      ...(handoffExtra ? [handoffExtra] : []), MODE_NOTE[mode],
+    ].join('\n');
+  }
+  return [
+    ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []),
+    projectNote(project, cwd),
+    ...(browserEnabled ? BROWSER_HANDOFF : []), ...TOOLS_HANDOFF,
+    ...(handoffExtra ? [handoffExtra] : []), MODE_NOTE[mode],
+  ].join('\n');
 }

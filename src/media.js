@@ -1,6 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { extname } from 'node:path';
 import { HostFiles } from './hostfiles.js';
+import { IMAGE_TYPES } from './preview.js';
 import { MAX_UPLOAD } from './uploads.js';
+import { imageRefs } from '../public/markdown.js';
 
 // Lets a Claude run show the owner a file from this host inside its reply: images inline,
 // anything else as a download card. The file is copied into the upload store, so the page
@@ -104,4 +107,26 @@ export class MediaMcp {
       default: return [200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `不支持的方法 ${msg.method}` } }];
     }
   }
+}
+
+const MAX_SNAPSHOTS = 30;
+
+export async function snapshotReplyImages(run, { hostFiles, uploads, runs }) {
+  const refs = new Set();
+  for (const p of run.msg.parts) if (p.type === 'text' && p.text) for (const src of imageRefs(p.text)) refs.add(src);
+  const media = { ...(run.msg.media || {}) };
+  let added = 0;
+  for (const ref of refs) {
+    if (Object.keys(media).length >= MAX_SNAPSHOTS) break;
+    if (media[ref] || /^(https?:|data:)/i.test(ref)) continue;
+    try {
+      const { real, size } = await hostFiles.file(ref, run.cwd);
+      if (!IMAGE_TYPES[extname(real).toLowerCase()] || !size || size > MAX_UPLOAD) continue;
+      media[ref] = uploads.publicView(await uploads.importFile(real));
+      added += 1;
+    } catch { /* missing or refused */ }
+  }
+  if (!added) return;
+  run.msg.media = media;
+  runs.emit(run, { type: 'meta', media });
 }

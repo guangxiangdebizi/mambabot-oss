@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { claudeEnv } from './claude-accounts.js';
+import { claudeEnv, isClaudeAuthenticated } from './claude-accounts.js';
 
 // Account, plan usage and the slash-command list, all straight from the Claude CLI's own
 // control channel (`initialize` + `get_usage`). No model call is made, so this costs nothing
@@ -89,6 +89,7 @@ export class AccountService {
   constructor({ cfg, log = console, spawnImpl = spawn, catalog = null, dir = undefined }) {
     Object.assign(this, { cfg, log, spawnImpl, catalog, dir });
     this.data = null;
+    this.authState = 'unknown';
     this.probing = null;
     this.lastForced = 0;
   }
@@ -161,6 +162,7 @@ export class AccountService {
               commands: normalizeCommands(init.commands),
               fetchedAt: new Date().toISOString(),
             };
+            this.authState = isClaudeAuthenticated(this.data.account) ? 'ready' : 'logged_out';
             finish(null, this.data);
           }
         }
