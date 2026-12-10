@@ -195,8 +195,10 @@ node src/server.js                # 默认监听 127.0.0.1:3400
 | `AW_ACCOUNT_LINKS` | — | 你的其他 MambaBot 站点，显示在「设置 › 切换站点」里，格式 `名称\|https://域名`，逗号分隔（写进 site.env 时加引号） |
 | `AW_TRUST_PROXY` / `AW_COOKIE_SECURE` | `0` | 放在 nginx 后面时都设成 `1` |
 | `AW_CLAUDE_CWD` | `~/assistant-home` | Claude 的工作目录，网页会话和你在终端里用的会话互不干扰 |
+| `AW_CLAUDE_TZ` | 继承 `TZ` | 可选：单独覆盖 Claude CLI 子进程的 `TZ`（如 `America/Los_Angeles`，填 `system` 则取消 `TZ` 跟随宿主机系统时区，不影响定时任务按 `TZ` 运行） |
 | `AW_DATA_DIR` / `AW_CONFIG_DIR` | `~/.local/share/assistant-web` / `~/.config/assistant-web` | 对话数据 / 登录凭据 |
 | `AW_BROWSER_BIN` / `AW_BROWSER_PROFILE` | — | 开启实时浏览器面板，需要 BrowserOS、Xvfb、x11vnc、noVNC，以及 `sudo -n iptables`（把 BrowserOS 的端口限制在本机） |
+| `AW_BROWSER_LANG` / `AW_BROWSER_TZ` | `zh-CN` / 跟随宿主机 | 可选：内置浏览器语言（如 `en-US`，自动推导 `LANG` 与 `--lang`）及单独时区 |
 | `AW_REMOTE_IMAGES_FAKE_IP` | `0` | 回复里的网络图片只从公网地址下载。服务器的 DNS 经过本机代理（TUN/fake-ip 模式，域名都解析到 198.18.x.x）时设成 `1` |
 | `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | 未启用 / `~/.config/mambabot-antigravity` | Antigravity CLI（`agy`）或官方 `@google/gemini-cli`（`gemini`）可执行文件及其配置目录 |
 | `AW_GEMINI_ACCOUNTS` | — | 这台机器上的多个 Antigravity / Gemini 账号目录，格式 `名称\|目录`，逗号分隔，未登录的空目录自动隐藏 |

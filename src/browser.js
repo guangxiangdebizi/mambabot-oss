@@ -222,12 +222,9 @@ export class BrowserManager extends EventEmitter {
   }
 
   async startBrowser() {
-    const env = {
-      HOME: process.env.HOME, USER: process.env.USER, PATH: process.env.PATH, LANG: 'zh_CN.UTF-8',
-      DISPLAY: this.display, XAUTHORITY: this.xauth,
-    };
+    const { env, langFlag } = browserLaunchEnv(this.cfg, this.display, this.xauth);
     const child = spawn(this.cfg.browserBin, [
-      '--no-first-run', '--no-default-browser-check', '--lang=zh-CN', '--window-position=0,0',
+      '--no-first-run', '--no-default-browser-check', `--lang=${langFlag}`, '--window-position=0,0',
       `--window-size=${this.cfg.browserWidth},${this.cfg.browserHeight}`, '--start-maximized',
       `--user-data-dir=${this.cfg.browserProfile}`, 'about:blank',
     ], { detached: true, stdio: 'ignore', env });
@@ -690,4 +687,13 @@ function messageLength(b) {
     case 255: return need(2) ?? (b[1] === 0 ? 12 : -1); // QEMU extended key event
     default: return -1;
   }
+}
+
+export function browserLaunchEnv(cfg, display, xauth) {
+  const parts = ((cfg.browserLang || 'zh-CN').trim() || 'zh-CN').replace(/\..*$/, '').split(/[-_]/).filter(Boolean);
+  const langFlag = parts.length >= 2 ? `${parts[0].toLowerCase()}-${parts[1].toUpperCase()}` : (parts[0] || 'zh-CN');
+  const posixLang = parts.length >= 2 ? `${parts[0].toLowerCase()}_${parts[1].toUpperCase()}.UTF-8` : (langFlag.toLowerCase() === 'en' ? 'en_US.UTF-8' : `${langFlag}.UTF-8`);
+  const env = { HOME: process.env.HOME, USER: process.env.USER, PATH: process.env.PATH, LANG: posixLang, DISPLAY: display, XAUTHORITY: xauth };
+  if (cfg.browserTz) env.TZ = cfg.browserTz;
+  return { env, langFlag };
 }

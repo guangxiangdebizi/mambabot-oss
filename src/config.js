@@ -53,6 +53,8 @@ export function loadConfig(overrides = {}) {
     // A directory of its own: `claude --continue` elsewhere must never pick up a web session
     // as its "most recent" one.
     claudeCwd: env.AW_CLAUDE_CWD || join(home, 'assistant-home'),
+    // Optional TZ override for Claude CLI children (`system`/`host` drops server TZ).
+    claudeTz: (env.AW_CLAUDE_TZ || '').trim(),
     // Where the CLI keeps session transcripts (read only, for the session's /cost total).
     claudeProjectsDir: env.AW_CLAUDE_PROJECTS_DIR || join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects'),
     maxRuns: Number(env.AW_MAX_RUNS || 2),
@@ -69,6 +71,8 @@ export function loadConfig(overrides = {}) {
     // The live browser panel needs BrowserOS (AppImage AppRun or binary); off when unset.
     browserBin: env.AW_BROWSER_BIN || '',
     browserProfile: env.AW_BROWSER_PROFILE || join(env.AW_DATA_DIR || join(home, '.local/share/assistant-web'), 'browser-profile'),
+    browserLang: (env.AW_BROWSER_LANG || 'zh-CN').trim() || 'zh-CN',
+    browserTz: (env.AW_BROWSER_TZ || '').trim(),
     browserDisplay: Number(env.AW_BROWSER_DISPLAY || 99),
     browserWidth: 1280,
     browserHeight: 800,
