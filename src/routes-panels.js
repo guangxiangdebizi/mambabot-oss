@@ -114,8 +114,8 @@ export function createPanelRoutes({
           if (body.machineId) {
             const m = machines.get(String(body.machineId));
             if (!m) throw new HttpError(400, '远程机器不存在');
-            const listed = await machines.listDir(m.id, String(body.remoteDir || ''), '');
-            remote = { machineId: m.id, path: listed.root };
+            const resolved = await machines.resolveProjectDir(m.id, String(body.remoteDir || ''));
+            remote = { machineId: m.id, path: resolved.path };
           }
           const project = await projects.create({ name: body.name, dir: remote ? '' : body.dir, remote });
           log.info(`新建项目 ${project.name} -> ${project.dir}${remote ? `（远程 ${remote.path}）` : ''}`);
@@ -206,7 +206,7 @@ export function createPanelRoutes({
       }
       throw new HttpError(405, '不支持的请求方法');
     }
-    const mm = path.match(/^\/api\/machines\/([^/]+)(?:\/(status|tree|file|raw|part))?$/);
+    const mm = path.match(/^\/api\/machines\/([^/]+)(?:\/(status|browse|tree|file|raw|part))?$/);
     if (!mm || !ID_RE.test(mm[1])) throw new HttpError(404, '接口不存在');
     const [, id, action] = mm;
     if (!action && method === 'PATCH') {
@@ -221,6 +221,7 @@ export function createPanelRoutes({
     }
     if ((method !== 'GET' && method !== 'HEAD') || !action) throw new HttpError(405, '不支持的请求方法');
     if (action === 'status') return sendJson(res, 200, { machine: await machines.check(id, { force: url.searchParams.get('force') === '1' }) });
+    if (action === 'browse') return sendJson(res, 200, await machines.browseDir(id, url.searchParams.get('path') || ''));
     const root = url.searchParams.get('root') || '';
     const rel = url.searchParams.get('path') || '';
     if (action === 'tree') return sendJson(res, 200, await machines.listDir(id, root, rel));

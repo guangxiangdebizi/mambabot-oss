@@ -60,7 +60,8 @@ process.stdin.on('end', () => {
     } else if (cmd === 'pwd') {
       process.stdout.write(`Remote working directory: ${cwd}\n`);
     } else if (cmd === 'ls') {
-      const dir = local(cwd);
+      const targetArg = rest.find((a) => !a.startsWith('-'));
+      const dir = local(targetArg ? posix.resolve(cwd, targetArg) : cwd);
       process.stdout.write(`${lsLine('.', lstatSync(dir))}\n${lsLine('..', lstatSync(dir))}\n`);
       for (const name of readdirSync(dir)) process.stdout.write(`${lsLine(name, lstatSync(`${dir}/${name}`))}\n`);
     } else if (cmd === 'get') {
