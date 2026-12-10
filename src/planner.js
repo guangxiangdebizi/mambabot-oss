@@ -18,10 +18,25 @@ export class PlannerError extends Error {
   }
 }
 
+const pad = (n) => String(n).padStart(2, '0');
+
 /** YYYY-MM-DD of a moment in this server's local time zone (TZ, Asia/Shanghai on the live host). */
 export function localDate(d = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * The server's clock, which the day plan follows: the page marks the block under way (正在进行)
+ * from this, not from the browser's own time zone (a phone abroad, a laptop set to UTC).
+ * `offsetMin` is the server's UTC offset now; `epochMs` lets the page correct its own clock.
+ */
+export function serverClock(d = new Date()) {
+  let tz = '';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* no Intl */ }
+  return {
+    date: localDate(d), time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    offsetMin: -d.getTimezoneOffset(), tz, epochMs: d.getTime(),
+  };
 }
 
 /** Tasks of a day plan, and how many are done (partial and skipped count as handled, not done). */

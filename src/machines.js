@@ -2,10 +2,16 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { extname, join, posix } from 'node:path';
+import { extname, join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
-import { HIDDEN_DIRS, SECRET_FILE } from './hostfiles.js';
+import { browseDir, resolveProjectDir } from './machine-browse.js';
 import { buildPreview, previewPart, typeOf } from './preview.js';
+import {
+  LIST_TTL_MS, MAX_ENTRIES, MachineError, displayPath, hasHiddenSegment, hiddenName, isDiskRoot, isHiddenDir,
+  fold, joinRemote, parseLsLine, quote, relParts, remotePath, remoteWithin, unescapeSftp,
+} from './remote-paths.js';
+
+export { MachineError, displayPath, parseLsLine, remotePath, remoteWithin, unescapeSftp };
 
 // The owner's own computers (远程机器), reached with an SSH alias that already exists in this
 // server's ~/.ssh/config, e.g. a home PC over Tailscale or a reverse tunnel. Browsing is
@@ -20,8 +26,6 @@ import { buildPreview, previewPart, typeOf } from './preview.js';
 // the reader sees them, with a size limit so a large file cannot clog a slow tunnel.
 
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const MAX_ENTRIES = 1000;
-const LIST_TTL_MS = 10 * 1000;
 const STATUS_TTL_MS = 30 * 1000;
 const LIST_TIMEOUT_MS = 25 * 1000;
 // A shared SSH connection outlives the last request by this long (ControlPersist), so folders
@@ -34,24 +38,6 @@ const REAL_ROOT_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX_BYTES = 300 * 1024 * 1024;
 const MAX_MACHINES = 20;
 const MAX_ROOTS = 10;
-// Windows keeps browser profiles, credentials and app tokens under these.
-const REMOTE_HIDDEN = new Set([...HIDDEN_DIRS, 'AppData', 'Application Data', 'Local Settings', 'Cookies', '$Recycle.Bin', 'System Volume Information', '.claude']);
-const REMOTE_HIDDEN_LOWER = new Set([...REMOTE_HIDDEN].map((s) => s.toLowerCase()));
-const REMOTE_SECRET = /^(ntuser\.(dat|ini|pol).*|.*\.ppk|.*\.ovpn|.*\.rdp|.*\.kdb)$/i;
-const isDiskRoot = (p) => p === '/' || /^\/[A-Za-z]:\/$/.test(p);
-const isHiddenDir = (name) => REMOTE_HIDDEN.has(name) || REMOTE_HIDDEN_LOWER.has(String(name).toLowerCase());
-const hasHiddenSegment = (p) => String(p || '').split('/').some((s) => s && isHiddenDir(s));
-// sftp prints `ls -l` lines as: mode links owner group size month day time|year name.
-const LS_LINE = /^([-dlpscb])\S{9,10}\s+\S+\s+(.*?)\s+(\d+)\s+([A-Z][a-z]{2}\s+\d{1,2}\s+(?:\d{1,2}:\d{2}|\d{4}))\s(.+)$/;
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-export class MachineError extends Error {
-  constructor(status, message, extra = {}) {
-    super(message);
-    this.status = status;
-    this.extra = extra;
-  }
-}
 
 /** Host aliases (no wildcards) from an ssh_config file. `Include` is not followed. */
 export function sshHosts(text) {
@@ -64,96 +50,6 @@ export function sshHosts(text) {
     }
   }
   return hosts;
-}
-
-/**
- * A remote path as the owner typed it (`D:\Projects`, `/home/me/work`) in the form SFTP uses:
- * forward slashes, absolute, Windows drives as `/D:/…`. Quotes and control characters are
- * refused (they cannot be passed through an sftp batch line safely).
- */
-export function remotePath(raw) {
-  let p = String(raw ?? '').trim().replace(/\\/g, '/');
-  if (!p || /[\0-\x1f"]/.test(p)) throw new MachineError(400, '路径格式不正确');
-  if (/^[A-Za-z]:(\/|$)/.test(p)) p = `/${p}`;
-  if (!p.startsWith('/')) throw new MachineError(400, '请填写绝对路径，例如 D:\\Projects 或 /home/me/work');
-  p = posix.normalize(p);
-  if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
-  if (/^\/[A-Za-z]:$/.test(p)) p += '/';
-  return p;
-}
-
-/** How the owner reads a remote path: `D:\Projects\x` on Windows, as is elsewhere. */
-export function displayPath(p) {
-  const m = String(p).match(/^\/([A-Za-z]):(\/.*)?$/);
-  if (!m) return p;
-  return `${m[1].toUpperCase()}:${(m[2] || '/').replace(/\//g, '\\')}`;
-}
-
-const isWindowsPath = (p) => /^\/[A-Za-z]:(\/|$)/.test(p);
-const fold = (p) => (isWindowsPath(p) ? p.toLowerCase() : p);
-export function remoteWithin(p, root) {
-  const a = fold(p);
-  const r = fold(root);
-  return a === r || a.startsWith(r.endsWith('/') ? r : `${r}/`);
-}
-
-/** sftp writes non-printable bytes of names as \ooo (and \\ for a backslash) in some locales. */
-export function unescapeSftp(text) {
-  if (!text.includes('\\')) return text;
-  const bytes = [];
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '\\' && /^[0-7]{3}$/.test(text.slice(i + 1, i + 4))) {
-      bytes.push(parseInt(text.slice(i + 1, i + 4), 8));
-      i += 3;
-    } else if (ch === '\\' && text[i + 1] === '\\') {
-      bytes.push(0x5c);
-      i += 1;
-    } else {
-      bytes.push(...Buffer.from(ch, 'utf8'));
-    }
-  }
-  return Buffer.from(bytes).toString('utf8');
-}
-
-/** One `ls -l` line from sftp, or null. */
-export function parseLsLine(line, now = new Date()) {
-  const m = String(line).match(LS_LINE);
-  if (!m) return null;
-  const [, mode, , size, date, rawName] = m;
-  const name = unescapeSftp(rawName);
-  const type = mode === 'd' ? 'dir' : mode === '-' ? 'file' : mode === 'l' ? 'link' : 'other';
-  return { type, name, size: Number(size), date: date.replace(/\s+/g, ' '), mtime: lsDate(date, now) };
-}
-
-/** `Nov 7 01:29` (within the last ~6 months, year omitted) or `Nov 7 2025`. */
-function lsDate(text, now) {
-  const [mon, day, t] = text.split(/\s+/);
-  const month = MONTHS.indexOf(mon);
-  if (month < 0) return null;
-  let d;
-  if (t.includes(':')) {
-    const [h, min] = t.split(':').map(Number);
-    d = new Date(now.getFullYear(), month, Number(day), h, min);
-    if (d.getTime() - now.getTime() > 2 * 24 * 3600 * 1000) d.setFullYear(d.getFullYear() - 1);
-  } else {
-    d = new Date(Number(t), month, Number(day));
-  }
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-const quote = (p) => `"${String(p).replace(/\\/g, '/').replace(/"/g, '\\"')}"`;
-const joinRemote = (dir, rel) => (rel ? posix.join(dir, rel) : dir);
-const hiddenName = (name, type) => (type === 'dir' ? isHiddenDir(name) : SECRET_FILE.test(name) || REMOTE_SECRET.test(name));
-
-/** A relative path inside a root: forward slashes, no `..`, no empty or secret segments. */
-function relParts(raw) {
-  const text = String(raw ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  if (!text) return [];
-  if (/[\0-\x1f"]/.test(text)) throw new MachineError(400, '路径格式不正确');
-  const parts = text.split('/').filter((s) => s && s !== '.');
-  if (parts.some((s) => s === '..')) throw new MachineError(403, '只能查看允许的目录里的文件');
-  return parts;
 }
 
 /** The connection itself failed (machine off, tunnel down, key refused), not a file operation. */
@@ -458,156 +354,9 @@ export class MachineStore {
     return value;
   }
 
-  /**
-   * Explorer-style folder browser for picking a project directory on the remote computer.
-   * Lists drives/folders read-only (never file contents), still blocking sensitive directories
-   * and symlinks. Whole disk roots (`/` or `E:\`) can be opened to pick a subfolder inside them,
-   * but are marked `selectable: false` so a whole drive cannot become a project directory.
-   */
-  async browseDir(id, rawPath = '') {
-    const m = this.get(id);
-    if (!m) throw new MachineError(404, '远程机器不存在');
-    const trimmed = String(rawPath ?? '').trim();
-    const target = trimmed ? remotePath(trimmed) : '';
-    if (target && hasHiddenSegment(target)) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
-    const key = `${id}|${target}`;
-    const hit = this.browses.get(key);
-    if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.value;
+  browseDir(id, rawPath = '') { return browseDir(this, id, rawPath); }
 
-    const pwdOf = (sec) => unescapeSftp((sec?.lines.find((l) => l.startsWith('Remote working directory: ')) || '').slice('Remote working directory: '.length));
-    const machineInfo = { id: m.id, name: m.name, host: m.host };
-    let value;
-
-    if (!target || target === '/') {
-      const res = await this.sftp(m, ['pwd', 'ls -lna /']);
-      if (res.code !== 0) throw this.fail(m, res);
-      this.status.set(m.id, { online: true, at: Date.now() });
-      const secs = MachineStore.sections(res.stdout);
-      const homeRaw = pwdOf(secs[0]);
-      const home = homeRaw && !hasHiddenSegment(homeRaw) ? remotePath(homeRaw) : '';
-      const rawEntries = (secs[1]?.lines || []).map((l) => parseLsLine(l)).filter(Boolean);
-      const drives = rawEntries
-        .map((e) => e.name.match(/^\/?([A-Za-z]):$/))
-        .filter(Boolean)
-        .map((match) => match[1].toUpperCase())
-        .sort();
-      if (drives.length) {
-        value = {
-          machine: machineInfo,
-          path: '',
-          display: '此电脑',
-          parent: null,
-          parentDisplay: null,
-          selectable: false,
-          isComputer: true,
-          isWindows: true,
-          home,
-          homeDisplay: home ? displayPath(home) : '',
-          entries: drives.map((d) => ({ name: `${d}:\\`, path: `/${d}:`, display: `${d}:\\`, type: 'drive', size: null, mtime: null }))
-            .map((e) => ({ ...e, path: `${e.path}/` })),
-          truncated: false,
-        };
-      } else {
-        const dirs = rawEntries
-          .filter((e) => e.type === 'dir' && e.name !== '.' && e.name !== '..' && !e.name.includes('/') && !isHiddenDir(e.name))
-          .map((e) => ({ name: e.name, path: `/${e.name}`, display: `/${e.name}`, type: 'dir', size: null, mtime: e.mtime }))
-          .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-        value = {
-          machine: machineInfo,
-          path: '/',
-          display: '/',
-          parent: null,
-          parentDisplay: null,
-          selectable: false,
-          isComputer: false,
-          isWindows: false,
-          home,
-          homeDisplay: home ? displayPath(home) : '',
-          entries: dirs.slice(0, MAX_ENTRIES),
-          truncated: dirs.length > MAX_ENTRIES,
-        };
-      }
-    } else {
-      const res = await this.sftp(m, [`cd ${quote(target)}`, 'pwd', 'ls -lna']);
-      if (res.code !== 0) throw this.fail(m, res);
-      this.status.set(m.id, { online: true, at: Date.now() });
-      const secs = MachineStore.sections(res.stdout);
-      const dirRaw = pwdOf(secs[1]);
-      if (!dirRaw) throw new MachineError(502, '远程机器的回应无法识别');
-      const dirReal = remotePath(dirRaw);
-      if (hasHiddenSegment(dirReal)) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
-      const win = isWindowsPath(dirReal);
-      let parent = null;
-      let parentDisplay = null;
-      if (win) {
-        if (isDiskRoot(dirReal)) {
-          parent = '';
-          parentDisplay = '此电脑';
-        } else {
-          const up = posix.dirname(dirReal);
-          parent = /^\/[A-Za-z]:$/.test(up) ? `${up}/` : up;
-          parentDisplay = displayPath(parent);
-        }
-      } else if (dirReal !== '/') {
-        parent = posix.dirname(dirReal);
-        parentDisplay = displayPath(parent);
-      }
-      const shown = [];
-      for (const line of secs[2]?.lines || []) {
-        const e = parseLsLine(line);
-        if (!e || e.name === '.' || e.name === '..' || e.name.includes('/')) continue;
-        if ((e.type !== 'dir' && e.type !== 'file') || hiddenName(e.name, e.type)) continue;
-        const entryPath = joinRemote(dirReal, e.name);
-        shown.push({
-          name: e.name,
-          path: entryPath,
-          display: displayPath(entryPath),
-          type: e.type,
-          size: e.type === 'file' ? e.size : null,
-          mtime: e.mtime,
-        });
-      }
-      shown.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name, 'zh-CN') : (a.type === 'dir' ? -1 : 1)));
-      value = {
-        machine: machineInfo,
-        path: dirReal,
-        display: displayPath(dirReal),
-        parent,
-        parentDisplay,
-        selectable: !isDiskRoot(dirReal),
-        isComputer: false,
-        isWindows: win,
-        entries: shown.slice(0, MAX_ENTRIES),
-        truncated: shown.length > MAX_ENTRIES,
-      };
-    }
-
-    this.browses.set(key, { at: Date.now(), value });
-    if (this.browses.size > 200) this.browses.delete(this.browses.keys().next().value);
-    return value;
-  }
-
-  /**
-   * Validates a folder chosen for a remote project: must exist on the remote machine, must not
-   * be a whole disk root, and must not sit inside a credential/system directory.
-   */
-  async resolveProjectDir(id, rawPath) {
-    const m = this.get(id);
-    if (!m) throw new MachineError(404, '远程机器不存在');
-    const target = remotePath(rawPath);
-    if (isDiskRoot(target)) throw new MachineError(400, '不能把整个磁盘设为项目目录，请选一个具体的文件夹');
-    if (hasHiddenSegment(target)) throw new MachineError(403, '这个位置可能含有凭据，不能作为项目目录');
-    const res = await this.sftp(m, [`cd ${quote(target)}`, 'pwd']);
-    if (res.code !== 0) throw this.fail(m, res);
-    this.status.set(m.id, { online: true, at: Date.now() });
-    const secs = MachineStore.sections(res.stdout);
-    const dirRaw = unescapeSftp((secs[1]?.lines.find((l) => l.startsWith('Remote working directory: ')) || '').slice('Remote working directory: '.length));
-    if (!dirRaw) throw new MachineError(502, '远程机器的回应无法识别');
-    const dirReal = remotePath(dirRaw);
-    if (isDiskRoot(dirReal)) throw new MachineError(400, '不能把整个磁盘设为项目目录，请选一个具体的文件夹');
-    if (hasHiddenSegment(dirReal)) throw new MachineError(403, '这个位置可能含有凭据，不能作为项目目录');
-    return { path: dirReal, display: displayPath(dirReal) };
-  }
+  resolveProjectDir(id, rawPath) { return resolveProjectDir(this, id, rawPath); }
 
   /** Online check: the first root can be opened. Cached for a short while. */
   async check(id, { force = false } = {}) {
@@ -632,7 +381,7 @@ export class MachineStore {
     const parts = relParts(raw);
     if (!parts.length) throw new MachineError(400, '缺少文件路径');
     const name = parts[parts.length - 1];
-    if (parts.slice(0, -1).some((p) => REMOTE_HIDDEN.has(p)) || hiddenName(name, 'file')) {
+    if (parts.slice(0, -1).some((p) => isHiddenDir(p)) || hiddenName(name, 'file')) {
       throw new MachineError(403, '这个文件可能含有凭据，不能在网页上查看');
     }
     const { dirReal, entries } = await this.listCanonical(m, scope, parts.slice(0, -1));

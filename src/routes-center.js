@@ -1,5 +1,5 @@
 import { TodoError, TodoStore } from './todos.js';
-import { PlannerClient, PlannerError, dayProgress, localDate } from './planner.js';
+import { PlannerClient, PlannerError, dayProgress, localDate, serverClock } from './planner.js';
 import { HttpError, readBody, sendJson } from './http.js';
 
 // User center (用户中心) routes: the todo list, the daily tasks of the owner's planner and the
@@ -18,9 +18,26 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts }) {
 
   const todosPayload = () => ({ todos: todos.list(), counts: todos.summary() });
 
+  /**
+   * Devices online, for the 设备监控 entry's status dot. Only the last scan's picture: reading it
+   * does not start a scan (that is GET /api/monitor, which marks the panel as open).
+   */
+  async function monitorSummary() {
+    if (!monitor?.snapshot) return null;
+    try {
+      const snap = await monitor.snapshot();
+      if (!snap?.enabled) return { enabled: false };
+      const list = Array.isArray(snap.machines) ? snap.machines : [];
+      const known = list.filter((m) => m.online === true || m.online === false);
+      return { enabled: true, total: list.length, scanned: known.length, online: known.filter((m) => m.online).length };
+    } catch {
+      return null;
+    }
+  }
+
   /** The sidebar entry's one-line summary; the day plan is best effort. */
   async function summary(res) {
-    const out = { todos: todos.summary(), daily: null };
+    const out = { todos: todos.summary(), daily: null, now: serverClock(), monitor: await monitorSummary() };
     if (planner.enabled) {
       const date = localDate();
       try {
@@ -66,14 +83,15 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts }) {
     const path = url.pathname;
     const today = localDate();
     if (path === '/api/daily' && method === 'GET') {
-      if (!planner.enabled) return sendJson(res, 200, { enabled: false, today });
+      if (!planner.enabled) return sendJson(res, 200, { enabled: false, today, now: serverClock() });
       const date = url.searchParams.get('date') || today;
-      return sendJson(res, 200, { enabled: true, today, date, day: await planner.day(date) });
+      const day = await planner.day(date);
+      return sendJson(res, 200, { enabled: true, today, date, day, now: serverClock() });
     }
     if ((path === '/api/daily/checkin' || path === '/api/daily/comment') && method === 'POST') {
       const body = await readBody(req);
       const day = path.endsWith('checkin') ? await planner.checkin(body) : await planner.comment(body);
-      return sendJson(res, 200, { enabled: true, today, date: body.date, day });
+      return sendJson(res, 200, { enabled: true, today, date: body.date, day, now: serverClock() });
     }
     throw new HttpError(404, '接口不存在');
   }

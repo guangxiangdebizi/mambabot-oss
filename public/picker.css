@@ -1,0 +1,27 @@
+/* ---------- remote folder picker (new project on an owner computer) ---------- */
+.picker { margin-bottom: 12px; }
+.picker-bar { display: flex; gap: 6px; margin-bottom: 6px; }
+.picker-bar .picker-root { flex: 1 1 55%; min-width: 0; margin-bottom: 0 !important; }
+.picker-bar .picker-filter { flex: 1 1 45%; min-width: 0; margin-bottom: 0 !important; }
+.picker-manual { margin-top: 8px; }
+.picker-manual summary { cursor: pointer; font-size: 13px; color: var(--text-2); user-select: none; }
+.picker-manual input { margin-top: 6px; }
+.picker-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.picker-crumb { padding: 4px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; overflow-wrap: anywhere; }
+button.picker-crumb { cursor: pointer; color: var(--accent); }
+button.picker-crumb:hover, button.picker-crumb:focus-visible, .picker-up:hover, .picker-up:focus-visible { background: var(--hover); }
+.picker-crumb.current { color: var(--text); font-weight: 600; }
+.picker-sep { color: var(--text-3); }
+.picker-up { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin-right: 2px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--text-2); cursor: pointer; }
+.picker-list { list-style: none; margin: 0; padding: 4px; height: min(36vh, 280px); overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; transition: opacity .15s; }
+.picker-list.loading { opacity: .5; pointer-events: none; }
+.picker-item button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 14px; color: var(--text); cursor: pointer; }
+.picker-item button:hover, .picker-item button:focus-visible { background: var(--hover); }
+.picker-item .ico:last-child { margin-left: auto; color: var(--text-3); }
+.picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-file { display: flex; align-items: center; gap: 6px; padding: 5px 8px; font-size: 13px; color: var(--text-3); }
+.picker-chosen { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.picker-chosen .ico { flex-shrink: 0; color: var(--ok); }
+.picker-chosen.error { color: var(--danger); }
+.picker-note { padding: 6px 8px; font-size: 13px; color: var(--text-3); }
+.picker-note.error { color: var(--danger); }

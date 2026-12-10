@@ -1,6 +1,7 @@
 // Scheduled tasks sheet (定时任务): list, toggle, run now, friendly cron builder and editor.
 import { icon } from './icons.js';
 import { el } from './dom.js';
+import { closeDialogStack } from './dialog-nav.js';
 
 let h = null;
 const $ = (id) => document.getElementById(id);
@@ -169,7 +170,7 @@ function taskCard(t) {
     const status = t.lastStatus === 'failed' ? `上次 ${whenInZone(t.lastRunAt, tasks.timezone)} 未能运行：${t.lastError || '未知原因'}` : `上次 ${whenInZone(t.lastRunAt, tasks.timezone)} 已运行`;
     meta.append(el('span', t.lastStatus === 'failed' ? 'task-fail' : '', status));
     if (t.lastConversationId && t.lastStatus !== 'failed') {
-      meta.append(button('查看对话', 'link-btn', () => { $('tasks-dialog').close(); h.openConversation(t.lastConversationId); }));
+      meta.append(button('查看对话', 'link-btn', () => { closeDialogStack($('tasks-dialog')); h.openConversation(t.lastConversationId); }));
     }
   } else {
     meta.append(el('span', '', '还没有运行过'));
@@ -182,7 +183,7 @@ function taskCard(t) {
     button('编辑', 'btn btn-ghost btn-sm', () => { tasks.view = 'form'; tasks.editing = t; renderTasks(); }, 'pencil'),
     button('立即运行', 'btn btn-ghost btn-sm', () => taskAction(() => h.api(`/api/tasks/${t.id}/run`, { method: 'POST', body: {} }), '已开始运行'), 'arrow-up'),
     button('让助理修改', 'btn btn-ghost btn-sm', () => {
-      $('tasks-dialog').close();
+      closeDialogStack($('tasks-dialog')); // and the user center under it, if opened from there
       h.newChat();
       h.setComposer(`请帮我修改定时任务「${t.name}」（id: ${t.id}）：`);
     }, 'edit'),

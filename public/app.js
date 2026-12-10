@@ -42,7 +42,7 @@ const ui = {
   loginError: $('login-error'), loginSubmit: $('login-submit'), app: $('app-view'), sidebar: $('sidebar'),
   scrim: $('scrim'), menu: $('menu'), topNew: $('top-new'), sbCollapse: $('sb-collapse'), sbNew: $('sb-new'),
   newChat: $('new-chat'), search: $('search'), groups: $('conv-groups'), convEmpty: $('conv-empty'),
-  theme: $('theme'), themeLabel: $('theme-label'), logout: $('logout'), title: $('chat-title'),
+  title: $('chat-title'),
   modelBtn: $('model-btn'), modelBtnName: $('model-btn-name'), modelBtnEffort: $('model-btn-effort'),
   convMenuBtn: $('conv-menu-btn'), banner: $('banner'), scroller: $('scroller'), messages: $('messages'),
   jump: $('jump'), composer: $('composer'), attachList: $('attach-list'), input: $('input'),
@@ -237,12 +237,17 @@ const browserHooks = {
 
 /* ================= theme ================= */
 
+// The control lives in the user center (center.js); the choice is kept per device.
 const THEMES = ['system', 'light', 'dark'];
-const THEME_LABEL = { system: '主题 · 自动', light: '主题 · 浅色', dark: '主题 · 深色' };
 function applyTheme(t) {
   if (t === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.dataset.theme = t;
-  ui.themeLabel.textContent = THEME_LABEL[t];
+}
+const getTheme = () => (THEMES.includes(store.get('aw.theme')) ? store.get('aw.theme') : 'system');
+function setTheme(t) {
+  if (!THEMES.includes(t)) return;
+  store.set('aw.theme', t);
+  applyTheme(t);
 }
 
 /* ================= views ================= */
@@ -2225,7 +2230,7 @@ function newChat(projectId = null) {
 /* ================= wiring ================= */
 
 hydrateIcons();
-applyTheme(store.get('aw.theme') || 'system');
+applyTheme(getTheme());
 
 ui.loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -2285,11 +2290,17 @@ ui.composer.addEventListener('drop', (e) => {
   addFiles([...e.dataTransfer.files]);
 });
 ui.attachBtn.addEventListener('click', () => openPlusMenu(ui.attachBtn));
-$('open-tasks').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openTasks(); });
-$('open-monitor').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openMonitor(); });
-$('open-settings').addEventListener('click', () => { if (narrow.matches) setDrawer(false); openSettings(); });
 $('perm-chip').addEventListener('click', () => openSettings());
-initCenter({ api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); } });
+initCenter({
+  api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
+  open: { tasks: openTasks, monitor: openMonitor, settings: openSettings },
+  prefs: () => state.prefs || {}, getTheme, setTheme,
+  // Asked and confirmed by the center, which has closed itself without re-reading /api/center.
+  logout: async () => {
+    try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* already logged out */ }
+    showLogin();
+  },
+});
 initResizers();
 initFiles({
   api, toast, openViewer, mdImage: readerImage, machines, closeOthers: () => { closeBrowser({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },
@@ -2348,16 +2359,6 @@ for (const b of [ui.newChat, ui.sbNew, ui.topNew]) b.addEventListener('click', (
 ui.sbCollapse.addEventListener('click', toggleSidebar);
 ui.menu.addEventListener('click', toggleSidebar);
 ui.scrim.addEventListener('click', () => setDrawer(false));
-ui.theme.addEventListener('click', () => {
-  const cur = store.get('aw.theme') || 'system';
-  const next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
-  store.set('aw.theme', next);
-  applyTheme(next);
-});
-ui.logout.addEventListener('click', async () => {
-  try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* already logged out */ }
-  showLogin();
-});
 ui.convMenuBtn.addEventListener('click', () => state.conv && convMenu(ui.convMenuBtn, state.conv.id));
 /**
  * A path a reply names that lives on one of the owner's computers: inside the remote project's

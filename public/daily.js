@@ -1,7 +1,8 @@
 // 每日任务 tab of the user center: one day of the owner's plan from the planner service (blocks
 // with a time range, each with tasks to check off). Ticking a task, changing its status or leaving
 // a note (留言) goes straight to the planner, so the phone app and the planner's own check-ins see
-// the same day. Other days are a tap away; the block that is under way today is marked.
+// the same day. Other days are a tap away; the block that is under way today is marked, by the
+// server's clock (the planner's), not the browser's time zone.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 
@@ -14,6 +15,7 @@ let root = null;
 const st = {
   enabled: null, today: '', date: '', day: null, loading: false, error: '',
   open: new Set(), notes: new Set(), drafts: new Map(), busy: new Set(), seq: 0,
+  clock: null, // { offsetMin, skew }: the server's UTC offset, and its clock minus ours
 };
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -35,6 +37,22 @@ function relLabel(date) {
 }
 const nowHm = () => { const t = new Date(); return `${pad(t.getHours())}:${pad(t.getMinutes())}`; };
 
+/** Keeps the server's clock from a response (`now`: see serverClock in src/planner.js). */
+function setClock(now) {
+  if (!now || !Number.isFinite(now.offsetMin)) return;
+  st.clock = { offsetMin: now.offsetMin, skew: Number.isFinite(now.epochMs) ? now.epochMs - Date.now() : 0 };
+}
+
+/** The server's date and HH:MM right now; the browser's own time only for a server without `now`. */
+function serverNow() {
+  if (!st.clock) return { date: st.today, hm: nowHm() };
+  const t = new Date(Date.now() + st.clock.skew + st.clock.offsetMin * 60000);
+  return {
+    date: `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`,
+    hm: `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}`,
+  };
+}
+
 function button(cls, label, onClick, iconName) {
   const b = el('button', cls);
   b.type = 'button';
@@ -47,6 +65,8 @@ function button(cls, label, onClick, iconName) {
 export function initDaily(c, node) {
   ctx = c;
   root = node;
+  // Moves the 正在进行 mark along while the sheet is open.
+  setInterval(() => { if (root.closest('dialog')?.open && !document.hidden) render(); }, 60000);
 }
 
 /** Loads a date (default: the one shown, or today). Answers out of order are dropped. */
@@ -64,6 +84,7 @@ export async function loadDaily(date = st.date || null) {
     st.date = d.date || st.today;
     st.day = d.day || null;
     st.error = '';
+    setClock(d.now);
     if (st.day && st.date === st.today) {
       const p = progress(st.day);
       ctx.setCount('daily', p.total ? `${p.done}/${p.total}` : '');
@@ -220,7 +241,8 @@ function detail(t, status, busy) {
     p.append(el('span', 'dl-label', '打卡备注'), document.createTextNode(t.ownerNote));
     box.append(p);
   }
-  const seg = el('div', 'seg dl-status');
+  // Wrapping pills, not equal columns: five labels never squeeze into a narrow timeline column.
+  const seg = el('div', 'dl-status');
   seg.setAttribute('role', 'radiogroup');
   seg.setAttribute('aria-label', '状态');
   for (const s of SETTABLE) {
@@ -313,8 +335,9 @@ function render() {
   }
   root.append(hero(st.day));
   const ol = el('ol', 'dl-timeline');
-  const isToday = st.date === st.today;
-  const t = nowHm();
+  const clock = serverNow();
+  const isToday = st.date === clock.date;
+  const t = clock.hm;
   for (const b of st.day.blocks || []) {
     const now = isToday && b.start && b.end && b.start <= t && t < b.end;
     const past = isToday && b.end && b.end <= t;

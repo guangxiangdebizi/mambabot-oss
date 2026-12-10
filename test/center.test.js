@@ -4,7 +4,7 @@ import http from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { login, makeDirs, request, startApp } from './helpers.js';
-import { localDate } from '../src/planner.js';
+import { localDate, serverClock } from '../src/planner.js';
 
 // 用户中心: the todo list (src/todos.js), the daily tasks proxied to a planner API (src/planner.js)
 // and the todo tools Claude gets on the assistant-tasks MCP server.
@@ -156,10 +156,23 @@ test('daily tasks: today from the planner, check-ins and notes go back to it', a
   assert.equal(d.date, today);
   assert.equal(d.day.headline, '先做最要紧的');
   assert.equal(plannerSeen.at(-1).auth, `Bearer ${TOKEN}`);
+  assert.equal(d.now.date, today, 'the server clock comes with the day');
 
   const summary = (await api('GET', '/api/center')).json;
   assert.deepEqual(summary.daily, { date: today, planned: true, total: 2, done: 0 });
   assert.equal(typeof summary.todos.open, 'number');
+  // The server's clock: the page marks the block under way from it, not from the browser's zone.
+  assert.equal(summary.now.date, today);
+  assert.match(summary.now.time, /^\d{2}:\d{2}$/);
+  assert.equal(summary.now.offsetMin, -new Date().getTimezoneOffset());
+  assert.ok(Math.abs(summary.now.epochMs - Date.now()) < 60000);
+  assert.equal(typeof summary.now.tz, 'string');
+  // Devices online for the 设备监控 entry: the last scan's picture, or null.
+  assert.ok(summary.monitor === null || typeof summary.monitor.enabled === 'boolean');
+  if (summary.monitor?.enabled) {
+    assert.equal(typeof summary.monitor.total, 'number');
+    assert.ok(summary.monitor.online <= summary.monitor.scanned && summary.monitor.scanned <= summary.monitor.total);
+  }
 
   const done = (await api('POST', '/api/daily/checkin', { date: today, taskId: 't1', status: 'done', note: '初稿已发' })).json;
   assert.equal(done.day.blocks[0].tasks[0].status, 'done');
@@ -184,9 +197,19 @@ test('daily tasks: today from the planner, check-ins and notes go back to it', a
   assert.equal((await api('GET', '/api/daily')).json.day.headline, '先做最要紧的');
 });
 
+test('serverClock: date, HH:MM and UTC offset of the server', () => {
+  const d = new Date(2026, 11, 9, 7, 5);
+  const c = serverClock(d);
+  assert.equal(c.date, '2026-12-09');
+  assert.equal(c.time, '07:05');
+  assert.equal(c.offsetMin, -d.getTimezoneOffset());
+  assert.equal(c.epochMs, d.getTime());
+});
+
 test('daily tasks: off without a planner, and a planner that is down is reported', async () => {
   const off = await request(bare.ctx.port, 'GET', '/api/daily', { cookie: bareCookie });
   assert.equal(off.json.enabled, false);
+  assert.equal(off.json.now.date, off.json.today, 'the clock comes even without a planner');
   assert.equal((await request(bare.ctx.port, 'GET', '/api/center', { cookie: bareCookie })).json.daily, null);
 
   const down = await makeDirs();

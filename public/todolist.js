@@ -9,7 +9,7 @@ import { makeSortable } from './sortable.js';
 let ctx = null;
 let root = null;
 const ui = {};
-const st = { list: [], loaded: false, error: '', editing: null, showDone: false, busy: new Set(), seq: 0 };
+const st = { list: [], loaded: false, error: '', editing: null, menu: null, showDone: false, busy: new Set(), seq: 0 };
 
 function iconBtn(name, label, onClick, cls = 'icon-btn') {
   const b = el('button', cls);
@@ -203,6 +203,7 @@ function item(t) {
   check.addEventListener('click', () => toggle(t, li));
   li.append(check);
   if (st.editing === t.id) {
+    st.menu = null;
     li.classList.add('editing');
     li.append(editor(t));
     return li;
@@ -216,18 +217,25 @@ function item(t) {
   main.append(text);
   if (t.note) main.append(el('p', 'td-note', t.note));
   if (t.by === 'claude') main.append(el('span', 'td-by', 'AI 记的'));
+  // With a mouse, 编辑 / 删除 appear on hover. On a touch screen (no hover) a visible ··· shows them.
   const actions = el('div', 'td-actions');
+  const menuOpen = st.menu === t.id;
+  if (menuOpen) li.classList.add('menu-open');
+  const more = iconBtn('more', menuOpen ? '收起操作' : '更多操作', () => { st.menu = menuOpen ? null : t.id; render(); }, 'icon-btn td-more');
+  more.setAttribute('aria-expanded', String(menuOpen));
   actions.append(
-    iconBtn('pencil', '编辑', () => { st.editing = t.id; render(); }),
-    iconBtn('trash', '删除', () => remove(t)),
+    more,
+    iconBtn('pencil', '编辑', () => { st.editing = t.id; render(); }, 'icon-btn td-act'),
+    iconBtn('trash', '删除', () => { st.menu = null; remove(t); }, 'icon-btn td-act'),
   );
   li.append(main, actions);
-  const grip = el('span', 'td-grip');
+  // Only open items can be reordered; done ones have no handle and no empty column for it.
   if (!t.done) {
+    const grip = el('span', 'td-grip');
     grip.title = '拖动排序';
     grip.append(icon('grip', 18));
+    li.append(grip);
   }
-  li.append(grip);
   return li;
 }
 

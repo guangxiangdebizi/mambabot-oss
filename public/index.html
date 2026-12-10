@@ -10,6 +10,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/center.css">
+  <link rel="stylesheet" href="/picker.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -31,6 +32,8 @@
   <link rel="modulepreload" href="/sortable.js">
   <link rel="modulepreload" href="/sidebar.js">
   <link rel="modulepreload" href="/center.js">
+  <link rel="modulepreload" href="/center-modules.js">
+  <link rel="modulepreload" href="/dialog-nav.js">
   <link rel="modulepreload" href="/daily.js">
   <link rel="modulepreload" href="/todolist.js">
   <script type="module" src="/app.js"></script>
@@ -335,27 +338,25 @@
       </div>
     </form>
   </dialog>
-  <dialog id="center-dialog" class="dialog sheet uc-sheet" aria-labelledby="center-title">
-    <div class="sheet-head">
-      <h2 id="center-title" class="dialog-title">用户中心</h2>
-      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+  <!-- 用户中心: both layouts are drawn by center.js from the module registry (center-modules.js). -->
+  <dialog id="center-dialog" class="dialog sheet uc-sheet" aria-label="用户中心">
+    <div class="uc-shell">
+      <nav id="uc-nav" class="uc-nav" aria-label="用户中心导航" hidden></nav>
+      <div class="uc-main">
+        <div class="sheet-head uc-head">
+          <h2 id="center-title" class="dialog-title">用户中心</h2>
+          <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+        </div>
+        <div id="uc-tabs" class="uc-tabs" role="tablist" aria-label="用户中心"></div>
+        <p id="uc-flash" class="uc-flash" role="alert" hidden></p>
+        <div class="sheet-body uc-body">
+          <section id="uc-daily" class="uc-panel" role="tabpanel"></section>
+          <section id="uc-todos" class="uc-panel" role="tabpanel" hidden></section>
+        </div>
+        <div id="uc-tools" class="uc-tools" role="group" aria-label="系统与工具"></div>
+        <div id="uc-foot" class="uc-foot" role="group" aria-label="外观与账户"></div>
+      </div>
     </div>
-    <div id="uc-tabs" class="uc-tabs" role="tablist" aria-label="用户中心">
-      <button id="uc-tab-daily" type="button" role="tab" data-tab="daily" aria-selected="true" aria-controls="uc-daily" data-icon-lead="calendar"><span>每日任务</span><span id="uc-count-daily" class="uc-count"></span></button>
-      <button id="uc-tab-todos" type="button" role="tab" data-tab="todos" aria-selected="false" aria-controls="uc-todos" tabindex="-1" data-icon-lead="todo"><span>待办清单</span><span id="uc-count-todos" class="uc-count"></span></button>
-    </div>
-    <p id="uc-flash" class="uc-flash" role="alert" hidden></p>
-    <div class="sheet-body uc-body">
-      <section id="uc-daily" class="uc-panel" role="tabpanel" aria-labelledby="uc-tab-daily"></section>
-      <section id="uc-todos" class="uc-panel" role="tabpanel" aria-labelledby="uc-tab-todos" hidden></section>
-    </div>
-    <nav class="uc-foot" aria-label="更多">
-      <button id="open-tasks" type="button" class="uc-tool" data-go data-icon-lead="clock"><span>定时任务</span></button>
-      <button id="open-monitor" type="button" class="uc-tool" data-go data-icon-lead="monitor"><span>设备监控</span></button>
-      <button id="open-settings" type="button" class="uc-tool" data-go data-icon-lead="settings"><span>用量与设置</span></button>
-      <button id="theme" type="button" class="uc-tool" data-icon-lead="theme"><span id="theme-label">主题 · 自动</span></button>
-      <button id="logout" type="button" class="uc-tool danger" data-go data-icon-lead="logout"><span>退出登录</span></button>
-    </nav>
   </dialog>
   <dialog id="settings-dialog" class="dialog sheet" aria-labelledby="settings-title">
     <div class="sheet-head">
