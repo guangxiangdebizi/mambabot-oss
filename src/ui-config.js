@@ -4,6 +4,7 @@
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BehaviorStore } from './behavior.js';
+import { DISTILL_DAYS_OPTIONS } from './memory-hub.js';
 
 export const UI_PRESET_IDS = ['simple', 'standard', 'pro'];
 export const PROACTIVE_DAYS_OPTIONS = [0, 1, 3, 7, 14];
@@ -13,7 +14,7 @@ export const DENSITIES = ['compact', 'comfortable', 'spacious'];
 export const CHAT_WIDTHS = ['narrow', 'normal', 'wide', 'full'];
 export const CENTER_LAYOUTS = ['auto', 'wide', 'compact'];
 export const CENTER_TABS = ['auto', 'daily', 'todos'];
-export const CENTER_ORDER_IDS = ['daily', 'todos', 'tasks', 'monitor', 'settings'];
+export const CENTER_ORDER_IDS = ['daily', 'todos', 'memory', 'tasks', 'monitor', 'settings'];
 
 export const MODULE_DEFS = [
   {
@@ -39,6 +40,10 @@ export const MODULE_DEFS = [
   {
     id: 'todos', title: '待办清单', category: 'center',
     description: '永不过期的长期 Todo List，支持拖拽排序，AI 也可在对话中帮你记录和更新待办',
+  },
+  {
+    id: 'memory', title: '共享记忆与蒸馏', category: 'center',
+    description: '跨电脑与多 AI 厂商（Claude / Codex / Antigravity / 外部 CLI）共享协作记忆，支持定时自动蒸馏近期对话与用户问题',
   },
   {
     id: 'tasks', title: '定时任务', category: 'center',
@@ -67,6 +72,10 @@ export const PRESET_META = {
   },
 };
 
+const DEFAULT_MEMORY_CFG = {
+  enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true,
+};
+
 export const UI_PRESETS = {
   simple: {
     preset: 'simple',
@@ -74,13 +83,14 @@ export const UI_PRESETS = {
     topbar: { style: 'collapsed', pinned: [] },
     modules: {
       files: true, terminal: false, browser: false, side: false,
-      daily: false, todos: false, tasks: false, monitor: false,
+      daily: false, todos: false, memory: false, tasks: false, monitor: false,
     },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true },
     composer: { showPermChip: false, showModelLabel: false, showHint: false, showStarters: true },
     chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
     telemetry: { enabled: true, proactiveDays: 3 },
+    memory: { ...DEFAULT_MEMORY_CFG },
   },
   standard: {
     preset: 'standard',
@@ -88,13 +98,14 @@ export const UI_PRESETS = {
     topbar: { style: 'collapsed', pinned: [] },
     modules: {
       files: true, terminal: true, browser: true, side: true,
-      daily: true, todos: true, tasks: true, monitor: true,
+      daily: true, todos: true, memory: true, tasks: true, monitor: true,
     },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
     composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     telemetry: { enabled: true, proactiveDays: 3 },
+    memory: { ...DEFAULT_MEMORY_CFG },
   },
   pro: {
     preset: 'pro',
@@ -102,13 +113,14 @@ export const UI_PRESETS = {
     topbar: { style: 'icons', pinned: ['files', 'terminal', 'browser', 'side'] },
     modules: {
       files: true, terminal: true, browser: true, side: true,
-      daily: true, todos: true, tasks: true, monitor: true,
+      daily: true, todos: true, memory: true, tasks: true, monitor: true,
     },
     center: { layout: 'wide', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
     composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: false },
     chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     telemetry: { enabled: true, proactiveDays: 3 },
+    memory: { ...DEFAULT_MEMORY_CFG },
   },
 };
 
@@ -130,8 +142,8 @@ export function defaultUiConfig() {
 function detectPreset(cfg) {
   for (const id of UI_PRESET_IDS) {
     const p = UI_PRESETS[id];
-    // Telemetry preference is independent of visual preset selection.
-    const cmp = { ...cfg, preset: id, telemetry: p.telemetry };
+    // Telemetry & memory engine preferences are independent of visual preset selection.
+    const cmp = { ...cfg, preset: id, telemetry: p.telemetry, memory: p.memory };
     if (sameJson(cmp, p)) return id;
   }
   return 'custom';
@@ -173,10 +185,12 @@ function applyPatch(base, patch, { strict = false } = {}) {
   let next = clone(base);
   if (patch.preset !== undefined) {
     if (typeof patch.preset === 'string' && UI_PRESET_IDS.includes(patch.preset)) {
-      // Preserve owner's telemetry choice when switching visual presets.
+      // Preserve owner's telemetry & memory choices when switching visual presets.
       const keepTelemetry = clone(next.telemetry);
+      const keepMemory = clone(next.memory);
       next = clone(UI_PRESETS[patch.preset]);
       if (keepTelemetry) next.telemetry = keepTelemetry;
+      if (keepMemory) next.memory = keepMemory;
     } else if (patch.preset !== 'custom' && strict) {
       throw new UiConfigError(400, `预设必须是 ${UI_PRESET_IDS.join(' / ')} 之一`);
     }
@@ -261,6 +275,20 @@ function applyPatch(base, patch, { strict = false } = {}) {
     }
   }
 
+  if (patch.memory !== undefined) {
+    if (!isObj(patch.memory)) { if (strict) throw new UiConfigError(400, 'memory 配置格式错误'); }
+    else {
+      for (const k of ['enabled', 'autoInject', 'autoDistill', 'shareAcrossAgents', 'remoteSync']) {
+        if (patch.memory[k] !== undefined) next.memory[k] = cleanBool(patch.memory[k], `memory.${k}`, strict, next.memory[k]);
+      }
+      if (patch.memory.distillDays !== undefined) {
+        const d = Number(patch.memory.distillDays);
+        if (Number.isInteger(d) && DISTILL_DAYS_OPTIONS.includes(d)) next.memory.distillDays = d;
+        else if (strict) throw new UiConfigError(400, `memory.distillDays 必须是 ${DISTILL_DAYS_OPTIONS.join(' / ')} 之一`);
+      }
+    }
+  }
+
   next.preset = detectPreset(next);
   return next;
 }
@@ -306,6 +334,7 @@ export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defau
       { id: 'steer', title: '流式追加与即时打断', description: 'AI 工作时可排队补充要求、快进打断立即发送，或开启旁路提问 (/btw)' },
       { id: 'conversational-ui', title: '对话式自定义界面', description: '随时用自然语言让 AI 切换极简/标准/专业模式、开关任意模块、调整右上角按钮风格与阅读宽度，实时生效无需刷新' },
       { id: 'self-evolving-ux', title: '本机行为洞察与主动优化', description: '在本机零隐私泄露地记录界面交互频次与摩擦信号，定期由 AI 主动提出个性化界面优化与功能发现建议' },
+      { id: 'collaborative-memory', title: '跨端去中心化共享记忆与定时蒸馏', description: '定时自动蒸馏近期对话与用户高频提问，并通过内容寻址 Markdown 卡片与可插拔 MCP/Sync 协议在多电脑与 Claude/Codex/Antigravity 间共享协作记忆，全部开关可自由控制' },
     ],
     runtimes: runtimes.map((r) => ({ id: r.id, name: r.name, provider: r.provider, available: r.available })),
     uiConfig: cfgNorm,
@@ -399,6 +428,18 @@ export const UI_TOOLS = [
           properties: {
             enabled: { type: 'boolean', description: '是否在本机记录零 PII 界面交互行为用于 AI 优化建议' },
             proactiveDays: { type: 'integer', enum: PROACTIVE_DAYS_OPTIONS, description: '主动提醒优化周期（天）：0=仅手动，1/3/7/14' },
+          },
+          additionalProperties: false,
+        },
+        memory: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean', description: '是否开启共享协作记忆与对话蒸馏中心（默认开启）' },
+            autoInject: { type: 'boolean', description: '是否在每次对话自动注入精炼核心记忆索引' },
+            autoDistill: { type: 'boolean', description: '是否定时自动蒸馏近期对话与用户问题' },
+            distillDays: { type: 'integer', enum: DISTILL_DAYS_OPTIONS, description: '定时蒸馏周期（天）：0=仅手动，1/3/7/14' },
+            shareAcrossAgents: { type: 'boolean', description: '是否在 Claude / Codex / Antigravity 之间自动共享记忆' },
+            remoteSync: { type: 'boolean', description: '是否允许外部电脑/CLI 通过可吊销令牌快速插拔接入' },
           },
           additionalProperties: false,
         },

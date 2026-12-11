@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/center.css">
   <link rel="stylesheet" href="/picker.css">
   <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/memory.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -39,6 +40,7 @@
   <link rel="modulepreload" href="/todolist.js">
   <link rel="modulepreload" href="/ui-prefs.js">
   <link rel="modulepreload" href="/behavior.js">
+  <link rel="modulepreload" href="/memory.js">
   <link rel="modulepreload" href="/ui-customizer.js">
   <script type="module" src="/app.js"></script>
 </head>
@@ -387,6 +389,13 @@
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
     <div id="tasks-body" class="sheet-body"></div>
+  </dialog>
+  <dialog id="memory-dialog" class="dialog sheet" aria-labelledby="memory-title">
+    <div class="sheet-head">
+      <h2 id="memory-title" class="dialog-title">共享协作记忆中心</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div id="memory-body" class="sheet-body"></div>
   </dialog>
   <dialog id="status-dialog" class="dialog sheet" aria-labelledby="status-title">
     <div class="sheet-head">

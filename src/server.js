@@ -4,9 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
-import {
-  SessionStore, checkHost, checkOrigin, ensureCredentials,
-} from './auth.js';
+import { SessionStore, checkHost, checkOrigin, ensureCredentials } from './auth.js';
 import { ConversationStore, ID_RE, pathTo } from './store.js';
 import { RunManager } from './runner.js';
 import { ModelCatalog } from './models.js';
@@ -32,13 +30,11 @@ import { Monitor } from './monitor.js';
 import { SideQuestions } from './sidequestion.js';
 import { AppEvents } from './events.js';
 import { createUiAdapter } from './ui-config.js';
-import {
-  COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory,
-  internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf,
-} from './http.js';
+import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createPanelRoutes } from './routes-panels.js';
 import { CENTER_PATH, createCenterRoutes } from './routes-center.js';
+import { MEMORY_API_PATH, MEMORY_EXTERNAL_PATH, createMemoryRoutes } from './routes-memory.js';
 import { createChatRoutes } from './routes-chat.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
@@ -357,10 +353,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const monitor = new Monitor(cfg, log, {
     localRuns: () => [...runs.active.values()].filter((r) => r.child?.pid).map((r) => ({ pid: r.child.pid, title: r.conv?.title || '' })),
   });
-  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts });
+  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.14.0' });
+  const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events });
+  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts, getMemorySummary: memory.summary });
   taskMcp.todos = center.todos;
-  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.13.0' });
   taskMcp.ui = ui;
+  taskMcp.memory = memory;
+  runs.memoryBrief = memory.handoffBrief;
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
     if (!done) return;
@@ -422,6 +421,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   async function api(req, res, url) {
     const { pathname: path } = url;
     const method = req.method;
+    if (MEMORY_EXTERNAL_PATH.test(path)) return memory.externalApi(req, res, url, method);
     if (method !== 'GET' && method !== 'HEAD' && !checkOrigin(req.headers)) throw new HttpError(403, '请求来源无效');
     if (path === '/api/login' && method === 'POST') return accounts.login(req, res);
     const pub = path.match(/^\/api\/share\/([^/]+)$/);
@@ -460,6 +460,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
     if (path === '/api/prefs' && method === 'PUT') return accounts.updatePrefs(req, res);
     if (UI_API_PATH.test(path)) return accounts.uiApi(req, res, path, method);
+    if (MEMORY_API_PATH.test(path)) return memory.ownerApi(req, res, url, method);
     if (path === '/api/providers' && method === 'GET') return accounts.providersApi(res);
     if (path === '/api/providers/gemini/check' && method === 'POST') return accounts.checkProvider(res, 'gemini');
     if (path === '/api/providers/codex/check' && method === 'POST') return accounts.checkProvider(res, 'codex');
@@ -546,13 +547,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   return {
     server, secretPath, accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
-    remoteImages, hostFiles, machines, monitor, side, browser, runs, store,
+    remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
     async close() {
       scheduler.stop();
       monitor.stop();
+      memory.stop();
       events.closeAll();
       terminal.shutdown();
       side.shutdown();

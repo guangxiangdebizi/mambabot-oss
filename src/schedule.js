@@ -5,6 +5,8 @@ import { runtimeId } from './runtimes.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
 import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
+import { MEMORY_TOOLS, MEMORY_TOOL_NAMES } from './memory-hub.js';
+import { DISTILL_TOOL } from './memory-distill.js';
 
 // Scheduled tasks owned by this app. Claude Code's own CronCreate lives only as long as one
 // CLI process, and every web reply is its own short-lived process, so tasks are kept here:
@@ -403,6 +405,9 @@ export class TaskMcp {
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
         if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);
         if (this.ui?.behavior && BEHAVIOR_TOOL_NAMES.has(name)) return behaviorToolCall(this.ui.behavior, name, args);
+        if (this.memory && (MEMORY_TOOL_NAMES.has(name) || name === DISTILL_TOOL.name)) {
+          return this.memory.mcpCall(name, args, this.runtimeOf(runId));
+        }
         throw new Error(`未知工具 ${name}`);
     }
   }
@@ -421,7 +426,10 @@ export class TaskMcp {
           instructions: '所有者在 assistant-web 网页里的定时任务、待办清单、界面布局配置与本机使用习惯洞察。定时任务用这些工具查看和修改，不要用 CronCreate 或系统 crontab；待办用 list_todos/add_todo/update_todo/delete_todo；查询平台功能或自定义界面用 get_platform_capabilities/get_ui_config/update_ui_config/reset_ui_config；查看本机行为习惯洞察与记录优化建议反馈用 get_behavior_insights/acknowledge_behavior_suggestion/clear_behavior_data。',
         })];
       case 'ping': return [200, reply({})];
-      case 'tools/list': return [200, reply({ tools: [...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.ui ? UI_TOOLS : []), ...(this.ui?.behavior ? BEHAVIOR_TOOLS : [])] })];
+      case 'tools/list': return [200, reply({ tools: [
+        ...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.ui ? UI_TOOLS : []),
+        ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? [...MEMORY_TOOLS, DISTILL_TOOL] : []),
+      ] })];
       case 'tools/call':
         try {
           const out = await this.call(msg.params?.name, msg.params?.arguments || {}, runId);

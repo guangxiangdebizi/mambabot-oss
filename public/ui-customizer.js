@@ -257,6 +257,47 @@ export function uiCustomizerSection(section, h) {
     }
     sec.append(bhWrap);
 
+    // Collaborative Memory Hub & Periodic Distillation toggles (default ON, every knob user-controllable)
+    const memCfg = cfg.memory || {};
+    const memOn = memCfg.enabled !== false;
+    const memWrap = el('div', 'ui-field');
+    const memHead = el('div', 'bh-actions');
+    memHead.append(el('span', 'ui-field-label', '共享协作记忆与对话蒸馏（跨端 / 多厂商去中心化）'));
+    const openMemBtn = el('button', 'link-btn', '打开共享记忆中心 →');
+    openMemBtn.type = 'button';
+    openMemBtn.addEventListener('click', () => {
+      document.getElementById('settings-dialog')?.close();
+      h.openMemory?.();
+    });
+    memHead.append(openMemBtn);
+    memWrap.append(memHead);
+    const memList = el('div', 'ui-toggle-list');
+    memList.append(toggleRow(
+      '启用共享协作记忆中心',
+      '默认开启。统一管理个人偏好、项目决策与经验记忆，随时可一键关闭或导出。',
+      memOn,
+      (on, inp) => commit({ memory: { enabled: on } }, () => { inp.checked = !on; }),
+    ));
+    if (memOn) {
+      memList.append(
+        toggleRow('跨 Claude / Codex / Antigravity 自动共享', '不同 AI 厂商和模型共用同一份受治理的共享记忆库，切换服务不丢上下文。', memCfg.shareAcrossAgents !== false, (on, inp) => commit({ memory: { shareAcrossAgents: on } }, () => { inp.checked = !on; })),
+        toggleRow('对话自动注入精炼核心记忆索引', '每次启动回复时注入低 Token 占用的核心索引，AI 按需读取细节。', memCfg.autoInject !== false, (on, inp) => commit({ memory: { autoInject: on } }, () => { inp.checked = !on; })),
+        toggleRow('定时自动蒸馏对话与用户问题', '按周期扫描近期对话，提炼高频问题与明确偏好，绝不修改原对话、自动脱敏密钥。', memCfg.autoDistill !== false, (on, inp) => commit({ memory: { autoDistill: on } }, () => { inp.checked = !on; })),
+        toggleRow('允许跨电脑 / 外部 CLI 令牌快速插拔', '通过可吊销令牌开放标准 HTTP MCP 与去中心化双向同步（仅共享卡，私有卡绝不外泄）。', memCfg.remoteSync !== false, (on, inp) => commit({ memory: { remoteSync: on } }, () => { inp.checked = !on; })),
+      );
+    }
+    memWrap.append(memList);
+    if (memOn && memCfg.autoDistill !== false) {
+      const distRow = el('div', 'ui-field bh-cadence');
+      const curD = String(memCfg.distillDays ?? 3);
+      distRow.append(
+        el('span', 'sheet-muted', '对话与问题自动蒸馏周期：'),
+        segControl(PROACTIVE_CADENCE, PROACTIVE_CADENCE.some(([v]) => v === curD) ? curD : '3', '对话自动蒸馏周期', (v) => commit({ memory: { distillDays: Number(v) } })),
+      );
+      memWrap.append(distRow);
+    }
+    sec.append(memWrap);
+
     // Advanced detail toggles (folded by default so Settings stays airy)
     const more = el('details', 'ui-more-details');
     more.append(el('summary', '', '更多显示细节（侧边栏 / 输入栏 / 消息区）'));

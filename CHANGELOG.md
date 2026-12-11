@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-11 - v0.14.0: Governed local-first collaborative memory hub & scheduled conversation distillation
+
+- **嵌入式去中心化共享协作记忆中心 (`src/memory-hub.js`, `src/routes-memory.js`, `public/memory.js`, `public/memory.css`)**:
+  - Local-first plain Markdown cards with SHA-256 content-addressed revisions (`<dataDir>/memory/cards/*.md`, `index.json`, `oplog.jsonl`), cognitive tiers (`profile` / `project` / `lesson` / `distilled` / `shared`), private-vs-shared isolation, optimistic concurrency (`baseRev` -> `409`), temporal supersession (`supersedes`), and full provenance + version history (informed by CoALA, Mem0, Zep, Collaborative Memory `arXiv:2505.18279`, and MemClaw/ArgusFleet `arXiv:2606.24535`).
+  - **跨电脑 / 跨 CLI / 跨 AI 厂商一键快速插拔**: automatically shares memory across MambaBot's Claude Code, Codex, and Antigravity runs (via Letta/MemGPT-style bounded core brief injection + `assistant-tasks` MCP tools `memory_list`, `memory_read`, `memory_search`, `memory_upsert`, `memory_archive`, `memory_distill_status`). External computers & CLIs (Claude Code, Codex, Antigravity, Cursor, peer nodes) plug in via scoped, revocable Bearer tokens (`POST /api/memory/mcp` Streamable HTTP MCP, `GET/POST /api/memory/sync` conflict-preserving bidirectional sync, and `GET /api/memory/bridge.mjs` zero-dependency CLI managed-block sync script).
+- **定时对话与用户问题蒸馏 (`src/memory-distill.js`)**: periodically (default every 3 days, configurable `每天 / 每 3 天 / 每周 / 仅手动`) and on-demand distills recent conversations and recurring user questions/preferences into structured shared cards with automatic secret redaction, immutable provenance, and 1-click AI deep semantic consolidation—never modifying raw chats.
+- **全部默认开启、全部由用户自由开关 (`src/ui-config.js`, `public/ui-customizer.js`, `public/center-modules.js`)**: added `memory` module and granular `uiConfig.memory` switches (`enabled`, `autoInject`, `autoDistill`, `distillDays`, `shareAcrossAgents`, `remoteSync`), configurable in Settings, User Center, or conversationally via AI. Mobile User Center tools grid adapts cleanly to 2×2 when 4 tools are active.
+
 ## 2026-12-11 - v0.13.0: Local-first behavior telemetry & proactive AI self-evolving UX loop
 
 - **本机零隐私行为采集 (`src/behavior.js`, `public/behavior.js`)**: records strictly allowlisted UI interaction signals (`panel_open`, `workspace_menu_pick`, `center_module`, `quick_dismiss`, `reply_stop`, `reply_followup`, coarse device/viewport bucket) locally on the owner's own host (`<dataDir>/behavior.jsonl`, auto-compacted to 30 days / 5,000 events) via batched `fetch` / `sendBeacon`. Never stores chat text, file paths, URLs, or secrets; enabled by default and toggleable/clearable anytime in `用量与设置 › 界面与布局`.

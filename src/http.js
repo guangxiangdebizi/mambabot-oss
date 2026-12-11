@@ -10,6 +10,7 @@ import { RemoteError } from './remote.js';
 import { MachineError } from './machines.js';
 import { UiConfigError } from './ui-config.js';
 import { BehaviorError } from './behavior.js';
+import { MemoryError } from './memory-hub.js';
 
 const gzipAsync = promisify(gzip);
 const brotliAsync = promisify(brotliCompress);
@@ -56,7 +57,7 @@ export class HttpError extends Error {
 /** Errors from the file, preview and remote modules carry their own HTTP status. */
 export const statusOf = (err) => (err instanceof HttpError || err instanceof FileError || err instanceof FileAccessError
   || err instanceof PreviewError || err instanceof RemoteError || err instanceof MachineError
-  || err instanceof UiConfigError || err instanceof BehaviorError ? err.status : 500);
+  || err instanceof UiConfigError || err instanceof BehaviorError || err instanceof MemoryError ? err.status : 500);
 
 export function sendJson(res, status, body, headers = {}) {
   let data = JSON.stringify(body);

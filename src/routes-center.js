@@ -10,7 +10,7 @@ const asHttp = (err) => {
   return err;
 };
 
-export async function createCenterRoutes({ cfg, log, monitor, remoteHosts }) {
+export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, getMemorySummary = null }) {
   const todos = new TodoStore(cfg.dataDir);
   await todos.load();
   const planner = new PlannerClient({ url: cfg.plannerUrl, tokenFile: cfg.plannerTokenFile });
@@ -37,7 +37,7 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts }) {
 
   /** The sidebar entry's one-line summary; the day plan is best effort. */
   async function summary(res) {
-    const out = { todos: todos.summary(), daily: null, now: serverClock(), monitor: await monitorSummary() };
+    const out = { todos: todos.summary(), daily: null, now: serverClock(), monitor: await monitorSummary(), memory: getMemorySummary?.() || null };
     if (planner.enabled) {
       const date = localDate();
       try {

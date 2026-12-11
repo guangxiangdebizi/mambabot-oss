@@ -24,6 +24,7 @@ export const MODULE_CATALOG = [
   { id: 'side', title: '旁路提问', group: 'workspace', desc: '回复进行中随时插话提问（/btw），不打断主线' },
   { id: 'daily', title: '每日任务', group: 'center', requires: 'planner', desc: '今日时间块计划、逐项打卡与备注' },
   { id: 'todos', title: '待办清单', group: 'center', desc: '永不过期的长期 Todo List，AI 也能帮你记' },
+  { id: 'memory', title: '共享记忆与蒸馏', group: 'center', desc: '跨电脑与多 AI 厂商共享协作记忆，定期自动蒸馏近期对话与提问' },
   { id: 'tasks', title: '定时任务', group: 'center', desc: '按日程自动触发 AI 任务，各自固定服务与模型' },
   { id: 'monitor', title: '设备监控', group: 'center', requires: 'monitor', desc: '查看多台电脑在线状态和运行中的 AI 进程' },
 ];
@@ -34,13 +35,14 @@ const DEFAULT_UI = {
   topbar: { style: 'collapsed', pinned: [] },
   modules: {
     files: true, terminal: true, browser: true, side: true,
-    daily: true, todos: true, tasks: true, monitor: true,
+    daily: true, todos: true, memory: true, tasks: true, monitor: true,
   },
   center: { layout: 'auto', defaultTab: 'auto', order: [] },
   sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
   composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
   chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
   telemetry: { enabled: true, proactiveDays: 3 },
+  memory: { enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true },
 };
 
 const CACHE_KEY = 'aw.uiConfigCache';
@@ -60,7 +62,7 @@ function mergeDeep(base, patch) {
   const out = structuredClone(base);
   if (typeof patch.preset === 'string') out.preset = patch.preset;
   if (typeof patch.density === 'string') out.density = patch.density;
-  for (const key of ['topbar', 'modules', 'center', 'sidebar', 'composer', 'chat', 'telemetry']) {
+  for (const key of ['topbar', 'modules', 'center', 'sidebar', 'composer', 'chat', 'telemetry', 'memory']) {
     if (patch[key] && typeof patch[key] === 'object') Object.assign(out[key], patch[key]);
   }
   return out;
@@ -288,6 +290,12 @@ export function startAppEvents() {
     try {
       const payload = JSON.parse(e.data);
       if (payload?.insights) hooks.onBehaviorEvent?.(payload.insights);
+    } catch { /* ignore */ }
+  });
+  es.addEventListener('memory', (e) => {
+    try {
+      const payload = JSON.parse(e.data);
+      if (payload) hooks.onMemoryEvent?.(payload);
     } catch { /* ignore */ }
   });
   es.onerror = () => {

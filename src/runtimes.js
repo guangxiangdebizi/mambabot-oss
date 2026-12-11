@@ -63,6 +63,7 @@ const TOOLS_HANDOFF = [
   '定时任务：所有者在网页“定时任务”里能看到和编辑的任务，用 assistant-tasks 工具查看、新建、修改、删除（cron 为 5 段表达式，按服务器本地时间）。每个任务固定自己的 AI 服务、账号和模型，切换网页默认服务不会改变已有任务。不要用 CronCreate、系统 crontab 或 /loop 代替，它们在网页端不会持续存在或不可见。',
   '平台功能与对话式界面定制：所有者询问这个平台有什么功能，或希望按个人偏好调整界面（如切极简对话/标准工作台/专业极客预设、右上角工具按钮折叠/纯图标/带文字、开关待办清单/每日任务/终端/浏览器/旁路提问/定时任务/设备监控、调阅读宽度或密度）时，先用 assistant-tasks 的 get_platform_capabilities / get_ui_config 查实当前状态，再按意愿调用 update_ui_config（或 reset_ui_config 还原默认），改动会实时同步到已打开的网页。',
   '本机行为洞察与主动自迭代：MambaBot 在本机记录零隐私泄露的界面交互习惯；当所有者点击优化提醒、或询问“按我的习惯帮我改进/看看哪些功能没用上”时，调用 get_behavior_insights 结合真实统计给出具体建议，采纳后调用 update_ui_config 实时生效，并用 acknowledge_behavior_suggestion 记录已采纳或忽略，避免重复打扰。',
+  '共享协作记忆与定时蒸馏：MambaBot 内置跨设备与多 AI 厂商（Claude / Codex / Antigravity / 外部 MCP CLI）共享的协作记忆中心，并定期蒸馏近期对话与用户问题。需回忆跨会话/跨端上下文时调用 memory_search / memory_read / memory_distill_status；所有者要求长期记住偏好、项目决策或做记忆蒸馏提炼时调用 memory_upsert（可传 baseRev 防并发覆盖、supersedes 替代过期旧卡）。',
   '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
 ];
 

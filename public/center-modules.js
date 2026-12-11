@@ -59,6 +59,14 @@ function monitorDot(f) {
   return m.online ? 'ok' : 'off';
 }
 
+function memoryStatus(f) {
+  const m = f.summary?.memory;
+  if (!m) return '';
+  if (!m.enabled) return '已关闭';
+  const base = `${m.active || 0} 张记忆卡`;
+  return m.autoDistill ? `${base} · 定时蒸馏` : base;
+}
+
 export const MODULES = [
   {
     id: 'daily', title: '每日任务', icon: 'calendar', group: 'daily', kind: 'panel', panel: 'uc-daily',
@@ -69,6 +77,7 @@ export const MODULES = [
     id: 'todos', title: '待办清单', icon: 'todo', group: 'daily', kind: 'panel', panel: 'uc-todos',
     badge: (f) => f.counts.todos ?? (f.summary?.todos?.open ? String(f.summary.todos.open) : ''),
   },
+  { id: 'memory', title: '共享记忆', icon: 'layers', group: 'tools', kind: 'dialog', dialog: 'memory-dialog', open: 'memory', status: memoryStatus },
   { id: 'tasks', title: '定时任务', icon: 'clock', group: 'tools', kind: 'dialog', dialog: 'tasks-dialog', open: 'tasks', status: tasksStatus },
   {
     id: 'monitor', title: '设备监控', icon: 'monitor', group: 'tools', kind: 'dialog', dialog: 'monitor-dialog', open: 'monitor',
@@ -93,7 +102,7 @@ export function readPrefs() {
   const ui = getUiConfig();
   const legacy = readLegacyCenterPrefs();
   const hidden = new Set(Array.isArray(legacy.hidden) ? legacy.hidden : []);
-  for (const id of ['daily', 'todos', 'tasks', 'monitor']) {
+  for (const id of ['daily', 'todos', 'memory', 'tasks', 'monitor']) {
     if (ui.modules?.[id] === false) hidden.add(id);
   }
   const order = Array.isArray(legacy.order) && legacy.order.length ? legacy.order : (ui.center?.order || []);

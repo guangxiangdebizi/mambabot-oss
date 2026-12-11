@@ -29,6 +29,7 @@ import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, refreshCenter } from './center.js';
 import { buildEmptyStarters, getUiConfig, initUiPrefs, onUiConfigChange, setServerFeatures, setUiConfig, startAppEvents, stopAppEvents, syncTopbarTools } from './ui-prefs.js';
 import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights } from './behavior.js';
+import { initMemory, openMemory, refreshMemoryIfOpen } from './memory.js';
 import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
@@ -2315,9 +2316,10 @@ const askAiPrompt = (text) => {
 };
 initCenter({
   api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
-  open: { tasks: openTasks, monitor: openMonitor, settings: openSettings },
+  open: { memory: openMemory, tasks: openTasks, monitor: openMonitor, settings: openSettings },
   prefs: () => state.prefs || {}, getTheme, setTheme,
 });
+initMemory({ api, toast, confirm: confirmDialog, askAi: askAiPrompt, refreshCenter });
 initResizers();
 initFiles({
   api, toast, openViewer, mdImage: readerImage, machines, closeOthers: () => { closeBrowser({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },
@@ -2354,7 +2356,7 @@ initUiPrefs({
   api, toast, openMenu, isAuthed: () => authed,
   sideSupported: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
   openPanel: PANELS, openCustomizer: () => openSettings('ui'), askAi: askAiPrompt,
-  onWorkspacePick: noteWorkspacePick, onBehaviorEvent: setBehaviorInsights,
+  onWorkspacePick: noteWorkspacePick, onBehaviorEvent: setBehaviorInsights, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
 });
 initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt });
 const rerenderEmpty = () => { if (!state.conv || visiblePath().length === 0) renderMessages(); };
@@ -2362,7 +2364,7 @@ onUiConfigChange(rerenderEmpty);
 onBehaviorInsightsChange(rerenderEmpty);
 initExtras({
   api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openFiles, openTerminal, openSide, pickFiles, setComposer, sendCommand,
-  getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt,
+  getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt, openMemory,
   input: () => ui.input,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, live: isLive() } : null),
   models: () => modelsOf(),

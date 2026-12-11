@@ -320,7 +320,8 @@ function renderCompact(mods, f) {
   const tools = mods.filter((m) => m.kind === 'dialog');
   const grid = $('uc-tools');
   grid.hidden = !tools.length;
-  grid.style.gridTemplateColumns = `repeat(${Math.min(3, tools.length) || 1}, minmax(0, 1fr))`;
+  const cols = tools.length === 4 ? 2 : (Math.min(3, tools.length) || 1);
+  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
   grid.replaceChildren(...tools.map((m) => card(m, f)));
   const foot = GROUPS.filter((g) => g.foot).flatMap((g) => mods.filter((m) => m.group === g.id));
   $('uc-foot').hidden = !foot.length;
