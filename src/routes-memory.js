@@ -167,7 +167,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
           result: {
             protocolVersion: MCP_PROTOCOL,
             capabilities: { tools: {} },
-            serverInfo: { name: 'mambabot-memory', version: '0.15.0' },
+            serverInfo: { name: 'mambabot-memory', version: '0.16.0' },
           },
         });
       }

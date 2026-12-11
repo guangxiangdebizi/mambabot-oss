@@ -220,6 +220,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       } else if (text === 'verification') {
         if (blockedPath) writeFileSync(blockedPath, '1');
         answer(m.id, '⚠ Verification Required');
+      } else if (text === 'count') {
+        let n = 0;
+        const timer = setInterval(() => {
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `第${++n}行\n` } });
+          if (n < 60) return;
+          clearInterval(timer);
+          emit({ id: m.id, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 7 } } });
+        }, 50);
       } else if (text === 'slow') {
         setTimeout(() => answer(m.id, 'SLOW'), 300);
       } else if (text === 'capture context') {

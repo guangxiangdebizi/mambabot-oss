@@ -8,6 +8,7 @@ import {
   fmtSize, hasSourceToggle, hostSource, projectSource, remoteSource, renderPreview, uploadSource,
 } from './reader.js';
 import { el } from './dom.js';
+import { asDownload } from './download.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -332,7 +333,7 @@ function renderView() {
   const shown = displayPath(v);
   ui.path.textContent = `‎${shown}‎`;
   ui.path.title = v.src.type === 'upload' ? `附件：${shown}` : (v.src.type === 'remote' ? shown : (v.file?.path || v.src.path || ''));
-  ui.download.href = v.src.raw({ download: 1 });
+  asDownload(ui.download, v.src.raw({ download: 1 }), { name: v.file?.name || v.src.name || String(v.src.path || '').split(/[\/]/).pop(), size: v.file?.size });
   ui.source.hidden = !hasSourceToggle(v.file);
   ui.source.textContent = v.showSource ? '预览' : '源码';
   ui.body.replaceChildren();

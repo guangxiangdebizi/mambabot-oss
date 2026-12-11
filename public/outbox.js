@@ -32,7 +32,7 @@ export function createOutbox(api, { giveUpMs = GIVE_UP_MS } = {}) {
         if (Date.now() > until) throw err;
         reportLost();
         await sleep(Math.min(8000, 500 * 2 ** n));
-        await Promise.race([whenOnline(), sleep(until - Date.now())]);
+        await whenOnline(Math.max(1, until - Date.now()));
       }
     }
   };

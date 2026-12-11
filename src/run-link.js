@@ -199,6 +199,12 @@ export class DurableChild extends EventEmitter {
     return true;
   }
 
+  /** Resolves once the host has everything sent so far (at most `ms` later). */
+  async settled(ms) {
+    const until = Date.now() + ms;
+    while ((this.state === 'connecting' || (this.state === 'up' && this.pending.length)) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+  }
+
   /** Lets go of the run without ending it, for a later server process to attach to. */
   detach() {
     const { conn } = this;

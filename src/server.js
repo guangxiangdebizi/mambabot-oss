@@ -359,7 +359,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const monitor = new Monitor(cfg, log, {
     localRuns: () => [...runs.active.values()].filter((r) => r.child?.pid).map((r) => ({ pid: r.child.pid, title: r.conv?.title || '' })),
   });
-  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.15.0' });
+  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.16.0' });
   const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events });
   const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary: memory.summary });
   taskMcp.todos = center.todos;
@@ -404,7 +404,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     dirOf, geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan,
   });
 
-  if (cfg.durableRuns) await recoverRuns(runs, { remoteOf: chats.remoteOf, restoreTools: (...a) => runTools.restore(...a) });
+  if (cfg.durableRuns) await recoverRuns(runs, { remoteOf: chats.remoteOf, serviceOf: (msg) => serviceOf(catalogKey(msg.requested)), restoreTools: (...a) => runTools.restore(...a) });
   scheduler.fire = chats.fireScheduledTask;
   scheduler.start();
 
@@ -480,7 +480,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/remote-hosts' || path.startsWith('/api/remote-hosts/')) return panels.remoteHostsApi(req, res, path, method);
     if (path.startsWith('/api/terminal/')) return panels.terminalApi(req, res, path, method);
     if (path.startsWith('/api/browser')) return panels.browserApi(req, res, path, method);
-    if (path === '/api/uploads' && method === 'POST') return panels.upload(req, res);
+    if (path === '/api/uploads') return panels.upload(req, res, url);
     const um = path.match(/^\/api\/uploads\/([^/]+)(?:\/(preview|part))?$/);
     if (um && (method === 'GET' || method === 'HEAD') && ID_RE.test(um[1])) return panels.serveUpload(req, res, um[1], um[2], url);
     const fm = path.match(/^\/api\/files\/(file|raw|part)$/);

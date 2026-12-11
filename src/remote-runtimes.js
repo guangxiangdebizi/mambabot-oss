@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { copyTimeout, lanes } from './lanes.js';
 import { sshHosts } from './machines.js';
 import { AccountService } from './account.js';
 import { isClaudeAuthenticated } from './claude-accounts.js';
@@ -152,9 +153,18 @@ export class RemoteHosts {
       stdio: ['pipe', stdio[1] ?? 'pipe', stdio[2] ?? 'pipe'],
       env: { ...process.env, LC_ALL: 'C.UTF-8' },
     });
+    this.giveWay(host, child);
     child.stdin.on('error', () => {});
     child.stdin.write(launcherInput({ mode: 'run', bin: tool, args, cwd: cwd || '', setEnv: env, unset }));
     return child;
+  }
+
+  /** File copies wait until this connection to `host` is there. */
+  giveWay(host, child) {
+    const done = lanes.chat(host);
+    child.stdout?.once('data', done);
+    child.once('close', done);
+    child.once('error', done);
   }
 
   /** How a reply reaches the run host on `host`: one SSH connection at a time, as often as needed. */
@@ -173,6 +183,7 @@ export class RemoteHosts {
           queueMicrotask(() => conn.ended({ stderr: err.message, code: -1 }));
           return conn;
         }
+        this.giveWay(host, child);
         let stderr = '';
         conn.destroy = () => { child.kill('SIGKILL'); conn.ended({ stderr }); };
         child.stdout.on('data', (chunk) => conn.emit('data', chunk));
@@ -223,24 +234,25 @@ export class RemoteHosts {
     const res = await this.sftp(host, [
       '-mkdir .mambabot', '-mkdir .mambabot/uploads',
       ...files.map((u) => `put "${String(u.path).replace(/"/g, '')}" ".mambabot/uploads/${nameOf(u)}"`),
-    ], Math.max(60000, Math.ceil(bytes / (64 * 1024)) * 1000));
+    ], copyTimeout(bytes), bytes);
     if (res.code !== 0) {
       throw new Error(explainRemote(this.get(host)?.name || host, res.stderr, res.code) || `附件传到「${this.get(host)?.name || host}」失败`);
     }
     return new Map(files.map((u) => [u.id, [home, '.mambabot', 'uploads', nameOf(u)].join(sep)]));
   }
 
-  sftp(host, commands, timeoutMs) {
+  sftp(host, commands, timeoutMs, bytes) {
     return new Promise((resolve) => {
       let child;
       try {
         child = this.spawnImpl(this.cfg.sftpBin || 'sftp', [
-          ...(this.cfg.sftpPrefixArgs || []), '-q', '-b', '-', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', '--', host,
+          ...(this.cfg.sftpPrefixArgs || []), ...lanes.options(host), '-q', '-b', '-', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', '--', host,
         ], { stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (err) {
         resolve({ code: -1, stderr: err.message });
         return;
       }
+      lanes.copy(host, child, bytes);
       let stderr = '';
       let done = false;
       const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code, stderr }); } };

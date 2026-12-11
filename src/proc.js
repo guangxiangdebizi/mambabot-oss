@@ -57,8 +57,11 @@ export function closeChildTree(child, { graceMs = 2500, onDone = null } = {}) {
   });
 }
 
-/** Calls onLine(text, bytes) for every complete line of a byte stream; `bytes` counts its newline. */
-export function eachLine(stream, onLine) {
+/**
+ * Calls onLine(text, bytes) for every complete line of a byte stream; `bytes` counts its newline.
+ * A line that grows past `max` calls onTooLong() instead.
+ */
+export function eachLine(stream, onLine, { max = Infinity, onTooLong = () => {} } = {}) {
   let rest = Buffer.alloc(0);
   stream.on('data', (chunk) => {
     rest = rest.length ? Buffer.concat([rest, chunk]) : chunk;
@@ -68,5 +71,6 @@ export function eachLine(stream, onLine) {
       start = nl + 1;
     }
     rest = rest.subarray(start);
+    if (rest.length > max) { rest = Buffer.alloc(0); onTooLong(); }
   });
 }

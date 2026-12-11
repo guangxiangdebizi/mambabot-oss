@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, statSync } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { OFFICE_KINDS, OfficeError, officePart, officePreview } from './office.js';
@@ -259,9 +259,10 @@ export function parseRange(header, size) {
 
 /**
  * Streams a file: inline for types that cannot script (images, audio, video; SVG under a
- * sandbox CSP), as an attachment otherwise; honours a single byte range.
+ * sandbox CSP), as an attachment otherwise; honours a single byte range. `etag` names this
+ * version of the file when its date on disk does not.
  */
-export function sendFile(req, res, { path, name, size, type, download = false, cache = 'no-cache', html = false }) {
+export function sendFile(req, res, { path, name, size, type, download = false, cache = 'no-cache', html = false, etag = null }) {
   const svg = type === 'image/svg+xml';
   // An HTML file rendered in the reader's iframe: no script, no network, framed only by this app.
   const asHtml = html && !download && kindOf(name) === 'html';
@@ -278,7 +279,15 @@ export function sendFile(req, res, { path, name, size, type, download = false, c
     headers['Content-Security-Policy'] = "sandbox allow-same-origin; default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self'; frame-ancestors 'self'";
     headers['X-Frame-Options'] = 'SAMEORIGIN';
   }
-  const range = parseRange(req.headers.range, size);
+  // Lets a broken download go on where it was, and an unchanged file not be sent again.
+  const tag = etag || `"${size.toString(36)}-${Math.round(statSync(path).mtimeMs).toString(36)}"`;
+  headers.ETag = tag;
+  if (req.headers['if-none-match'] === tag) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  const same = !req.headers['if-range'] || req.headers['if-range'] === tag;
+  const range = same ? parseRange(req.headers.range, size) : null;
   if (range === false) {
     res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}` });
     return res.end();

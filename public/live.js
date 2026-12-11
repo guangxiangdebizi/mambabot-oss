@@ -48,9 +48,13 @@ export function reportLost() {
   plan(RETRY_MS);
 }
 
-/** Resolves once the server answers (at once while nothing is wrong). */
-export function whenOnline() {
-  return lost ? new Promise((resolve) => waiting.push(resolve)) : Promise.resolve();
+/** Resolves once the server answers (at once while nothing is wrong), or after `ms`. */
+export function whenOnline(ms = 0) {
+  if (!lost) return Promise.resolve();
+  return new Promise((resolve) => {
+    const enough = ms ? setTimeout(resolve, ms) : null;
+    waiting.push(() => { clearTimeout(enough); resolve(); });
+  });
 }
 
 /** Failures of the connection rather than of the request: asking again later may work. */

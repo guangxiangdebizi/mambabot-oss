@@ -1,0 +1,39 @@
+/* Files on their way: attachments being uploaded (attachments.js) and downloads (download.js). */
+
+.att-bar, .download-bar {
+  position: absolute; left: 10px; right: 10px; bottom: 4px; height: 3px; border-radius: 3px; pointer-events: none;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+}
+.att-bar::after, .download-bar::after {
+  content: ''; display: block; width: var(--part, 0%); height: 100%; border-radius: inherit;
+  background: var(--accent); transition: width .2s;
+}
+.att.image .att-bar { left: 6px; right: 6px; background: rgb(255 255 255 / .35); }
+
+.att-retry { position: absolute; inset: 0; width: 100%; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.att-retry.att-progress { background: rgb(0 0 0 / .5); font-weight: 600; }
+
+/* A picture that was made smaller: tap to upload it as it was. */
+.att-full { border: 0; cursor: pointer; font-size: 11px; line-height: 1; white-space: nowrap; }
+.att.image .att-full { position: absolute; inset: auto 0 0; height: 20px; background: rgb(0 0 0 / .5); color: #fff; }
+.att.image .att-full[aria-pressed="true"] { background: var(--accent); font-weight: 600; }
+.att:not(.image) .att-full { padding: 5px 7px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); }
+.att:not(.image) .att-full[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.att.image .att-full ~ .att-bar, .att.image:has(.att-full) .att-bar { bottom: 22px; }
+
+.downloads {
+  position: fixed; right: 16px; bottom: calc(150px + env(safe-area-inset-bottom)); z-index: 55;
+  width: min(340px, calc(100vw - 32px)); display: grid; gap: 8px;
+}
+.download {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 6px;
+  padding: 10px 6px 13px 14px; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-size: 13px;
+}
+.download-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.download-text { grid-area: 2 / 1; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.download .link-btn { grid-area: 1 / 2 / 3; }
+.download-x { grid-area: 1 / 3 / 3; }
+.download.error { border-color: var(--danger); }
+.download.error .download-text { color: var(--danger); }
+.download.error .download-bar { display: none; }

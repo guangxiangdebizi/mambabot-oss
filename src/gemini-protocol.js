@@ -6,6 +6,10 @@ const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_RE = /^(.+)-(low|medium|high|xhigh|max)$/;
 const EPOCH_YEAR_2000 = Date.UTC(2000, 0, 1);
 
+// How Antigravity words a Google account it will not serve, and what MambaBot says then.
+export const VERIFICATION_REQUIRED = /VALIDATION_REQUIRED|Verification Required|Verify your account|真人验证|设备验证/i;
+export const VERIFICATION_ERROR = 'Google 账号验证未放行（VALIDATION_REQUIRED）';
+
 export const isGeminiModel = (id) => String(id || '').startsWith('gemini-');
 const VENDORS = [[/^claude-/, 'Anthropic'], [/^(gpt-|o\d)/, 'OpenAI']];
 const stripEffortLabel = (name) => String(name || '').replace(/\s*\((?:Low|Medium|High|XHigh|Extra|Max)\)\s*$/i, '').trim();

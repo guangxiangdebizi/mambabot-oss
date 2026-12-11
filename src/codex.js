@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { closeChildTree, managedSpawnOptions } from './proc.js';
-import { StreamTranslator } from './stream.js';
-import { historyText } from './gemini.js';
+import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
+import { historyText } from './gemini-protocol.js';
+import { followOutput, startCheckpoint } from './run-recovery.js';
 import { pathTo } from './store.js';
 
+const MAX_LINE = 16 * 1024 * 1024;
+const TURN_START = new Set(['turn/start', 'thread/compact/start']);
 const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*required|token.*expired|401/i;
 const clip = value => String(value ?? '').slice(0, 16000);
 const safeJson = value => JSON.stringify(value, function (key, item) {
@@ -99,16 +101,17 @@ const sumUsage = (a, b) => Object.fromEntries(['inputTokens', 'cachedInputTokens
   .map(k => [k, (a?.[k] || 0) + (b?.[k] || 0)]));
 
 export class CodexClient {
-  constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null } = {}) {
-    if (cfg.codexSpawn) {
-      // Codex on another computer (remote-runtimes.js): its own config, login and MCP servers;
-      // `cwd` is a path there (empty: that computer's home), never one of this server's.
-      this.child = cfg.codexSpawn(cfg.codexBin, ['app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'] });
-    } else {
-      const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
-      this.child = spawn(cfg.codexBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
-    }
+  /**
+   * @param start  (bin, args, { cwd, env }) → child, to run the CLI some other way than as a
+   *   child of this process; `child` is one that already runs (a reply found after a restart)
+   * @param onBytes  (n) → called before each line, with its length; false leaves the line alone
+   */
+  constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null,
+    runId, start = null, child = null, onBytes = () => true } = {}) {
+    this.child = child || this.launch(cfg, { cwd, servers, permissionMode, runId, start });
+    this.onNotification = onNotification; this.onRequest = onRequest;
     this.pending = new Map(); this.serverRequests = new Set(); this.serial = 0; this.stderr = '';
+    this.startId = null; // the request that started the running turn, until it is answered
     this.child.stdin.on('error', () => {});
     this.child.stderr.on('data', data => { this.stderr = (this.stderr + data).slice(-4000); });
     this.child.on('error', error => this.fail(error));
@@ -116,32 +119,38 @@ export class CodexClient {
       this.exited = true;
       this.fail(new Error(cfg.codexExplain?.(this.stderr, code) || 'Codex CLI 连接已关闭'));
     });
-    let buffer = '';
-    this.child.stdout.setEncoding('utf8');
-    this.child.stdout.on('data', chunk => {
-      buffer += chunk;
-      if (buffer.length > 16 * 1024 * 1024) { this.fail(new Error('Codex 协议消息过大')); this.close(); return; }
-      let nl;
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, nl); buffer = buffer.slice(nl + 1);
-        let message; try { message = JSON.parse(line); } catch { continue; }
-        if (!message.method) {
-          const entry = this.pending.get(message.id); this.pending.delete(message.id);
-          if (entry) { clearTimeout(entry.timer); message.error ? entry.reject(new Error(message.error.message)) : entry.resolve(message.result); }
-        } else if (message.id !== undefined) {
-          this.serverRequests.add(message.id);
-          Promise.resolve().then(() => onRequest?.(message.method, message.params, message.id)).then(result => {
-            if (this.serverRequests.delete(message.id)) this.send(result === undefined
-              ? { id: message.id, error: { code: -32601, message: 'Unsupported client request' } } : { id: message.id, result });
-          }, () => { if (this.serverRequests.delete(message.id)) this.send({ id: message.id, error: { code: -32601, message: 'Client request declined' } }); });
-        } else {
-          if (message.method === 'serverRequest/resolved') this.serverRequests.delete(message.params.requestId);
-          if (message.method === 'turn/started') this.turnId = message.params.turn.id;
-          onNotification(message.method, message.params);
-          if (message.method === 'turn/completed' && message.params.threadId === this.threadId) this.turnWait?.resolve(message.params.turn);
-        }
-      }
+    eachLine(this.child.stdout, (line, bytes) => { if (onBytes(bytes)) this.onLine(line); }, {
+      max: MAX_LINE,
+      onTooLong: () => { this.fail(new Error('Codex 协议消息过大')); this.close(); },
     });
+  }
+  launch(cfg, { cwd, servers, permissionMode, runId, start }) {
+    // Codex on another computer (remote-runtimes.js): its own config, login and MCP servers;
+    // `cwd` is a path there (empty: that computer's home), never one of this server's.
+    if (cfg.codexSpawn) return cfg.codexSpawn(cfg.codexBin, ['app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'], runId, autoAck: false });
+    const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
+    return start ? start(cfg.codexBin, args, { cwd, env }) : spawn(cfg.codexBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
+  }
+  onLine(line) {
+    let message; try { message = JSON.parse(line); } catch { return; }
+    const { id, method, params } = message;
+    if (!method) {
+      if (id === this.startId) this.startId = null;
+      const entry = this.pending.get(id); this.pending.delete(id);
+      if (entry) { clearTimeout(entry.timer); message.error ? entry.reject(new Error(message.error.message)) : entry.resolve(message.result); }
+    } else if (id !== undefined) {
+      this.serverRequests.add(id);
+      let result; try { result = this.onRequest?.(method, params, id); } catch (error) { result = Promise.reject(error); }
+      Promise.resolve(result).then(value => this.answer(id, value), () => this.answer(id, undefined, 'Client request declined'));
+    } else {
+      if (method === 'serverRequest/resolved') this.serverRequests.delete(params.requestId);
+      if (method === 'turn/started') this.turnId = params.turn.id;
+      this.onNotification(method, params);
+      if (method === 'turn/completed' && params.threadId === this.threadId) this.turnWait?.resolve(params.turn);
+    }
+  }
+  answer(id, result, why = 'Unsupported client request') {
+    if (this.serverRequests.delete(id)) this.send(result === undefined ? { id, error: { code: -32601, message: why } } : { id, result });
   }
   send(message) { if (!this.closed && this.child.stdin.writable) this.child.stdin.write(JSON.stringify(message) + '\n'); }
   request(method, params = {}, timeout = 30000) {
@@ -149,6 +158,7 @@ export class CodexClient {
     return new Promise((resolve, reject) => {
       const id = ++this.serial;
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Codex 请求超时：${method}`)); }, timeout);
+      if (TURN_START.has(method)) this.startId = id;
       this.pending.set(id, { resolve, reject, timer }); this.send({ id, method, params });
     });
   }
@@ -178,6 +188,15 @@ export class CodexClient {
   /** Codex's own /compact: a turn of its own that replaces the thread's history with a summary. */
   compact(timeout = 0) {
     return this.awaitTurn(() => this.request('thread/compact/start', { threadId: this.threadId }).then(() => null), timeout);
+  }
+  /** What a later server process needs to go on with the running turn, and how it does. */
+  state() { return { threadId: this.threadId, turnId: this.turnId, serial: this.serial, startId: this.startId }; }
+  rejoin({ startId, ...state }, ended) {
+    Object.assign(this, state, { startId });
+    const turn = this.awaitTurn(async () => (startId && !ended
+      ? new Promise((resolve, reject) => this.pending.set(startId, { resolve, reject })).then(r => r.turn) : null), 0);
+    if (ended) this.turnWait.resolve(ended);
+    return turn;
   }
   async awaitTurn(start, timeout) {
     if (this.turnWait) throw new Error('Codex 已有正在进行的回复');
@@ -284,36 +303,68 @@ export class CodexService {
   }
 }
 
+/** What one of Codex's requests asks the owner, and the answer Codex expects for yes and no. */
+function approvalOf(method, params) {
+  const command = method === 'item/commandExecution/requestApproval';
+  const file = method === 'item/fileChange/requestApproval';
+  const permissions = method === 'item/permissions/requestApproval';
+  const mcpApproval = method === 'mcpServer/elicitation/request' && params.mode === 'form'
+    && params._meta?.codex_approval_kind === 'mcp_tool_call'
+    && params.requestedSchema?.type === 'object'
+    && Object.keys(params.requestedSchema.properties || {}).length === 0
+    && !(params.requestedSchema.required || []).length;
+  const questions = method === 'item/tool/requestUserInput' ? params.questions || [] : [];
+  const pairs = questions.map(q => ({ id: q.id, accept: q.options?.find(o => /^(Accept|Allow(?: once)?|Yes)(?:\s*\(.*\))?$/i.test(o.label))?.label,
+    decline: q.options?.find(o => /^(Decline|Deny|No|Cancel)(?:\s*\(.*\))?$/i.test(o.label))?.label }));
+  const binary = questions.length > 0 && pairs.every(p => p.accept && p.decline);
+  const result = allow => command || file ? { decision: allow ? 'accept' : 'decline' }
+    : permissions ? { permissions: allow ? params.permissions : {}, scope: 'turn' }
+      : mcpApproval ? { action: allow ? 'accept' : 'decline', content: allow ? {} : null }
+        : { answers: Object.fromEntries(pairs.map(p => [p.id, { answers: [allow ? p.accept : p.decline] }])) };
+  return { command, file, mcpApproval, questions, supported: command || file || permissions || binary || mcpApproval, result };
+}
+
 export class CodexRunner {
-  constructor(manager) { this.manager = manager; this.name = 'Codex'; }
+  constructor(manager) { this.manager = manager; this.name = 'Codex'; this.key = 'codex'; }
   start(conv, message, content, opts = {}) {
     const manager = this.manager;
     if (manager.shuttingDown) throw new Error('服务正在重启');
     const input = codexInput(content);
     const remote = opts.remote || null;
-    const run = { id: opts.runId || randomUUID(), conv, msg: message, cwd: remote ? remote.cwd : opts.cwd || manager.cfg.claudeCwd, remote,
-      seq: 0, events: [], listeners: new Set(), approvals: new Map(), killTimers: [], stderr: '',
-      stopRequested: false, finished: false, steering: false, backend: this, queued: [], toolIndex: new Map(), items: new Map(), textByItem: new Map(),
-      compactIndex: new Map(), usage: null, inTurn: false };
-    run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
     message.provider = 'codex';
     if (remote) message.machine = remote.host;
-    run.translator = new StreamTranslator(message, event => manager.emit(run, event));
-    manager.active.set(conv.id, run); manager.recent.delete(conv.id);
-    this.execute(run, input, opts).catch(error => {
+    const run = this.newRun({ id: opts.runId || randomUUID(), conv, msg: message, cwd: remote ? remote.cwd : opts.cwd || manager.cfg.claudeCwd, remote });
+    run.effort = opts.effort || null;
+    this.follow(run, this.execute(run, input, opts));
+    return run;
+  }
+  newRun(base) {
+    return Object.assign(this.manager.newRun(base), { backend: this, queued: [], toolIndex: new Map(), items: new Map(), textByItem: new Map(),
+      compactIndex: new Map(), usage: null, inTurn: false, turnEnd: null, effort: null, compacting: false });
+  }
+  /** Sees a reply through to its end, however that comes. */
+  follow(run, work) {
+    const { manager } = this; const { remote } = run;
+    work.catch(error => {
+      if (run.detached) return;
       if (!run.stopRequested && !run.terminated && AUTH_ERROR.test(error.message)) (remote ? remote.service : manager.catalog?.codex)?.noteFailure(error).catch(() => {});
       const why = remote && (remote.explain?.(run.client?.stderr || run.stderr, run.client?.child?.exitCode) || null);
       if (!run.finished) { run.translator.result = { subtype: 'error', is_error: true, result: why || error.message }; manager.finish(run, 1); }
-    }).finally(() => run.client?.close());
-    return run;
+    }).finally(() => { if (!run.detached) run.client?.close(); });
   }
-  async execute(run, input, opts) {
-    const manager = this.manager;
+  connect(run, opts) {
+    const { manager } = this;
     const cfg = run.remote ? { ...manager.cfg, codexSpawn: run.remote.spawn, codexExplain: run.remote.explain } : manager.cfg;
-    const client = new CodexClient(cfg, { cwd: run.cwd, servers: run.remote ? [] : opts.mcpServers || [], permissionMode: opts.permissionMode,
+    const client = new CodexClient(cfg, { cwd: run.cwd, ...opts, runId: run.id, onBytes: followOutput(manager, run),
+      start: manager.localHost && ((bin, args, o) => manager.localHost.spawn(bin, args, { ...o, id: run.id, autoAck: false })),
       onNotification: (method, params) => this.update(run, method, params), onRequest: (method, params, id) => this.permission(run, method, params, id) });
     run.client = client; run.child = client.child; manager.watchLink(run);
     client.child.on('close', (code) => { if (!run.finished) { run.stderr = client.stderr; manager.finish(run, code ?? 1); } });
+    return client;
+  }
+  async execute(run, input, opts) {
+    const manager = this.manager;
+    const client = this.connect(run, { servers: run.remote ? [] : opts.mcpServers || [], permissionMode: opts.permissionMode });
     await client.open();
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const user = run.conv.messages.find(m => m.id === run.msg.parentId);
@@ -335,40 +386,70 @@ export class CodexRunner {
     // This reply is now the newest in the thread: the next one on this branch resumes it.
     run.conv.tips = { ...(run.conv.tips || {}), [`codex:${client.threadId}`]: run.msg.id };
     run.translator.noteModel(thread.model || opts.model);
+    let turn;
     if (opts.compact) {
       if (!continued) throw new Error('这个对话还没有可压缩的 Codex 上下文');
       run.compacting = true;
-      await this.step(run, () => client.compact());
+      turn = client.compact();
     } else {
       const history = continued ? '' : historyText(run.conv, user?.parentId);
       if (history.length > 2 * 1024 * 1024) throw new Error('当前分支历史过长，请新建 Codex 对话');
-      await this.step(run, () => client.turn(history ? [{ type: 'text', text: `以下是当前分支的可见文字历史：\n${history}\n\n当前消息：` }, ...input] : input, opts.effort ? { effort: opts.effort } : {}));
+      turn = this.turn(run, history ? [{ type: 'text', text: `以下是当前分支的可见文字历史：\n${history}\n\n当前消息：` }, ...input] : input);
     }
-    while (run.queued.length && !run.stopRequested && !run.terminated && !run.steering) {
-      const { entry, input: next } = run.queued.shift();
+    // The first turn is on its way: from here on the reply outlives a restart of this server.
+    startCheckpoint(manager, run);
+    return this.turns(run, turn);
+  }
+  turn(run, input) { return run.client.turn(input, run.effort ? { effort: run.effort } : {}); }
+  /** From a turn under way to the end of the reply. */
+  async turns(run, turn) {
+    const { manager } = this;
+    for (;;) {
+      await turn;
+      if (run.detached) return;
+      if (!run.queued.length || run.stopRequested || run.terminated || run.steering) break;
+      const { entry, input } = run.queued.shift();
       run.msg.queued = (run.msg.queued || []).filter(x => x.id !== entry.id);
       run.translator.pushPart({ type: 'followup', ...entry }); manager.emit(run, { type: 'meta', queued: run.msg.queued });
-      await this.step(run, () => client.turn(next, opts.effort ? { effort: opts.effort } : {}));
+      run.turnEnd = null;
+      turn = this.turn(run, input);
     }
     // Thread totals include earlier replies (and, after a fork, the parent's): this reply's
     // usage is the sum of its own model requests.
     const total = run.usage;
-    run.translator.handle({ type: 'result', subtype: 'success', is_error: false, ...(total ? { modelUsage: { [run.msg.modelUsed || opts.model]: {
+    run.translator.handle({ type: 'result', subtype: 'success', is_error: false, ...(total ? { modelUsage: { [run.msg.modelUsed || run.msg.requested?.model]: {
       inputTokens: Math.max(0, total.inputTokens - (total.cachedInputTokens || 0)), cacheReadInputTokens: total.cachedInputTokens || 0,
       outputTokens: total.outputTokens, contextWindow: run.msg.codexUsage.modelContextWindow,
     } } } : {}) });
     manager.finish(run, 0);
   }
-  /** One turn; its id is kept so a later branch can fork the thread right after it. */
-  async step(run, fn) {
-    const turn = await fn();
-    if (turn?.id) run.msg.codexTurnId = turn.id;
-    return turn;
+  /* Through a restart of this server (run-recovery.js). */
+  snapshot(run) {
+    const { effort, queued, usage, inTurn, turnEnd, compacting } = run;
+    return { client: run.client.state(), effort, queued, usage, inTurn, turnEnd, compacting,
+      toolIndex: [...run.toolIndex], items: [...run.items], textByItem: [...run.textByItem], compactIndex: [...run.compactIndex],
+      approvals: [...run.approvals].map(([id, { index, requestId, method, params }]) => ({ id, index, requestId, method, params })) };
+  }
+  rejoin(run, { client: was, approvals, toolIndex, items, textByItem, compactIndex, ...state }, child) {
+    Object.assign(run, state, { toolIndex: new Map(toolIndex), items: new Map(items), textByItem: new Map(textByItem), compactIndex: new Map(compactIndex) });
+    const client = this.connect(run, { child });
+    for (const { id, ...a } of approvals) {
+      client.serverRequests.add(a.requestId);
+      this.hold(run, id, a, result => client.answer(a.requestId, result));
+    }
+    this.follow(run, this.turns(run, client.rejoin(was, run.turnEnd)));
   }
   update(run, method, params) {
     if (run.finished) return;
     if (method === 'turn/started') run.inTurn = true;
-    if (method === 'turn/completed') run.inTurn = false;
+    if (method === 'turn/completed') {
+      run.inTurn = false;
+      if (params.threadId === run.client.threadId) {
+        const { id, status, error } = params.turn;
+        run.turnEnd = { id, status, error };
+        run.msg.codexTurnId = id; // a later branch can fork the thread right after it
+      }
+    }
     // Resuming replays the thread's usage before the turn starts; only this reply's requests count.
     if (method === 'thread/tokenUsage/updated' && run.inTurn && params.tokenUsage?.last) run.usage = sumUsage(run.usage, params.tokenUsage.last);
     if (method === 'item/agentMessage/delta') {
@@ -377,7 +458,8 @@ export class CodexRunner {
     }
     if (method === 'thread/tokenUsage/updated') run.msg.codexUsage = params.tokenUsage;
     if (method === 'item/started' || method === 'item/completed') {
-      const item = params.item; run.items.set(item.id, item);
+      const item = params.item; const completed = method === 'item/completed';
+      if (completed) run.items.delete(item.id); else run.items.set(item.id, item);
       if (item.type === 'contextCompaction') {
         let index = run.compactIndex.get(item.id);
         if (index === undefined) {
@@ -386,10 +468,11 @@ export class CodexRunner {
             preTokens: last ? (last.inputTokens || 0) + (last.outputTokens || 0) : null, postTokens: null });
           run.compactIndex.set(item.id, index);
         }
-        if (method === 'item/completed') { run.msg.parts[index].state = 'done'; run.translator.updatePart(index); }
+        if (completed) { run.msg.parts[index].state = 'done'; run.translator.updatePart(index); }
       } else if (item.type === 'agentMessage') {
         const seen = run.textByItem.get(item.id) || '';
         if (item.text && item.text.startsWith(seen) && item.text.length > seen.length) { run.translator.appendText(item.text.slice(seen.length), item.id); run.textByItem.set(item.id, item.text); }
+        if (completed) run.textByItem.delete(item.id);
       } else if (['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'dynamicToolCall'].includes(item.type)) {
         let index = run.toolIndex.get(item.id);
         if (index === undefined) {
@@ -397,7 +480,7 @@ export class CodexRunner {
           run.toolIndex.set(item.id, index);
         }
         const part = run.msg.parts[index];
-        part.state = method === 'item/completed' ? (['failed', 'declined'].includes(item.status) ? 'error' : 'done') : 'running';
+        part.state = completed ? (['failed', 'declined'].includes(item.status) ? 'error' : 'done') : 'running';
         part.detail = clip(safeJson(item.arguments || item.changes || item.action || {}));
         part.output = clip(item.aggregatedOutput || item.error?.message || (item.result?.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n'));
         run.translator.updatePart(index);
@@ -410,23 +493,8 @@ export class CodexRunner {
     if (method === 'serverRequest/resolved') for (const [id, a] of run.approvals) if (a.requestId === params.requestId) this.resolveApproval(run, id, 'expired');
   }
   permission(run, method, params, requestId) {
-    const command = method === 'item/commandExecution/requestApproval';
-    const file = method === 'item/fileChange/requestApproval';
-    const permissions = method === 'item/permissions/requestApproval';
-    const mcpApproval = method === 'mcpServer/elicitation/request' && params.mode === 'form'
-      && params._meta?.codex_approval_kind === 'mcp_tool_call'
-      && params.requestedSchema?.type === 'object'
-      && Object.keys(params.requestedSchema.properties || {}).length === 0
-      && !(params.requestedSchema.required || []).length;
-    const questions = method === 'item/tool/requestUserInput' ? params.questions || [] : [];
-    const pairs = questions.map(q => ({ id: q.id, accept: q.options?.find(o => /^(Accept|Allow(?: once)?|Yes)(?:\s*\(.*\))?$/i.test(o.label))?.label,
-      decline: q.options?.find(o => /^(Decline|Deny|No|Cancel)(?:\s*\(.*\))?$/i.test(o.label))?.label }));
-    const binary = questions.length > 0 && pairs.every(p => p.accept && p.decline);
-    const result = allow => command || file ? { decision: allow ? 'accept' : 'decline' }
-      : permissions ? { permissions: allow ? params.permissions : {}, scope: 'turn' }
-        : mcpApproval ? { action: allow ? 'accept' : 'decline', content: allow ? {} : null }
-        : { answers: Object.fromEntries(pairs.map(p => [p.id, { answers: [allow ? p.accept : p.decline] }])) };
-    if (!command && !file && !permissions && !binary && !mcpApproval) {
+    const { command, file, mcpApproval, questions, supported, result } = approvalOf(method, params);
+    if (!supported) {
       run.translator.pushPart({ type: 'notice', text: 'Codex 请求了当前界面尚不支持的交互确认，已取消该请求；请在普通消息中继续。' });
       if (method === 'item/tool/requestUserInput') return { answers: {} };
       if (method === 'mcpServer/elicitation/request') return { action: 'cancel', content: null };
@@ -439,9 +507,13 @@ export class CodexRunner {
       const index = run.translator.pushPart({ type: 'approval', id, tool: command ? 'Codex command' : file ? 'Codex file change' : mcpApproval ? `${params.serverName} · ${params._meta.tool_name}` : 'Codex permission',
         summary: clip(params.command || params.reason || params.message || questions.map(q => q.question).join(' ')).slice(0, 240),
         detail: clip(safeJson({ ...params, ...(item ? { item } : {}) })), state: 'pending', canAllowForRun: false });
-      const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.manager.cfg.approvalTimeoutMs);
-      run.approvals.set(id, { index, requestId, resolve, result, timer });
+      this.hold(run, id, { index, requestId, method, params }, resolve);
     });
+  }
+  /** Waits for the owner's answer, for a limited time. */
+  hold(run, id, approval, resolve) {
+    const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.manager.cfg.approvalTimeoutMs);
+    run.approvals.set(id, { ...approval, resolve, result: approvalOf(approval.method, approval.params).result, timer });
   }
   resolveApproval(run, id, decision) {
     const approval = run.approvals.get(id); if (!approval) return false;

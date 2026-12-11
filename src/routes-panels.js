@@ -308,9 +308,29 @@ export function createPanelRoutes({
     return sendJson(res, 200, { browser: browser.snapshot() });
   }
 
-  async function upload(req, res) {
+  /**
+   * POST a whole file, or (`?id=<uuid>&at=<bytes>&size=<bytes>`) its next piece; GET `?id=` asks
+   * how far that upload has got, DELETE drops it. All at one address, as the web server in front
+   * only lets bodies this large through here (deploy/nginx.example.conf).
+   */
+  async function upload(req, res, url) {
     let name = '';
     try { name = decodeURIComponent(String(req.headers['x-file-name'] || '')); } catch { /* keep empty */ }
+    const id = url.searchParams.get('id');
+    if (id) {
+      if (!ID_RE.test(id)) throw new HttpError(400, '上传参数无效');
+      const view = (r) => (r.item ? { attachment: uploads.publicView(r.item) } : { at: r.at });
+      if (req.method === 'GET') return sendJson(res, 200, view(await uploads.progress(id)));
+      if (req.method === 'DELETE') { await uploads.discard(id); return sendJson(res, 200, {}); }
+      const r = await uploads.append(id, req, {
+        at: Number(url.searchParams.get('at')), size: Number(url.searchParams.get('size')), name, type: req.headers['content-type'],
+      });
+      if (res.destroyed) return undefined;
+      req.resume();
+      if (r.error) throw new HttpError(400, r.error);
+      return sendJson(res, r.gap ? 409 : r.item ? 201 : 200, view(r));
+    }
+    if (req.method !== 'POST') throw new HttpError(404, '接口不存在');
     const declared = Number(req.headers['content-length']);
     if (Number.isFinite(declared) && declared > MAX_UPLOAD) throw new HttpError(413, `文件超过 ${MAX_UPLOAD / 1024 / 1024} MB 上限`);
     const result = await uploads.save(req, { name, type: req.headers['content-type'] });

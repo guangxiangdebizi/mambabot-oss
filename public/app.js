@@ -24,6 +24,8 @@ import { initResizers } from './resize.js';
 import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
 import { createOutbox } from './outbox.js';
+import { createAttachments } from './attachments.js';
+import { initDownloads } from './download.js';
 import { initQuote, quoteLines } from './quote.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts } from './drafts.js';
@@ -2087,83 +2089,12 @@ async function copyCode(button) {
 
 /* ================= attachments ================= */
 
-let attKey = 0;
-function addFiles(files) {
-  for (const file of files) {
-    if (state.attachments.length >= 8) { toast('一次最多 8 个附件'); break; }
-    if (file.size > 50 * 1024 * 1024) { toast(`${file.name || '文件'} 超过 50 MB`); continue; }
-    const a = {
-      key: ++attKey, file, status: 'uploading', name: file.name || `粘贴的图片.${(file.type.split('/')[1] || 'png')}`,
-      type: file.type, size: file.size, image: /^image\/(png|jpeg|gif|webp)$/.test(file.type),
-    };
-    if (a.image) a.url = URL.createObjectURL(file);
-    state.attachments.push(a);
-    upload(a);
-  }
-  renderAttachments();
-}
-
-/** Still wanted: in the composer, or parked in another chat's draft while it uploads. */
-const attachmentKept = (a) => state.attachments.includes(a) || drafts.allExtras().some((d) => d.attachments?.includes(a));
-
-async function upload(a) {
-  try {
-    const { attachment } = await api('/api/uploads', {
-      method: 'POST', raw: a.file, headers: { 'Content-Type': a.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(a.name) },
-    });
-    if (!attachmentKept(a)) return;
-    Object.assign(a, { status: 'ready', id: attachment.id, image: attachment.image });
-  } catch (err) {
-    if (!attachmentKept(a)) return;
-    a.status = 'error';
-    a.error = err.status === 413 ? '文件过大' : err.message;
-  }
-  renderAttachments();
-}
-
-function removeAttachment(key) {
-  const i = state.attachments.findIndex((a) => a.key === key);
-  if (i < 0) return;
-  const [a] = state.attachments.splice(i, 1);
-  if (a.url) URL.revokeObjectURL(a.url);
-  renderAttachments();
-  ui.input.focus();
-}
-
-function clearAttachments() {
-  for (const a of state.attachments) if (a.url) URL.revokeObjectURL(a.url);
-  state.attachments = [];
-  renderAttachments();
-}
-
-function renderAttachments() {
-  ui.attachList.replaceChildren();
-  ui.attachList.hidden = !state.attachments.length;
-  for (const a of state.attachments) {
-    const item = el('div', `att${a.image && a.url ? ' image' : ''}${a.status === 'error' ? ' error' : ''}`);
-    item.title = a.error ? `${a.name}：${a.error}` : a.name;
-    if (a.image && a.url) {
-      const img = el('img');
-      img.src = a.url;
-      img.alt = a.name;
-      item.append(img);
-    } else {
-      const ic = el('span', 'att-icon');
-      ic.append(icon('file', 18));
-      const meta = el('span', 'att-meta');
-      meta.append(el('span', 'att-name', a.name));
-      meta.append(el('span', 'att-sub', a.status === 'error' ? a.error : (a.status === 'uploading' ? '上传中…' : formatSize(a.size))));
-      item.append(ic, meta);
-    }
-    if (a.status === 'uploading' && a.image) item.append(el('span', 'att-progress', '上传中'));
-    if (a.status === 'error' && a.image) item.append(el('span', 'att-progress', '失败'));
-    const x = iconButton('x', `移除 ${a.name}`, 'att-x');
-    x.addEventListener('click', () => removeAttachment(a.key));
-    item.append(x);
-    ui.attachList.append(item);
-  }
-  updateChrome();
-}
+const attachments = createAttachments({
+  state, list: ui.attachList, input: ui.input, api, toast, changed: () => updateChrome(), loggedOut: () => showLogin(),
+  kept: (a) => state.attachments.includes(a) || drafts.allExtras().some((d) => d.attachments?.includes(a)),
+});
+function renderAttachments() { attachments.render(); }
+function addFiles(files) { attachments.add(files); }
 
 /* ================= layout ================= */
 
@@ -2334,6 +2265,7 @@ initExtras({
   openConversation: (id) => { if (narrow.matches) setDrawer(false); openConversation(id); },
   renameCurrent: () => (state.conv?.id ? renameConversation(state.conv.id, state.conv.title || '') : toast('当前还没有对话')),
 });
+initDownloads();
 ui.fileInput.addEventListener('change', () => {
   addFiles([...ui.fileInput.files]);
   ui.fileInput.value = '';

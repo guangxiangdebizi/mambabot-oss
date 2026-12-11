@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-11 - v0.16.0: Good on a poor connection: uploads, downloads, every service through a restart
+
+- **图片先压缩再上传 (`public/image-prep.js`, `public/attachments.js`)**: a picture is redrawn in the page (longest side 2048 px, WebP, JPEG where the browser cannot write that) and sent like that when it is smaller; a 5.9 MB 4K screenshot became 250 KB. Long phone screenshots keep their width, so the text stays readable; GIFs and animated pictures are left alone; HEIC photos become a format the models read. A tap on 已压缩 sends the original instead.
+- **上传有进度、能续传 (`public/upload.js`, `src/uploads.js`)**: files go in pieces that add up on the server, so a lost connection or a restart costs only what was under way. This also fixes uploads that could never succeed: the server ends any request after 60 seconds, so on a slow line anything above a few MB was cut off every time.
+- **下载有进度、能续传 (`public/download.js`)**: downloads from the reader show how far they are and how long they still take, and go on from the last byte after a break. Files now carry an ETag, so a download is never put together from two versions, and opening an unchanged file again sends nothing.
+- **Codex 和 Antigravity 的回复也能跨重启 (`src/codex.js`, `src/gemini-runner.js`)**: like Claude's, their replies now run under the run host and continue after MambaBot restarts or crashes, with queued messages and waiting approvals. Deploys no longer wait for them.
+- **传文件不再挤占聊天 (`src/lanes.js`)**: copies to the owner's computers are held to what the line carries and pause while a chat connects. On a line of 7 KB/s a chat used to time out during a copy; it now connects as fast as without one. Copies also get the time a slow line needs, and a file wanted twice is fetched once.
+- `scripts/net-tune.sh`: switches the server to BBR, for lines that lose packets (owner's decision, it affects the whole machine).
+
 ## 2026-12-11 - v0.15.0: Steady connections: replies outlive dropped networks and restarts
 
 - **回复不再因断线或重启中断 (`src/run-host.cjs`, `src/run-link.js`, `src/run-recovery.js`)**: a reply's CLI now belongs to a small run host instead of being a child of the web server or of an SSH session. Output and input are numbered by byte, so a lost connection to another computer is picked up exactly where it was, with nothing missing and nothing twice. The reply shows 正在重连 meanwhile and goes on over there for up to 10 minutes. A Claude reply, on this server or another computer, also continues when MambaBot restarts or crashes, including an approval that was waiting. On Windows the host is started through WMI, because everything else an SSH session starts ends with it. `AW_DURABLE_RUNS=0` turns this off.

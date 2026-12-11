@@ -4,48 +4,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { finalStatus, login, makeDirs, readEvents, request, startApp } from './helpers.js';
+import { assertCounting, client, finalStatus, makeDirs, request, startApp, until } from './helpers.js';
 
 // Replies that outlive a restart of the server or a lost connection to the owner's computer.
 
 const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function until(fn, what, ms = 15000) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(30)) {
-    const v = await fn();
-    if (v) return v;
-  }
-  throw new Error(`timed out: ${what}`);
-}
-
-/** The text of a 'slow' reply counts up: every line once, in order, whatever happened meanwhile. */
-function assertCounting(text, atLeast = 1) {
-  const lines = text.trim().split('\n');
-  assert.ok(lines.length >= atLeast, `${lines.length} lines, expected at least ${atLeast}`);
-  assert.deepEqual(lines, lines.map((_, i) => `第${i + 1}行`));
-  return lines.length;
-}
-
-async function client(ctx, cookie = null) {
-  const jar = cookie || await login(ctx.port, ctx.password);
-  const api = async (method, path, body) => {
-    const res = await request(ctx.port, method, path, { body, cookie: jar });
-    if (res.status >= 300) throw new Error(`${method} ${path}: ${res.status} ${res.text}`);
-    return res.json;
-  };
-  const conv = async (id) => (await api('GET', `/api/conversations/${id}`)).conversation;
-  return {
-    cookie: jar, api, conv,
-    start: async (text, body = {}) => {
-      const { conversation } = await api('POST', '/api/conversations', body);
-      return { id: conversation.id, ...(await api('POST', `/api/conversations/${conversation.id}/messages`, { text })) };
-    },
-    reply: async (id) => (await conv(id)).messages.filter((m) => m.role === 'assistant').at(-1),
-    text: async (id) => (await conv(id)).messages.filter((m) => m.role === 'assistant').at(-1).parts.filter((p) => p.type === 'text').map((p) => p.text).join(''),
-    follow: (id, run, after = 0, on = () => {}) => readEvents(ctx.port, `/api/conversations/${id}/events?run=${run}&after=${after}`, jar, on, 20000),
-  };
-}
 
 test('a reply keeps running through a restart and continues where it was', async () => {
   const dirs = await makeDirs();

@@ -16,6 +16,7 @@ const STDERR_KEEP = 2000;
 // if none starts within this time the reply is over.
 const BACKGROUND_SETTLE_MS = 15 * 1000;
 const RESULT_SETTLE_MS = 100;
+const LET_GO_MS = 5000;
 
 /** One Claude Code process per running reply, driven over the stream-json control channel. */
 export class RunManager {
@@ -449,7 +450,7 @@ export class RunManager {
 
   stop(convId) {
     const run = this.active.get(convId);
-    if (!run || run.stopRequested) return Boolean(run);
+    if (!run || run.stopRequested || run.detached) return Boolean(run);
     run.stopRequested = true;
     for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, 'deny');
     this.setStatus(run, 'stopping');
@@ -580,10 +581,11 @@ export class RunManager {
     }));
   }
 
-  letGo(run) {
-    run.detached = true;
+  async letGo(run) {
+    run.detached = true; // what it says from now on is left for the next server process
     clearTimeout(run.settleTimer);
     for (const a of run.approvals.values()) clearTimeout(a.timer);
+    await run.child.settled(LET_GO_MS);
     run.child.detach();
     run.listeners.clear();
     this.log.info(`回复继续运行，等待重新接上 conv=${run.conv.id} run=${run.id}`);

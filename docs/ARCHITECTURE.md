@@ -13,7 +13,13 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   starts Claude with `--resume <session> --resume-session-at <uuid> --fork-session`, so the
   new branch has exactly the earlier context; old branches stay switchable (`‹ 1/2 ›`).
 - **Attachments**: `POST /api/uploads` streams files (≤50 MB) to `<claude cwd>/uploads/`;
-  images go to Claude as image blocks, other files are named for the Read tool.
+  images go to Claude as image blocks, other files are named for the Read tool. The page
+  (`public/attachments.js`) first makes pictures smaller (`public/image-prep.js`: 2048 px, WebP;
+  已压缩 on the thumbnail switches to the original), then sends every file in pieces
+  (`public/upload.js`): `POST /api/uploads?id=<uuid>&at=&size=` appends to
+  `uploads/.partial/<id>`, whatever has arrived of a piece stays, `GET ?id=` tells how far it
+  is, so an upload goes on after a lost connection or a restart. Pieces are sized to take a few
+  seconds, as the server ends a request after a minute. Abandoned ones go after a day.
   `GET /api/uploads/<id>` streams the file with byte ranges; it is inline only for types that
   cannot script (raster images, audio, video; SVG under a sandbox CSP), whatever type the
   uploading browser declared. `…/<id>/preview` and `…/<id>/part` feed the reader.
@@ -119,12 +125,22 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   its conversation file holds a checkpoint (`conv.live`): the output offset the saved reply
   corresponds to, plus what the next output depends on. Output is acknowledged only once the file
   holding its effect is written, so after a restart or crash `recoverRuns` attaches again and
-  continues from there. Codex and Antigravity keep JSON-RPC state in this process, so their
-  replies end with it (Codex on another computer still survives a lost connection).
+  continues from there. Codex and Antigravity (`src/codex.js`, `src/gemini-runner.js`) speak
+  JSON-RPC: their checkpoint starts with the first turn and also holds the running turn's
+  request, queued messages, open approvals and tool rows (`snapshot` / `rejoin`). Protocol
+  events change that state in the same tick that counts their bytes, so a checkpoint never falls
+  between the two. A reply still starting its thread or session ends with the server.
+- **Lanes** (`src/lanes.js`): a computer is usually reached through one tunnel. MambaBot's own
+  file copies there (sftp) never have more under way than the line was seen to carry in a second
+  (`-R`/`-B`), and are stopped (SIGSTOP) while a connection for a chat is being made.
 - **The page's connection** (`public/live.js`): all event streams are opened through `openLive`,
   which closes a stream that breaks or stays silent for 40 s (heartbeat `event: ping` every
   15 s), asks `/api/session` with growing pauses until the server answers, and reopens every
   stream at its newest position. `EventSource`'s own retry is never used.
+- **Downloads** (`public/download.js`): `a[data-download]` up to 64 MB are fetched by the page,
+  with progress, and on from the last byte after a break (`Range` + `If-Range`). `sendFile` gives
+  every file an `ETag`, which also lets the browser continue larger downloads and answers
+  repeated previews with 304.
 - **Sending**: the page shows the owner's message at once (发送中) and clears the composer.
   `public/outbox.js` retries connection failures for 2 minutes under one `clientId`, which
   `src/idempotency.js` (and the id saved with the message) maps to one result. A send that fails

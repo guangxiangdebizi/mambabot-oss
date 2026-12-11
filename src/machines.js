@@ -2,8 +2,9 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { extname, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
+import { copyTimeout, lanes } from './lanes.js';
 import { browseDir, resolveProjectDir } from './machine-browse.js';
 import { buildPreview, previewPart, typeOf } from './preview.js';
 import {
@@ -63,7 +64,7 @@ function offline(res) {
  * gets no pipes at all (stderr goes to that file) and the answer comes when it exits: `ssh -f`
  * leaves a background child that would otherwise hold the pipes open for minutes.
  */
-async function run(bin, args, { input = '', timeoutMs, stderrFile = null }) {
+async function run(bin, args, { input = '', timeoutMs, stderrFile = null, onChild = () => {} }) {
   const errFd = stderrFile ? await open(stderrFile, 'w', 0o600) : null;
   const res = await new Promise((resolve) => {
     let child;
@@ -75,6 +76,7 @@ async function run(bin, args, { input = '', timeoutMs, stderrFile = null }) {
       resolve({ code: -1, stdout: '', stderr: err.message });
       return;
     }
+    onChild(child);
     let stdout = '';
     let stderr = '';
     let done = false;
@@ -126,6 +128,7 @@ export class MachineStore {
     this.lists = new Map();
     this.browses = new Map();
     this.status = new Map();
+    this.copies = new Map();
     this.extraRootsOf = null;
   }
 
@@ -217,12 +220,12 @@ export class MachineStore {
    * `-oControlMaster no` to ssh: it can use a shared connection but never opens one, so
    * `master()` opens it first. Through a reverse tunnel that saves about 2 s per folder.
    */
-  async sftp(m, commands, timeoutMs = LIST_TIMEOUT_MS) {
+  async sftp(m, commands, timeoutMs = LIST_TIMEOUT_MS, copyBytes = 0) {
     const master = await this.master(m);
     if (master && master.code !== 0 && offline(master)) return master;
     const res = await run(this.sftpBin, [
-      ...this.sftpPrefixArgs, '-q', '-b', '-', ...this.sshOptions(), '--', m.host,
-    ], { input: `${commands.join('\n')}\n`, timeoutMs });
+      ...this.sftpPrefixArgs, ...(copyBytes ? lanes.options(m.host) : []), '-q', '-b', '-', ...this.sshOptions(), '--', m.host,
+    ], { input: `${commands.join('\n')}\n`, timeoutMs, onChild: (child) => { if (copyBytes) lanes.copy(m.host, child, copyBytes); } });
     // A failure may mean the shared connection died with the tunnel: check it next time.
     if (res.code === 0 && this.sshBin) this.masterAt.set(m.id, Date.now());
     else this.masterAt.delete(m.id);
@@ -397,19 +400,25 @@ export class MachineStore {
     const local = join(this.cacheDir, `${key}${extname(name).toLowerCase().replace(/[^.\w]/g, '')}`);
     const have = await stat(local).catch(() => null);
     if (!have || have.size !== entry.size) {
-      const tmp = `${local}.part`;
-      const res = await this.sftp(m, [`get ${quote(remote)} ${quote(tmp)}`], Math.max(60000, Math.ceil(entry.size / (64 * 1024)) * 1000));
-      if (res.code !== 0) {
-        await rm(tmp, { force: true });
-        throw this.fail(m, res);
-      }
-      await rename(tmp, local);
-      this.prune().catch(() => {});
+      // Asking again for a file that is still on its way waits for it instead of starting over.
+      if (!this.copies.has(local)) this.copies.set(local, this.copyIn(m, remote, local, entry.size).finally(() => this.copies.delete(local)));
+      await this.copies.get(local);
     } else {
       const now = new Date();
       await utimes(local, now, now).catch(() => {});
     }
     return { path: local, name, size: entry.size, display: displayPath(remote), mtime: entry.mtime };
+  }
+
+  async copyIn(m, remote, local, size) {
+    const tmp = `${local}.part`;
+    const res = await this.sftp(m, [`get ${quote(remote)} ${quote(tmp)}`], copyTimeout(size), size);
+    if (res.code !== 0) {
+      await rm(tmp, { force: true });
+      throw this.fail(m, res);
+    }
+    await rename(tmp, local);
+    this.prune().catch(() => {});
   }
 
   async preview(id, rootPath, raw, { sheet = 0 } = {}) {
@@ -422,7 +431,7 @@ export class MachineStore {
   async raw(id, rootPath, raw) {
     const f = await this.fetch(id, rootPath, raw);
     if (f.dir) throw new MachineError(400, '这不是文件');
-    return { path: f.path, name: f.name, size: f.size, type: typeOf(f.name) };
+    return { path: f.path, name: f.name, size: f.size, type: typeOf(f.name), etag: `"${basename(f.path)}"` };
   }
 
   async part(id, rootPath, raw, entry) {

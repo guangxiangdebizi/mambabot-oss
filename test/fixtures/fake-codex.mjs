@@ -76,6 +76,20 @@ input.on('line', line => {
       if (text === 'history') return finish(`THREAD:${threadId} TURNS:${before} FIRST:${message.params.input[0].text}`);
       if (message.params.input.length === 1 && text.startsWith('btw ')) return finish(`SIDE:${threadId}:${before}`);
       if (text === 'slow') { timer = setTimeout(() => finish('SLOW'), 180); return; }
+      if (text === 'count') {
+        let all = '';
+        let n = 0;
+        timer = setInterval(() => {
+          const delta = `第${++n}行\n`;
+          all += delta;
+          notify('item/agentMessage/delta', { threadId, turnId: active, itemId: `msg-${active}`, delta });
+          if (n < 60) return;
+          clearInterval(timer);
+          notify('item/completed', { threadId, turnId: active, item: { id: `msg-${active}`, type: 'agentMessage', text: all } });
+          finish('');
+        }, 50);
+        return;
+      }
       if (text === 'expired') return finish('', 'failed', { message: '401 token expired, not logged in' });
       if (['permission', 'deny', 'mcp permission', 'mcp form', 'mcp form deny', 'question'].includes(text)) {
         const id = 7000 + serial;

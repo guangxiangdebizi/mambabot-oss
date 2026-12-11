@@ -388,6 +388,7 @@ function binaryCard(file, ctx, note) {
   box.append(icon('file', 32), el('p', '', `${file.name || ''}${file.size !== undefined ? ` · ${fmtSize(file.size)}` : ''}`), el('p', 'fp-note', note || file.note || '这个文件无法在网页里预览。'));
   const a = el('a', 'btn btn-primary btn-sm', '下载');
   a.href = ctx.src.raw({ download: 1 });
+  Object.assign(a.dataset, { download: file.name || '', size: file.size ?? '' });
   box.append(a);
   return box;
 }
