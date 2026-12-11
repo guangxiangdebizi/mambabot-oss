@@ -5,6 +5,8 @@ import { TOOL_NAME } from './remote-runtimes.js';
 import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
 
+export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior)(\/|$)/;
+
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
@@ -144,6 +146,19 @@ export function createAccountRoutes({
       if (method === 'PUT') return sendJson(res, 200, { uiConfig: await ui.update(await readBody(req)) });
     }
     if (path === '/api/ui-config/reset' && method === 'POST') return sendJson(res, 200, { uiConfig: await ui.reset() });
+    if (path === '/api/behavior/events' && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 200, { accepted: await ui.behavior.ingest(body.events || []) });
+    }
+    if (path === '/api/behavior/insights' && method === 'GET') return sendJson(res, 200, ui.behavior.insights());
+    if (path === '/api/behavior/ack' && method === 'POST') {
+      await ui.behavior.acknowledge(await readBody(req));
+      return sendJson(res, 200, ui.behavior.insights());
+    }
+    if (path === '/api/behavior' && method === 'DELETE') {
+      await ui.behavior.clear();
+      return sendJson(res, 200, ui.behavior.insights());
+    }
     throw new HttpError(405, '不支持的请求方法');
   }
 

@@ -7,12 +7,16 @@ import {
   MODULE_CATALOG, PRESET_LIST, TOPBAR_TOOL_META, getUiConfig, isModuleAvailable,
   onUiConfigChange, resetUiConfig, saveUiPatch,
 } from './ui-prefs.js';
+import {
+  ackBehavior, clearBehaviorData, getBehaviorInsights, loadBehaviorInsights, onBehaviorInsightsChange,
+} from './behavior.js';
 
 const THEMES = [['system', '自动'], ['light', '浅色'], ['dark', '深色']];
 const TOPBAR_STYLES = [['collapsed', '折叠成 1 颗'], ['icons', '纯图标'], ['labeled', '图标 + 文字']];
 const DENSITIES = [['compact', '紧凑'], ['comfortable', '舒适'], ['spacious', '宽松']];
 const WIDTHS = [['narrow', '窄'], ['normal', '适中'], ['wide', '宽'], ['full', '铺满']];
 const CENTER_LAYOUTS = [['auto', '按设备自动'], ['wide', '桌面双栏'], ['compact', '单手紧凑']];
+const PROACTIVE_CADENCE = [['1', '每天'], ['3', '每 3 天'], ['7', '每周'], ['0', '仅手动']];
 
 function segControl(options, current, label, onPick) {
   const seg = el('div', 'seg');
@@ -54,8 +58,11 @@ function toggleRow(title, desc, checked, onChange, { disabled = false, note = ''
   return row;
 }
 
+let activeCleanup = null;
+
 /** Builds the live-syncing "界面与布局" section inside Settings. */
 export function uiCustomizerSection(section, h) {
+  activeCleanup?.();
   const slot = el('div', 'ui-customizer-slot');
   slot.id = 'settings-ui-section';
 
@@ -177,6 +184,79 @@ export function uiCustomizerSection(section, h) {
     layoutGrid.append(dField, wField, cField);
     sec.append(layoutGrid);
 
+    // Local behavior telemetry & proactive AI self-iteration block
+    const bhWrap = el('div', 'ui-field');
+    bhWrap.append(el('span', 'ui-field-label', '智能使用习惯优化（仅存本机服务器）'));
+    const bhBox = el('div', 'ui-toggle-list');
+    const telOn = cfg.telemetry?.enabled !== false;
+    bhBox.append(toggleRow(
+      '采集本机界面交互习惯',
+      '记录面板点击、折叠路径与未用模块，供 AI 主动提出个性化改进建议；绝不上传外部，绝不记录聊天文字与文件路径。',
+      telOn,
+      (on, inp) => commit({ telemetry: { enabled: on } }, () => { inp.checked = !on; }),
+    ));
+    bhWrap.append(bhBox);
+    if (telOn) {
+      const cadenceRow = el('div', 'ui-field bh-cadence');
+      const curDays = String(cfg.telemetry?.proactiveDays ?? 3);
+      cadenceRow.append(
+        el('span', 'sheet-muted', 'AI 主动提出优化建议的冷却周期：'),
+        segControl(PROACTIVE_CADENCE, PROACTIVE_CADENCE.some(([v]) => v === curDays) ? curDays : '3', '主动优化提醒周期', (v) => commit({ telemetry: { proactiveDays: Number(v) } })),
+      );
+      bhWrap.append(cadenceRow);
+      const ins = getBehaviorInsights();
+      const insBox = el('div', 'bh-box');
+      if (!ins) {
+        insBox.append(el('p', 'sheet-muted', '正在读取本机使用习惯洞察…'));
+      } else {
+        const s = ins.summary || {};
+        insBox.append(el('p', 'bh-stats', `近 ${s.windowDays || 14} 天：已记录 ${s.totalEvents || 0} 次交互 · 活跃 ${s.activeDays || 0} 天 · 当前 ${ins.suggestions?.length || 0} 条优化建议`));
+        for (const sg of ins.suggestions || []) {
+          const item = el('div', 'bh-item');
+          const txt = el('div', 'bh-item-text');
+          txt.append(el('strong', '', sg.title), el('span', '', sg.reason));
+          const btns = el('div', 'bh-item-btns');
+          if (sg.suggestedPatch) {
+            const ok = el('button', 'btn btn-primary btn-sm', '应用');
+            ok.type = 'button';
+            ok.addEventListener('click', async () => {
+              ok.disabled = true;
+              try {
+                await saveUiPatch(sg.suggestedPatch, { silent: true });
+                await ackBehavior({ id: sg.id, action: 'applied' });
+                h.toast?.(`已应用：${sg.title}`);
+              } catch (err) { ok.disabled = false; if (err.status !== 401) h.toast?.(err.message); }
+            });
+            btns.append(ok);
+          }
+          const ign = el('button', 'link-btn', '忽略');
+          ign.type = 'button';
+          ign.addEventListener('click', () => ackBehavior({ id: sg.id, action: 'dismissed' }).catch(() => {}));
+          btns.append(ign);
+          item.append(txt, btns);
+          insBox.append(item);
+        }
+        const bar = el('div', 'bh-actions');
+        const askBtn = el('button', 'btn btn-ghost btn-sm');
+        askBtn.type = 'button';
+        askBtn.append(icon('sparkles', 14), el('span', '', '让 AI 深度复盘优化'));
+        askBtn.addEventListener('click', () => {
+          document.getElementById('settings-dialog')?.close();
+          h.askAi?.('请调用 get_behavior_insights 查看我最近的本机使用习惯，帮我分析哪些功能可以精简或开启、怎么调布局更顺手');
+        });
+        const clrBtn = el('button', 'link-btn', '清空本机记录');
+        clrBtn.type = 'button';
+        clrBtn.addEventListener('click', async () => {
+          if (!(await h.confirmLogout?.('清空行为记录？', '将删除本机保存的使用习惯日志与统计，不影响对话和待办。', '清空', true))) return;
+          await clearBehaviorData().catch((err) => { if (err.status !== 401) h.toast?.(err.message); });
+        });
+        bar.append(askBtn, clrBtn);
+        insBox.append(bar);
+      }
+      bhWrap.append(insBox);
+    }
+    sec.append(bhWrap);
+
     // Advanced detail toggles (folded by default so Settings stays airy)
     const more = el('details', 'ui-more-details');
     more.append(el('summary', '', '更多显示细节（侧边栏 / 输入栏 / 消息区）'));
@@ -202,10 +282,14 @@ export function uiCustomizerSection(section, h) {
   };
 
   render();
-  const unsub = onUiConfigChange(() => {
+  loadBehaviorInsights();
+  const rerenderOpen = () => {
     if (document.getElementById('settings-dialog')?.open && slot.isConnected) render();
-  });
-  slot._cleanup = unsub;
+  };
+  const unsub1 = onUiConfigChange(rerenderOpen);
+  const unsub2 = onBehaviorInsightsChange(rerenderOpen);
+  activeCleanup = () => { unsub1(); unsub2(); activeCleanup = null; };
+  slot._cleanup = activeCleanup;
   return slot;
 }
 

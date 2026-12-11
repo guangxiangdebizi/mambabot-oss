@@ -27,10 +27,8 @@ import { Drafts } from './drafts.js';
 import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, refreshCenter } from './center.js';
-import {
-  buildEmptyStarters, getUiConfig, initUiPrefs, onUiConfigChange, setServerFeatures, setUiConfig,
-  startAppEvents, stopAppEvents, syncTopbarTools,
-} from './ui-prefs.js';
+import { buildEmptyStarters, getUiConfig, initUiPrefs, onUiConfigChange, setServerFeatures, setUiConfig, startAppEvents, stopAppEvents, syncTopbarTools } from './ui-prefs.js';
+import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights } from './behavior.js';
 import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
@@ -260,6 +258,7 @@ function showLogin() {
   closeStream();
   stopBrowserEvents();
   stopAppEvents();
+  onBehaviorLoggedOut();
   authed = false;
   ui.boot.hidden = true;
   ui.app.hidden = true;
@@ -278,6 +277,7 @@ async function showApp() {
   startAppEvents();
   refreshCenter();
   await Promise.all([loadModels(), refreshList(), loadMachines()]);
+  onBehaviorAuthed();
   if (state.serverFeatures?.browser !== false) startBrowserEvents(browserHooks);
   if (!store.get('aw.sb') && getUiConfig().sidebar?.defaultCollapsed && !narrow.matches) document.body.classList.add('sb-collapsed');
   const id = location.hash.slice(1);
@@ -1151,7 +1151,8 @@ function renderMessages() {
         : `这个对话在项目目录 ${project.dir} 中运行，和同一项目的其他对话共用这里的文件、CLAUDE.md 和记忆。Claude 写的文档可以在右侧“文件”面板里预览。`));
     } else {
       const wrap = emptyState('有什么可以帮忙的？', '发送文字、图片或文件开始对话；也可以直接问我平台功能或让我帮你定制界面。');
-      wrap.append(buildEmptyStarters());
+      const nudge = buildBehaviorNudge();
+      wrap.append(...(nudge ? [nudge] : []), buildEmptyStarters());
       box.append(wrap);
     }
     return;
@@ -2353,8 +2354,12 @@ initUiPrefs({
   api, toast, openMenu, isAuthed: () => authed,
   sideSupported: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
   openPanel: PANELS, openCustomizer: () => openSettings('ui'), askAi: askAiPrompt,
+  onWorkspacePick: noteWorkspacePick, onBehaviorEvent: setBehaviorInsights,
 });
-onUiConfigChange(() => { if (!state.conv || visiblePath().length === 0) renderMessages(); });
+initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt });
+const rerenderEmpty = () => { if (!state.conv || visiblePath().length === 0) renderMessages(); };
+onUiConfigChange(rerenderEmpty);
+onBehaviorInsightsChange(rerenderEmpty);
 initExtras({
   api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openFiles, openTerminal, openSide, pickFiles, setComposer, sendCommand,
   getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt,

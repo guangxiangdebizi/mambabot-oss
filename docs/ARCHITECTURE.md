@@ -189,6 +189,7 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   desktop-only CSS hover tooltips (`@media (hover: hover) and (pointer: fine)`), per-module visibility toggles across every surface,
   and safe sign-out placed at the bottom of `用量与设置`. Exposed to AI runs via `assistant-tasks` MCP tools
   (`get_platform_capabilities`, `get_ui_config`, `update_ui_config`, `reset_ui_config`); updates broadcast live over `GET /api/events` (SSE) to all open tabs.
+- **Local behavior telemetry & self-evolving UX** (`src/behavior.js`, `public/behavior.js`): zero-PII allowlisted UI interaction events stored strictly on this host (`<dataDir>/behavior.jsonl`, 30-day / 5,000-event cap; `POST /api/behavior/events`, `GET /api/behavior/insights`, `POST /api/behavior/ack`, `DELETE /api/behavior`). Deterministic local analyzer surfaces cooldown-gated optimization suggestions on the blank page, in Settings, and to the AI via `get_behavior_insights` / `acknowledge_behavior_suggestion` / `clear_behavior_data`.
 - **Process tree hygiene** (`src/proc.js`): local POSIX CLI children (`claude`, `agy acp` + worker, `codex app-server`) spawn in isolated process groups and tear down via group `SIGTERM` -> `.unref()` `SIGKILL`. Stopped/errored Gemini or Codex tip turns start fresh with visible branch history rather than resuming an uncommitted session.
 - **Terminal panel** (`src/terminal.js`, `public/terminal.js`): the owner's command line per
   root (a project or `default`), `POST /api/terminal/<root>/{run,input,stop,clear}` and

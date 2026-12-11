@@ -3,8 +3,10 @@
 // and the AI assistant's conversational UI customization tools.
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { BehaviorStore } from './behavior.js';
 
 export const UI_PRESET_IDS = ['simple', 'standard', 'pro'];
+export const PROACTIVE_DAYS_OPTIONS = [0, 1, 3, 7, 14];
 export const TOPBAR_STYLES = ['collapsed', 'icons', 'labeled'];
 export const TOPBAR_TOOLS = ['files', 'terminal', 'browser', 'side'];
 export const DENSITIES = ['compact', 'comfortable', 'spacious'];
@@ -78,6 +80,7 @@ export const UI_PRESETS = {
     sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true },
     composer: { showPermChip: false, showModelLabel: false, showHint: false, showStarters: true },
     chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
+    telemetry: { enabled: true, proactiveDays: 3 },
   },
   standard: {
     preset: 'standard',
@@ -91,6 +94,7 @@ export const UI_PRESETS = {
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
     composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+    telemetry: { enabled: true, proactiveDays: 3 },
   },
   pro: {
     preset: 'pro',
@@ -104,6 +108,7 @@ export const UI_PRESETS = {
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
     composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: false },
     chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+    telemetry: { enabled: true, proactiveDays: 3 },
   },
 };
 
@@ -125,7 +130,8 @@ export function defaultUiConfig() {
 function detectPreset(cfg) {
   for (const id of UI_PRESET_IDS) {
     const p = UI_PRESETS[id];
-    const cmp = { ...cfg, preset: id };
+    // Telemetry preference is independent of visual preset selection.
+    const cmp = { ...cfg, preset: id, telemetry: p.telemetry };
     if (sameJson(cmp, p)) return id;
   }
   return 'custom';
@@ -167,7 +173,10 @@ function applyPatch(base, patch, { strict = false } = {}) {
   let next = clone(base);
   if (patch.preset !== undefined) {
     if (typeof patch.preset === 'string' && UI_PRESET_IDS.includes(patch.preset)) {
+      // Preserve owner's telemetry choice when switching visual presets.
+      const keepTelemetry = clone(next.telemetry);
       next = clone(UI_PRESETS[patch.preset]);
+      if (keepTelemetry) next.telemetry = keepTelemetry;
     } else if (patch.preset !== 'custom' && strict) {
       throw new UiConfigError(400, `预设必须是 ${UI_PRESET_IDS.join(' / ')} 之一`);
     }
@@ -238,6 +247,20 @@ function applyPatch(base, patch, { strict = false } = {}) {
     }
   }
 
+  if (patch.telemetry !== undefined) {
+    if (!isObj(patch.telemetry)) { if (strict) throw new UiConfigError(400, 'telemetry 配置格式错误'); }
+    else {
+      if (patch.telemetry.enabled !== undefined) {
+        next.telemetry.enabled = cleanBool(patch.telemetry.enabled, 'telemetry.enabled', strict, next.telemetry.enabled);
+      }
+      if (patch.telemetry.proactiveDays !== undefined) {
+        const d = Number(patch.telemetry.proactiveDays);
+        if (Number.isInteger(d) && PROACTIVE_DAYS_OPTIONS.includes(d)) next.telemetry.proactiveDays = d;
+        else if (strict) throw new UiConfigError(400, `telemetry.proactiveDays 必须是 ${PROACTIVE_DAYS_OPTIONS.join(' / ')} 之一`);
+      }
+    }
+  }
+
   next.preset = detectPreset(next);
   return next;
 }
@@ -282,6 +305,7 @@ export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defau
       { id: 'reader', title: '内置多格式阅读器', description: '直接在线阅读 PDF、Word、Excel、PPT、CSV、Markdown、代码、Jupyter 笔记本与音视频' },
       { id: 'steer', title: '流式追加与即时打断', description: 'AI 工作时可排队补充要求、快进打断立即发送，或开启旁路提问 (/btw)' },
       { id: 'conversational-ui', title: '对话式自定义界面', description: '随时用自然语言让 AI 切换极简/标准/专业模式、开关任意模块、调整右上角按钮风格与阅读宽度，实时生效无需刷新' },
+      { id: 'self-evolving-ux', title: '本机行为洞察与主动优化', description: '在本机零隐私泄露地记录界面交互频次与摩擦信号，定期由 AI 主动提出个性化界面优化与功能发现建议' },
     ],
     runtimes: runtimes.map((r) => ({ id: r.id, name: r.name, provider: r.provider, available: r.available })),
     uiConfig: cfgNorm,
@@ -370,6 +394,14 @@ export const UI_TOOLS = [
           },
           additionalProperties: false,
         },
+        telemetry: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean', description: '是否在本机记录零 PII 界面交互行为用于 AI 优化建议' },
+            proactiveDays: { type: 'integer', enum: PROACTIVE_DAYS_OPTIONS, description: '主动提醒优化周期（天）：0=仅手动，1/3/7/14' },
+          },
+          additionalProperties: false,
+        },
       },
       additionalProperties: false,
     },
@@ -398,10 +430,13 @@ export async function uiToolCall(adapter, name, args = {}) {
   }
 }
 
-/** Coordinates persisted <dataDir>/ui-config.json updates with live SSE broadcasts and capabilities. */
+/** Coordinates persisted <dataDir>/ui-config.json & local behavior telemetry with live SSE broadcasts. */
 export async function createUiAdapter({ cfg, runtimeList, events, version = '' }) {
   const file = join(cfg.dataDir, 'ui-config.json');
   let current = normalizeUiConfig(await readJson(file, null));
+  const behaviorStore = new BehaviorStore(cfg.dataDir);
+  await behaviorStore.load();
+  const serverFeatures = () => ({ browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false });
   let writeChain = Promise.resolve();
   const save = (nextUi) => {
     current = nextUi;
@@ -410,10 +445,24 @@ export async function createUiAdapter({ cfg, runtimeList, events, version = '' }
     writeChain = writeChain.catch(() => {}).then(() => writeJsonAtomic(file, snapshot));
     return writeChain.then(() => snapshot);
   };
+  const behavior = {
+    ingest: async (batch) => (current.telemetry?.enabled === false ? 0 : behaviorStore.ingest(batch)),
+    insights: () => behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }),
+    acknowledge: async (args) => {
+      const st = await behaviorStore.acknowledge(args);
+      events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
+      return st;
+    },
+    clear: async () => {
+      await behaviorStore.clear();
+      events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
+    },
+  };
   return {
     get: () => clone(current),
     update: (patch) => save(mergeUiConfig(current, patch)),
     reset: () => save(defaultUiConfig()),
     capabilities: () => buildPlatformCapabilities({ cfg, runtimes: runtimeList(), uiConfig: current, version }),
+    behavior,
   };
 }

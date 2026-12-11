@@ -36,7 +36,7 @@ import {
   COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory,
   internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf,
 } from './http.js';
-import { createAccountRoutes } from './routes-account.js';
+import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createPanelRoutes } from './routes-panels.js';
 import { CENTER_PATH, createCenterRoutes } from './routes-center.js';
 import { createChatRoutes } from './routes-chat.js';
@@ -359,7 +359,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
   const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts });
   taskMcp.todos = center.todos;
-  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.12.0' });
+  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.13.0' });
   taskMcp.ui = ui;
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
@@ -459,9 +459,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       return sendJson(res, 200, modelsPayload());
     }
     if (path === '/api/prefs' && method === 'PUT') return accounts.updatePrefs(req, res);
-    if (path === '/api/ui-config' || path === '/api/ui-config/reset' || path === '/api/capabilities' || path === '/api/events') {
-      return accounts.uiApi(req, res, path, method);
-    }
+    if (UI_API_PATH.test(path)) return accounts.uiApi(req, res, path, method);
     if (path === '/api/providers' && method === 'GET') return accounts.providersApi(res);
     if (path === '/api/providers/gemini/check' && method === 'POST') return accounts.checkProvider(res, 'gemini');
     if (path === '/api/providers/codex/check' && method === 'POST') return accounts.checkProvider(res, 'codex');

@@ -40,6 +40,7 @@ const DEFAULT_UI = {
   sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
   composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
   chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+  telemetry: { enabled: true, proactiveDays: 3 },
 };
 
 const CACHE_KEY = 'aw.uiConfigCache';
@@ -59,7 +60,7 @@ function mergeDeep(base, patch) {
   const out = structuredClone(base);
   if (typeof patch.preset === 'string') out.preset = patch.preset;
   if (typeof patch.density === 'string') out.density = patch.density;
-  for (const key of ['topbar', 'modules', 'center', 'sidebar', 'composer', 'chat']) {
+  for (const key of ['topbar', 'modules', 'center', 'sidebar', 'composer', 'chat', 'telemetry']) {
     if (patch[key] && typeof patch[key] === 'object') Object.assign(out[key], patch[key]);
   }
   return out;
@@ -251,6 +252,7 @@ function toolStatusTag(t) {
 function openWorkspaceMenu(anchor) {
   const folded = visibleWorkspaceTools().filter((t) => $(t.btn)?.dataset.topbarPin !== 'on');
   if (folded.length === 1) {
+    hooks.onWorkspacePick?.(folded[0].id);
     hooks.openPanel?.[folded[0].id]?.();
     return;
   }
@@ -259,7 +261,7 @@ function openWorkspaceMenu(anchor) {
     return {
       icon: t.icon,
       label: tag ? `${t.label} · ${tag}` : t.label,
-      run: () => hooks.openPanel?.[t.id]?.(),
+      run: () => { hooks.onWorkspacePick?.(t.id); hooks.openPanel?.[t.id]?.(); },
     };
   });
   items.push({
@@ -280,6 +282,12 @@ export function startAppEvents() {
     try {
       const payload = JSON.parse(e.data);
       if (payload?.uiConfig) setUiConfig(payload.uiConfig, { source: 'sse' });
+    } catch { /* ignore */ }
+  });
+  es.addEventListener('behavior', (e) => {
+    try {
+      const payload = JSON.parse(e.data);
+      if (payload?.insights) hooks.onBehaviorEvent?.(payload.insights);
     } catch { /* ignore */ }
   });
   es.onerror = () => {
