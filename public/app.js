@@ -27,6 +27,10 @@ import { Drafts } from './drafts.js';
 import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, refreshCenter } from './center.js';
+import {
+  buildEmptyStarters, getUiConfig, initUiPrefs, onUiConfigChange, setServerFeatures, setUiConfig,
+  startAppEvents, stopAppEvents, syncTopbarTools,
+} from './ui-prefs.js';
 import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
@@ -215,9 +219,7 @@ function hideBanner() { ui.banner.hidden = true; }
 
 let authed = false;
 const browserHooks = {
-  api,
-  toast,
-  isAuthed: () => authed,
+  api, toast, isAuthed: () => authed, browserEnabled: () => state.serverFeatures?.browser !== false,
   currentConvId: () => state.conv?.id || null,
   confirm: (title, text, ok = '接管') => confirmDialog(title, text, ok, false),
   onOpen: () => { closeFiles({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },
@@ -257,6 +259,7 @@ function showLogin() {
   historyReads.cancel();
   closeStream();
   stopBrowserEvents();
+  stopAppEvents();
   authed = false;
   ui.boot.hidden = true;
   ui.app.hidden = true;
@@ -272,9 +275,11 @@ async function showApp() {
   if (store.get('aw.sb') === 'collapsed' && !narrow.matches) document.body.classList.add('sb-collapsed');
   authed = true;
   try { state.openProjects = new Set(JSON.parse(store.get('aw.projOpen') || '[]')); } catch { /* keep none */ }
-  startBrowserEvents(browserHooks);
+  startAppEvents();
   refreshCenter();
   await Promise.all([loadModels(), refreshList(), loadMachines()]);
+  if (state.serverFeatures?.browser !== false) startBrowserEvents(browserHooks);
+  if (!store.get('aw.sb') && getUiConfig().sidebar?.defaultCollapsed && !narrow.matches) document.body.classList.add('sb-collapsed');
   const id = location.hash.slice(1);
   if (id) await openConversation(id);
   else startDraft();
@@ -287,6 +292,8 @@ function applyModels(data) {
   state.prefs = data.prefs || state.prefs;
   state.runtimes = data.runtimes || [];
   state.defaultRuntime = data.defaultRuntime || state.runtimes[0]?.id || null;
+  if (data.serverFeatures) { state.serverFeatures = data.serverFeatures; setServerFeatures(data.serverFeatures); }
+  if (data.uiConfig) setUiConfig(data.uiConfig, { source: 'boot', quiet: true });
 }
 
 async function loadModels() {
@@ -1021,6 +1028,7 @@ function updateChrome() {
   } : null;
   setFilesRoot(project ? project.id : 'default', project?.name || '', pr);
   setTerminalRoot(project ? project.id : 'default', project?.name || '');
+  syncTopbarTools();
 }
 
 /** Commands Claude ran on the shown branch, for the terminal panel. */
@@ -1137,11 +1145,15 @@ function renderMessages() {
   const path = fullPath.filter((m) => !m.deferred);
   if (!state.conv || path.length === 0) {
     const project = currentProject();
-    box.append(project
-      ? emptyState(`项目：${project.name}`, project.remote
+    if (project) {
+      box.append(emptyState(`项目：${project.name}`, project.remote
         ? `项目文件在 ${project.remote.machine || '远程机器'} 的 ${project.remote.display}，Claude 会通过 SSH 操作它们${project.remote.online === false ? '（这台电脑现在离线）' : ''}。同一项目的对话共用服务器上 ${project.dir} 里的 CLAUDE.md 和记忆；右侧“文件”面板显示远程目录。`
-        : `这个对话在项目目录 ${project.dir} 中运行，和同一项目的其他对话共用这里的文件、CLAUDE.md 和记忆。Claude 写的文档可以在右侧“文件”面板里预览。`)
-      : emptyState('有什么可以帮忙的？', '可以发送文字、图片或文件。需要授权的操作，会在对话里请你确认。'));
+        : `这个对话在项目目录 ${project.dir} 中运行，和同一项目的其他对话共用这里的文件、CLAUDE.md 和记忆。Claude 写的文档可以在右侧“文件”面板里预览。`));
+    } else {
+      const wrap = emptyState('有什么可以帮忙的？', '发送文字、图片或文件开始对话；也可以直接问我平台功能或让我帮你定制界面。');
+      wrap.append(buildEmptyStarters());
+      box.append(wrap);
+    }
     return;
   }
   // Long chats: only the newest messages are built; older ones on demand (scroll up / button).
@@ -2291,15 +2303,19 @@ ui.composer.addEventListener('drop', (e) => {
 });
 ui.attachBtn.addEventListener('click', () => openPlusMenu(ui.attachBtn));
 $('perm-chip').addEventListener('click', () => openSettings());
+const doLogout = async () => {
+  try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* already logged out */ }
+  showLogin();
+};
+const askAiPrompt = (text) => {
+  if (state.conv?.id || isLive()) newChat(null);
+  setComposer(text);
+  send();
+};
 initCenter({
   api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
   open: { tasks: openTasks, monitor: openMonitor, settings: openSettings },
   prefs: () => state.prefs || {}, getTheme, setTheme,
-  // Asked and confirmed by the center, which has closed itself without re-reading /api/center.
-  logout: async () => {
-    try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* already logged out */ }
-    showLogin();
-  },
 });
 initResizers();
 initFiles({
@@ -2333,8 +2349,15 @@ initSide({
 });
 const PANELS = { files: openFiles, terminal: openTerminal, browser: openBrowser, side: openSide };
 for (const b of document.querySelectorAll('.panel-tab[data-panel]')) b.addEventListener('click', () => PANELS[b.dataset.panel]());
+initUiPrefs({
+  api, toast, openMenu, isAuthed: () => authed,
+  sideSupported: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
+  openPanel: PANELS, openCustomizer: () => openSettings('ui'), askAi: askAiPrompt,
+});
+onUiConfigChange(() => { if (!state.conv || visiblePath().length === 0) renderMessages(); });
 initExtras({
   api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openFiles, openTerminal, openSide, pickFiles, setComposer, sendCommand,
+  getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt,
   input: () => ui.input,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, live: isLive() } : null),
   models: () => modelsOf(),

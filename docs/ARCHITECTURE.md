@@ -155,8 +155,11 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   the reader's `<iframe sandbox="allow-same-origin">` with `CSP: sandbox allow-same-origin;
   default-src 'none'` and `X-Frame-Options: SAMEORIGIN`: no script, no network. Host paths go
   through `src/hostfiles.js`: real path, then refused if any part is a secret file or hidden
-  folder (as in projects) or it lies under the config or data dir, `~/.ssh`, `~/.claude`, the
-  Claude account dirs, browser profiles, `~/.config/gh`, `/proc`, `/sys`, `/dev`, `/run`, `/root`.
+  folder (as in projects, plus `.system_generated`) or it lies under the config or data dir,
+  `~/.ssh`, `~/.claude`, the Claude/Gemini account dirs, browser profiles, `~/.config/gh`,
+  `/proc`, `/sys`, `/dev`, `/run`, `/root` — with a symlink-safe carve-out for Antigravity
+  artifact workspaces (`antigravity-cli/brain`, `antigravity/brain`) so agent-generated diagrams
+  and reports render inline without exposing adjacent OAuth tokens.
 - **Images in replies** (`public/markdown.js`, `replyMarkdownOptions` in `public/app.js`):
   `![alt](src "title")` renders inline (a paragraph of only images becomes a figure row with
   captions; every image opens the swipeable viewer). `src` resolves to the reply's saved copy
@@ -177,9 +180,16 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   (`<data>/remote-images`, LRU, 300 MB / 3000 files). `AW_REMOTE_IMAGES_FAKE_IP=1` also allows
   198.18.0.0/15 for hosts behind a fake-ip DNS proxy. 用量与设置 → 外链图片 (`prefs.remoteImages`,
   `auto` or `click`) decides whether the page loads them right away or after a tap.
-- **Static files**: ETag (size + mtime) with 304s, gzip for text (cached per version),
-  `Cache-Control: immutable` under `vendor/`. The pdf.js worker alone gets
+- **Static files**: ETag (size + mtime) with 304s, async Brotli (`br`) and gzip for text (cached per version),
+  signature-cached `index.html` importmap builder, and `Cache-Control: immutable` under `vendor/`. The pdf.js worker alone gets
   `script-src 'self' 'wasm-unsafe-eval'` for its image decoders; the page's CSP is unchanged.
+- **Adaptive UI & conversational customization** (`src/ui-config.js`, `src/events.js`, `public/ui-prefs.js`, `public/ui-customizer.js`, `public/ui.css`):
+  declarative UI configuration stored in `<dataDir>/ui-config.json` (`GET/PUT /api/ui-config`, `POST /api/ui-config/reset`, `GET /api/capabilities`)
+  with three presets (`simple`, `standard`, `pro`), minimalist topbar folding (`collapsed` / `icons` / `labeled`),
+  desktop-only CSS hover tooltips (`@media (hover: hover) and (pointer: fine)`), per-module visibility toggles across every surface,
+  and safe sign-out placed at the bottom of `用量与设置`. Exposed to AI runs via `assistant-tasks` MCP tools
+  (`get_platform_capabilities`, `get_ui_config`, `update_ui_config`, `reset_ui_config`); updates broadcast live over `GET /api/events` (SSE) to all open tabs.
+- **Process tree hygiene** (`src/proc.js`): local POSIX CLI children (`claude`, `agy acp` + worker, `codex app-server`) spawn in isolated process groups and tear down via group `SIGTERM` -> `.unref()` `SIGKILL`. Stopped/errored Gemini or Codex tip turns start fresh with visible branch history rather than resuming an uncommitted session.
 - **Terminal panel** (`src/terminal.js`, `public/terminal.js`): the owner's command line per
   root (a project or `default`), `POST /api/terminal/<root>/{run,input,stop,clear}` and
   `GET /api/terminal/<root>[/events]` (SSE: a snapshot, then `start` / `out` / `end`). One

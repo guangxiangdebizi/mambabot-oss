@@ -113,7 +113,7 @@ export function closeFiles({ focus = true } = {}) {
   document.body.classList.remove('bp-open');
   setWide(false);
   ui.chip.setAttribute('aria-expanded', 'false');
-  if (focus) ui.chip.focus();
+  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
 }
 
 async function fetchDir(path) {
@@ -252,7 +252,7 @@ function renderRoot() {
   ui.rootDir.textContent = st.dir ? `‎${st.dir}‎` : '';
   ui.rootDir.title = st.dir;
   const label = st.key && st.key !== 'default' ? `文件：${st.name}` : '文件';
-  ui.chip.title = label;
+  ui.chip.dataset.tip = label;
   ui.chip.setAttribute('aria-label', `${label}（打开文件面板）`);
 }
 

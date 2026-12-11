@@ -6,6 +6,8 @@ import { openMonitor } from './monitor.js';
 import { openCenter } from './center.js';
 import { el } from './dom.js';
 import { initTasks, openTasks, stopTasksPoll, whenInZone as when } from './tasks.js';
+import { isModuleEnabled } from './ui-prefs.js';
+import { logoutSafeSection, uiCustomizerSection } from './ui-customizer.js';
 
 export { openTasks };
 
@@ -65,16 +67,13 @@ function pillDotLevel(r) {
   return cached ? 'ok' : 'unknown';
 }
 
-export function openSettings() {
+export function openSettings(focus = null) {
   const dlg = $('settings-dialog');
-  const firstOpen = !dlg.open;
-  if (firstOpen) {
-    dlg.showModal();
-    machinesSec = null;
-  }
+  if (!dlg.open) { dlg.showModal(); machinesSec = null; }
   settings.runtime = h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   buildSettingsLayout();
   loadAccount(false, settings.runtime);
+  if (focus === 'ui') $('settings-ui-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 async function loadAccount(force, targetRuntime = settings.runtime) {
@@ -153,17 +152,9 @@ function buildSettingsLayout() {
   machinesSec ||= machinesSection(section);
 
   body.append(
-    settings.claudeSlot,
-    settings.usageSlot,
-    permissionSection(),
-    remoteImagesSection(),
-    runSection(),
-    notifySection(),
-    machinesSec,
-    switchSlot,
-    settings.acctSlot,
-    sharesSlot,
-    settings.aboutSlot,
+    settings.claudeSlot, settings.usageSlot, uiCustomizerSection(section, h), permissionSection(),
+    remoteImagesSection(), runSection(), notifySection(), machinesSec, switchSlot,
+    settings.acctSlot, sharesSlot, settings.aboutSlot, logoutSafeSection(section, h),
   );
   renderProviders(settings.claudeSlot);
   renderDynamicSettings();
@@ -877,17 +868,19 @@ const WEB_COMMANDS = [
   { name: 'clear', description: '开始新对话（网页端每个对话的上下文相互独立）', run: () => h.newChat() },
   { name: 'model', description: '选择模型和推理强度', run: () => h.openModelPop() },
   { name: 'effort', description: '调整推理强度', run: () => h.openModelPop() },
-  { name: 'btw', argumentHint: '<问题>', description: '旁路提问：在右侧“提问”面板马上回答，不打断正在进行的任务，也不进入对话上下文', needs: 'btw', run: () => h.setComposer('/btw ') },
+  { name: 'btw', argumentHint: '<问题>', description: '旁路提问：在右侧“提问”面板马上回答，不打断正在进行的任务，也不进入对话上下文', needs: 'btw', mod: 'side', run: () => h.setComposer('/btw ') },
   { name: 'compact', description: '压缩当前对话的上下文（总结较早的内容，释放空间）', needs: 'compact', run: () => h.sendCommand('/compact') },
   { name: 'status', description: '查看上下文占用、最大上下文和本对话花费', run: () => openStatus() },
   { name: 'context', description: '同 /status：上下文占用明细', needs: 'context', run: () => openStatus() },
   { name: 'cost', description: '同 /status：本对话花费', run: () => openStatus() },
   { name: 'usage', description: '查看各服务用量、重置时间和账号', run: () => openSettings() },
-  { name: 'tasks', description: '查看和管理定时任务', run: () => openTasks() },
-  { name: 'todo', description: '打开待办清单（用户中心）', run: () => openCenter('todos') },
-  { name: 'today', description: '打开今天的每日任务（用户中心）', run: () => openCenter('daily') },
+  { name: 'ui', description: '自定义界面布局、极简/专业预设与功能模块开关', run: () => openSettings('ui') },
+  { name: 'help', description: '向 AI 询问 MambaBot 的全部功能与定制方式', run: () => h.askAi?.('介绍一下 MambaBot 当前有哪些功能，以及怎么帮你定制界面布局') },
+  { name: 'tasks', description: '查看和管理定时任务', mod: 'tasks', run: () => openTasks() },
+  { name: 'todo', description: '打开待办清单（用户中心）', mod: 'todos', run: () => openCenter('todos') },
+  { name: 'today', description: '打开今天的每日任务（用户中心）', mod: 'daily', run: () => openCenter('daily') },
   { name: 'rename', description: '重命名当前对话', run: () => h.renameCurrent() },
-  { name: 'browser', description: '打开云端浏览器面板', run: () => h.openBrowser() },
+  { name: 'browser', description: '打开云端浏览器面板', mod: 'browser', run: () => h.openBrowser() },
   { name: 'upload', description: '上传文件或图片', run: () => h.pickFiles() },
 ];
 
@@ -916,7 +909,7 @@ async function loadCommands() {
 
 function allCommands() {
   const features = h.currentRuntime()?.features;
-  const webCommands = WEB_COMMANDS.filter((c) => !c.needs || !features || features[c.needs]);
+  const webCommands = WEB_COMMANDS.filter((c) => (!c.needs || !features || features[c.needs]) && (!c.mod || isModuleEnabled(c.mod)));
   const web = new Set(WEB_COMMANDS.map((c) => c.name));
   const cli = (palette.cli || []).filter((c) => !HIDDEN.has(c.name) && !web.has(c.name));
   return [...webCommands.map((c) => ({ ...c, web: true })), ...cli];
@@ -1004,19 +997,21 @@ function onKeydown(e) {
 /* ================= "+" menu ================= */
 
 export function openPlusMenu(anchor) {
-  h.openMenu(anchor, [
+  const items = [
     { icon: 'file', label: '上传文件或图片', run: () => h.pickFiles() },
     { icon: 'slash', label: '指令', run: () => h.setComposer('/') },
-    { icon: 'folder', label: '文件', run: () => h.openFiles() },
-    { icon: 'terminal', label: '终端', run: () => h.openTerminal() },
-    { icon: 'globe', label: '浏览器', run: () => h.openBrowser() },
-    { icon: 'question', label: '旁路提问', run: () => h.openSide() },
-    { icon: 'user', label: '用户中心：每日任务与待办', run: () => openCenter() },
-    { icon: 'clock', label: '定时任务', run: () => openTasks() },
-    { icon: 'monitor', label: '设备监控', run: () => openMonitor() },
+    { icon: 'folder', label: '文件', mod: 'files', run: () => h.openFiles() },
+    { icon: 'terminal', label: '终端', mod: 'terminal', run: () => h.openTerminal() },
+    { icon: 'globe', label: '浏览器', mod: 'browser', run: () => h.openBrowser() },
+    { icon: 'question', label: '旁路提问', mod: 'side', run: () => h.openSide() },
+    { icon: 'user', label: '用户中心', show: isModuleEnabled('daily') || isModuleEnabled('todos'), run: () => openCenter() },
+    { icon: 'clock', label: '定时任务', mod: 'tasks', run: () => openTasks() },
+    { icon: 'monitor', label: '设备监控', mod: 'monitor', run: () => openMonitor() },
     { icon: 'collapse', label: '上下文与花费', run: () => openStatus() },
+    { icon: 'sliders', label: '界面与布局', run: () => openSettings('ui') },
     { icon: 'gauge', label: '用量与设置', run: () => openSettings() },
-  ]);
+  ].filter((x) => (!x.mod || isModuleEnabled(x.mod)) && x.show !== false);
+  h.openMenu(anchor, items);
 }
 
 /* ================= wiring ================= */

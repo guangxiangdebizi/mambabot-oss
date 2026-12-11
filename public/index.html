@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/center.css">
   <link rel="stylesheet" href="/picker.css">
+  <link rel="stylesheet" href="/ui.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -36,6 +37,8 @@
   <link rel="modulepreload" href="/dialog-nav.js">
   <link rel="modulepreload" href="/daily.js">
   <link rel="modulepreload" href="/todolist.js">
+  <link rel="modulepreload" href="/ui-prefs.js">
+  <link rel="modulepreload" href="/ui-customizer.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -56,8 +59,8 @@
   <div id="app-view" class="app" hidden>
     <aside id="sidebar" class="sidebar" aria-label="侧边栏">
       <div class="sb-head">
-        <button id="sb-collapse" type="button" class="icon-btn" aria-label="收起侧边栏" data-tip="收起侧边栏" data-icon="sidebar"></button>
-        <button id="sb-new" type="button" class="icon-btn" aria-label="新对话" data-tip="新对话" data-icon="compose"></button>
+        <button id="sb-collapse" type="button" class="icon-btn" aria-label="收起侧边栏" data-tip="收起侧边栏" data-tip-pos="bottom" data-tip-align="start" data-icon="sidebar"></button>
+        <button id="sb-new" type="button" class="icon-btn" aria-label="新对话" data-tip="新对话" data-tip-pos="bottom" data-tip-align="end" data-icon="compose"></button>
       </div>
       <div class="sb-actions">
         <button id="new-chat" type="button" class="sb-row" data-icon-lead="compose"><span>新对话</span></button>
@@ -84,8 +87,8 @@
 
     <section class="chat" aria-label="对话">
       <header class="topbar">
-        <button id="menu" type="button" class="icon-btn menu-btn" aria-label="打开侧边栏" aria-controls="sidebar" aria-expanded="false" data-icon="sidebar"></button>
-        <button id="top-new" type="button" class="icon-btn top-new" aria-label="新对话" data-icon="compose"></button>
+        <button id="menu" type="button" class="icon-btn menu-btn" aria-label="打开侧边栏" aria-controls="sidebar" aria-expanded="false" data-tip="展开侧边栏" data-tip-pos="bottom" data-tip-align="start" data-icon="sidebar"></button>
+        <button id="top-new" type="button" class="icon-btn top-new" aria-label="新对话" data-tip="新对话" data-tip-pos="bottom" data-icon="compose"></button>
         <button id="model-btn" type="button" class="model-btn" aria-haspopup="dialog" aria-controls="model-pop" aria-expanded="false">
           <span id="model-btn-name" class="model-btn-name">选择模型</span>
           <span id="model-btn-effort" class="model-btn-effort"></span>
@@ -94,19 +97,24 @@
         <button id="proj-chip" type="button" class="proj-chip" hidden><span data-icon="folder" aria-hidden="true"></span><span id="proj-chip-name" class="proj-chip-name"></span></button>
         <h1 id="chat-title" class="chat-title sr-only">新对话</h1>
         <div class="topbar-spacer"></div>
-        <button id="side-btn" type="button" class="top-chip" aria-controls="side-panel" aria-expanded="false" hidden>
-          <span data-icon="question" aria-hidden="true"></span><span class="top-chip-text">提问</span><span id="side-dot" class="dot" hidden></span>
+        <div id="topbar-tools" class="topbar-tools">
+          <button id="side-btn" type="button" class="top-chip" data-tool="side" data-tip="旁路提问" data-tip-pos="bottom" aria-label="旁路提问" aria-controls="side-panel" aria-expanded="false" hidden>
+            <span data-icon="question" aria-hidden="true"></span><span class="top-chip-text">提问</span><span id="side-dot" class="dot" hidden></span>
+          </button>
+          <button id="files-btn" type="button" class="top-chip" data-tool="files" data-tip="文件与阅读器" data-tip-pos="bottom" aria-label="文件与阅读器" aria-controls="files-panel" aria-expanded="false">
+            <span data-icon="folder" aria-hidden="true"></span><span id="files-btn-text" class="top-chip-text">文件</span>
+          </button>
+          <button id="term-btn" type="button" class="top-chip" data-tool="terminal" data-tip="终端" data-tip-pos="bottom" aria-label="终端" aria-controls="term-panel" aria-expanded="false">
+            <span data-icon="terminal" aria-hidden="true"></span><span class="top-chip-text">终端</span><span id="term-dot" class="dot" hidden></span>
+          </button>
+          <button id="browser-btn" type="button" class="top-chip" data-tool="browser" data-tip="云端浏览器" data-tip-pos="bottom" aria-label="云端浏览器" aria-controls="browser-panel" aria-expanded="false">
+            <span data-icon="globe" aria-hidden="true"></span><span class="top-chip-text">浏览器</span><span id="browser-dot" class="dot" hidden></span>
+          </button>
+        </div>
+        <button id="workspace-btn" type="button" class="icon-btn ws-trigger" aria-label="工具面板" aria-haspopup="menu" aria-expanded="false" data-tip="工具面板" data-tip-pos="bottom" data-tip-align="end" data-icon="panels">
+          <span id="workspace-dot" class="ws-dot" hidden></span>
         </button>
-        <button id="files-btn" type="button" class="top-chip" aria-controls="files-panel" aria-expanded="false">
-          <span data-icon="folder" aria-hidden="true"></span><span id="files-btn-text" class="top-chip-text">文件</span>
-        </button>
-        <button id="term-btn" type="button" class="top-chip" aria-controls="term-panel" aria-expanded="false">
-          <span data-icon="terminal" aria-hidden="true"></span><span class="top-chip-text">终端</span><span id="term-dot" class="dot" hidden></span>
-        </button>
-        <button id="browser-btn" type="button" class="top-chip" aria-controls="browser-panel" aria-expanded="false">
-          <span data-icon="globe" aria-hidden="true"></span><span class="top-chip-text">浏览器</span><span id="browser-dot" class="dot" hidden></span>
-        </button>
-        <button id="conv-menu-btn" type="button" class="icon-btn" aria-label="对话选项" aria-haspopup="menu" data-icon="more" hidden></button>
+        <button id="conv-menu-btn" type="button" class="icon-btn" aria-label="对话选项" aria-haspopup="menu" data-tip="对话选项" data-tip-pos="bottom" data-tip-align="end" data-icon="more" hidden></button>
       </header>
 
       <div id="banner" class="banner" role="status" hidden></div>
@@ -123,7 +131,7 @@
           <label for="input" class="sr-only">消息</label>
           <textarea id="input" rows="1" placeholder="给 MambaBot 发消息" autocomplete="off" enterkeyhint="send"></textarea>
           <div class="composer-bar">
-            <button id="attach-btn" type="button" class="icon-btn round" aria-label="更多功能：上传、指令、浏览器、定时任务、用量" aria-haspopup="menu" aria-expanded="false" data-tip="上传、指令、浏览器、定时任务、用量" data-icon="plus"></button>
+            <button id="attach-btn" type="button" class="icon-btn round" aria-label="更多功能" aria-haspopup="menu" aria-expanded="false" data-tip="附件与工具" data-tip-align="start" data-icon="plus"></button>
             <input id="file-input" type="file" multiple hidden>
             <span id="composer-model" class="composer-model" aria-live="polite"></span>
             <button id="perm-chip" type="button" class="perm-chip" hidden></button>
@@ -137,7 +145,7 @@
           </div>
         </form>
         <p id="composer-error" class="composer-error" role="alert" hidden></p>
-        <p class="composer-hint">Enter 发送，Shift + Enter 换行；/btw 或右上角“提问”可旁路提问，选中回复里的文字可以引用。回复可能有误，请核对重要信息。</p>
+        <p class="composer-hint">Enter 发送，Shift + Enter 换行 · 回复可能有误，请核对重要信息。</p>
       </div>
     </section>
 

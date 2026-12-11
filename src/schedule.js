@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { runtimeId } from './runtimes.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
+import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-config.js';
 
 // Scheduled tasks owned by this app. Claude Code's own CronCreate lives only as long as one
 // CLI process, and every web reply is its own short-lived process, so tasks are kept here:
@@ -399,6 +400,7 @@ export class TaskMcp {
       case 'delete_scheduled_task': await s.remove(String(args.id || '')); return { deleted: args.id };
       default:
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
+        if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);
         throw new Error(`未知工具 ${name}`);
     }
   }
@@ -414,10 +416,10 @@ export class TaskMcp {
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: TASK_SERVER, version: '1.0.0' },
-          instructions: '所有者在 assistant-web 网页里的定时任务和待办清单。定时任务用这些工具查看和修改，不要用 CronCreate 或系统 crontab；待办（没有日期，只有完成/未完成）用 list_todos、add_todo、update_todo、delete_todo。',
+          instructions: '所有者在 assistant-web 网页里的定时任务、待办清单与界面布局配置。定时任务用这些工具查看和修改，不要用 CronCreate 或系统 crontab；待办用 list_todos/add_todo/update_todo/delete_todo；查询平台功能或帮用户自定义界面布局与模块开关用 get_platform_capabilities/get_ui_config/update_ui_config/reset_ui_config（修改会实时推送到网页生效）。',
         })];
       case 'ping': return [200, reply({})];
-      case 'tools/list': return [200, reply({ tools: this.todos ? [...TOOLS, ...TODO_TOOLS] : TOOLS })];
+      case 'tools/list': return [200, reply({ tools: [...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.ui ? UI_TOOLS : [])] })];
       case 'tools/call':
         try {
           const out = await this.call(msg.params?.name, msg.params?.arguments || {}, runId);

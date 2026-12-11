@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { closeChildTree, managedSpawnOptions } from './proc.js';
 import { StreamTranslator } from './stream.js';
 import { historyText } from './gemini.js';
 import { pathTo } from './store.js';
@@ -74,6 +75,7 @@ export function codexPermissions(mode = 'manual', { noSandbox = false } = {}) {
 export function codexThreadPlan(conv, parentId, machine = null) {
   const prior = pathTo(conv, parentId).filter(m => m.role === 'assistant').at(-1);
   if (prior?.provider !== 'codex' || !prior.codexPersistent || !prior.codexThreadId) return { mode: 'new' };
+  if (prior.status && prior.status !== 'done') return { mode: 'new' };
   // Threads live in the CODEX_HOME of the computer that ran them (remote-runtimes.js).
   if ((prior.machine || null) !== (machine || null)) return { mode: 'new' };
   if (conv.tips?.[`codex:${prior.codexThreadId}`] === prior.id) return { mode: 'resume', threadId: prior.codexThreadId };
@@ -104,7 +106,7 @@ export class CodexClient {
       this.child = cfg.codexSpawn(cfg.codexBin, ['app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     } else {
       const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
-      this.child = spawn(cfg.codexBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      this.child = spawn(cfg.codexBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
     }
     this.pending = new Map(); this.serverRequests = new Set(); this.serial = 0; this.stderr = '';
     this.child.stdin.on('error', () => {});
@@ -202,11 +204,7 @@ export class CodexClient {
     if (this.closing) return this.closing;
     this.closed = true; this.fail(new Error('Codex CLI 连接已关闭'));
     if (this.exited) return Promise.resolve();
-    this.closing = new Promise(resolve => {
-      const timer = setTimeout(() => this.child.kill('SIGKILL'), 3000);
-      this.child.once('close', () => { clearTimeout(timer); resolve(); });
-      this.child.stdin.end(); this.child.kill('SIGTERM');
-    });
+    this.closing = closeChildTree(this.child, { graceMs: 3000 });
     return this.closing;
   }
 }

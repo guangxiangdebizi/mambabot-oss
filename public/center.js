@@ -22,6 +22,7 @@ import { icon } from './icons.js';
 import { el } from './dom.js';
 import { openFrom } from './dialog-nav.js';
 import { GROUPS, MODULES, arrange, readPrefs } from './center-modules.js';
+import { isModuleEnabled, onUiConfigChange } from './ui-prefs.js';
 
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 5 * 60 * 1000;
@@ -89,15 +90,12 @@ function go(m) {
   });
 }
 
-async function logout() {
-  if (!(await h.confirm('退出登录？', '退出后需要重新输入登录密钥才能继续使用。', '退出登录', true))) return;
-  // No GET /api/center on the way out: the close below must not race POST /api/logout.
-  center.leaving = true;
+function customize() {
   if (dlg.open) dlg.close();
-  try { await h.logout(); } finally { center.leaving = false; }
+  h.open?.settings?.('ui');
 }
 
-const ACTIONS = { logout };
+const ACTIONS = { customize };
 
 /** Counts the panels report themselves (today's progress, open todos). */
 function setCount(tab, text) {
@@ -115,21 +113,32 @@ function flash(text, tone = 'error') {
   center.flashTimer = setTimeout(() => { n.hidden = true; }, 3500);
 }
 
+function isMinimalCenter() {
+  return !['daily', 'todos', 'tasks', 'monitor'].some((id) => isModuleEnabled(id));
+}
+
 function summaryText(s) {
+  if (isMinimalCenter()) return '外观、模型与界面定制';
   const parts = [];
-  const d = s.daily;
-  if (d && !d.error) {
+  const d = s?.daily;
+  if (isModuleEnabled('daily') && d && !d.error) {
     if (!d.planned) parts.push('今日未排');
     else if (d.total && d.done >= d.total) parts.push('今日已全部完成');
     else parts.push(`今日 ${d.done}/${d.total}`);
   }
-  if (s.todos) parts.push(s.todos.open ? `待办 ${s.todos.open}` : '待办已清空');
-  return parts.join(' · ') || '待办、定时任务和设置';
+  if (isModuleEnabled('todos') && s?.todos) parts.push(s.todos.open ? `待办 ${s.todos.open}` : '待办已清空');
+  return parts.join(' · ') || '系统工具与设置';
+}
+
+function updateSidebarEntry() {
+  const titleEl = $('open-center')?.querySelector('.uc-entry-title');
+  if (titleEl) titleEl.textContent = isMinimalCenter() ? '设置与外观' : '用户中心';
+  $('uc-entry-sub').textContent = summaryText(center.summary);
 }
 
 function applySummary(s) {
   center.summary = s;
-  $('uc-entry-sub').textContent = summaryText(s);
+  updateSidebarEntry();
   if (!dlg.open) return;
   if (modules().some((m) => m.id === center.tab)) render();
   else setTab(center.tab); // 每日任务 went away: fall back to the first panel
@@ -161,6 +170,7 @@ async function loadFacts() {
 export function openCenter(tab) {
   h.closeDrawer();
   center.prefs = readPrefs();
+  if (!tab && isMinimalCenter()) { h.open?.settings?.(); return; }
   if (!dlg.open) { center.active = null; dlg.showModal(); }
   setTab(tab || center.prefs.defaultTab || center.tab);
   refreshCenter();
@@ -334,7 +344,10 @@ function render() {
     renderCompact(mods, f);
   }
   const tab = mods.find((m) => m.id === center.tab);
+  const panels = mods.filter((m) => m.kind === 'panel');
   $('center-title').textContent = wide && tab ? tab.title : '用户中心';
+  const bodyEl = dlg.querySelector('.uc-body');
+  if (bodyEl) bodyEl.hidden = panels.length === 0;
   for (const m of MODULES) {
     if (m.kind !== 'panel') continue;
     const p = $(m.panel);
@@ -391,9 +404,11 @@ export function initCenter(hooks) {
   });
   $('uc-tabs').addEventListener('keydown', tabKeys);
   $('uc-nav').addEventListener('keydown', navKeys);
-  const relayout = () => { if (dlg.open) render(); };
+  const relayout = () => { center.prefs = readPrefs(); updateSidebarEntry(); if (dlg.open) render(); };
   WIDE.addEventListener('change', relayout);
   FINE.addEventListener('change', relayout);
+  onUiConfigChange(relayout);
+  updateSidebarEntry();
   render();
 
   clearInterval(center.timer);

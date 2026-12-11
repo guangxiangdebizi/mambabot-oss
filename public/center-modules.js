@@ -17,6 +17,7 @@
 // The owner's own arrangement comes from readPrefs(): order, hidden modules, the default tab and
 // a forced layout. There is no settings UI yet; a future one only writes PREFS_KEY.
 import { whenInZone } from './tasks.js';
+import { getUiConfig, readLegacyCenterPrefs } from './ui-prefs.js';
 
 const PERM = { manual: '逐条确认', acceptEdits: '自动改文件', auto: '自动判断', bypassPermissions: '完全放行' };
 
@@ -76,24 +77,29 @@ export const MODULES = [
   {
     id: 'settings', title: '用量与设置', icon: 'settings', group: 'tools', kind: 'dialog', dialog: 'settings-dialog', open: 'settings',
     status: (f) => { const m = f.prefs?.permissionMode || 'auto'; return `权限 · ${PERM[m] || m}`; },
+    required: true,
   },
   { id: 'theme', title: '外观主题', icon: 'theme', group: 'account', kind: 'action', action: 'theme' },
-  { id: 'logout', title: '退出登录', icon: 'logout', group: 'account', kind: 'action', action: 'logout', danger: true, required: true },
+  { id: 'customize', title: '界面布局', icon: 'sliders', group: 'account', kind: 'action', action: 'customize' },
 ];
 
 export const PREFS_KEY = 'aw.ucPrefs';
 
 /**
- * The owner's arrangement of the center, per device:
- * { order?: [module ids], hidden?: [module ids], defaultTab?: 'daily'|'todos', layout?: 'auto'|'wide'|'compact' }
+ * The owner's arrangement of the center: merges server-synced uiConfig (from Settings or AI)
+ * with any per-device localStorage override (`aw.ucPrefs`).
  */
 export function readPrefs() {
-  try {
-    const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
-    return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
-  } catch {
-    return {};
+  const ui = getUiConfig();
+  const legacy = readLegacyCenterPrefs();
+  const hidden = new Set(Array.isArray(legacy.hidden) ? legacy.hidden : []);
+  for (const id of ['daily', 'todos', 'tasks', 'monitor']) {
+    if (ui.modules?.[id] === false) hidden.add(id);
   }
+  const order = Array.isArray(legacy.order) && legacy.order.length ? legacy.order : (ui.center?.order || []);
+  const defaultTab = legacy.defaultTab || (ui.center?.defaultTab && ui.center.defaultTab !== 'auto' ? ui.center.defaultTab : undefined);
+  const layout = legacy.layout || ui.center?.layout || 'auto';
+  return { order, hidden: [...hidden], defaultTab, layout };
 }
 
 /** The modules in the owner's order, without the ones they hid (groups keep their own place). */

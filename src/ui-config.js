@@ -1,0 +1,419 @@
+// Declarative UI configuration schema, presets, platform capability manifest, and MCP tools.
+// Single source of truth shared between the Settings UI, /api/ui-config, /api/capabilities,
+// and the AI assistant's conversational UI customization tools.
+import { join } from 'node:path';
+import { readJson, writeJsonAtomic } from './fsutil.js';
+
+export const UI_PRESET_IDS = ['simple', 'standard', 'pro'];
+export const TOPBAR_STYLES = ['collapsed', 'icons', 'labeled'];
+export const TOPBAR_TOOLS = ['files', 'terminal', 'browser', 'side'];
+export const DENSITIES = ['compact', 'comfortable', 'spacious'];
+export const CHAT_WIDTHS = ['narrow', 'normal', 'wide', 'full'];
+export const CENTER_LAYOUTS = ['auto', 'wide', 'compact'];
+export const CENTER_TABS = ['auto', 'daily', 'todos'];
+export const CENTER_ORDER_IDS = ['daily', 'todos', 'tasks', 'monitor', 'settings'];
+
+export const MODULE_DEFS = [
+  {
+    id: 'files', title: '文件与阅读器', category: 'workspace',
+    description: '浏览项目与远程机器目录，直接在网页中阅读 PDF、Word、Excel、PPT、代码、Jupyter 和音视频',
+  },
+  {
+    id: 'terminal', title: '终端面板', category: 'workspace',
+    description: '在网页里直接运行命令，并实时查看 AI 执行过的命令行与输出',
+  },
+  {
+    id: 'browser', title: '云端浏览器', category: 'workspace', requires: 'browser',
+    description: '实时观看并接管服务器上的真实浏览器，完成扫码登录与人机验证',
+  },
+  {
+    id: 'side', title: '旁路提问 (/btw)', category: 'workspace',
+    description: '回复进行中随时在右侧插话提问，不打断主线任务、不污染主对话上下文',
+  },
+  {
+    id: 'daily', title: '每日任务', category: 'center', requires: 'planner',
+    description: '按时间块查看今日计划、逐项打卡与添加备注（需服务器配置规划服务）',
+  },
+  {
+    id: 'todos', title: '待办清单', category: 'center',
+    description: '永不过期的长期 Todo List，支持拖拽排序，AI 也可在对话中帮你记录和更新待办',
+  },
+  {
+    id: 'tasks', title: '定时任务', category: 'center',
+    description: '按 cron 日程自动执行周期性 AI 任务，每个任务固定自己的 AI 服务和模型',
+  },
+  {
+    id: 'monitor', title: '设备监控', category: 'center', requires: 'monitor',
+    description: '查看本机与多台 SSH 电脑的在线状态和正在运行的 AI 工具进程',
+  },
+];
+
+export const MODULE_IDS = MODULE_DEFS.map((m) => m.id);
+
+export const PRESET_META = {
+  simple: {
+    id: 'simple', name: '极简对话',
+    summary: '像纯粹的聊天窗口一样干净：隐藏终端、浏览器、待办、定时任务和设备监控等进阶模块，右上角折叠成单一按钮，聚焦对话与文件阅读。',
+  },
+  standard: {
+    id: 'standard', name: '标准工作台',
+    summary: '默认人体工学布局：开启全部已配置功能，右上角 4 个工具折叠为一个简洁图标按钮（悬停显字），兼顾清爽观感与完整能力。',
+  },
+  pro: {
+    id: 'pro', name: '专业极客',
+    summary: '高密度宽屏工作台：右上角以纯图标常驻全部面板（悬停显字）、紧凑间距、宽对话栏与桌面双栏用户中心，适合高频多任务操作。',
+  },
+};
+
+export const UI_PRESETS = {
+  simple: {
+    preset: 'simple',
+    density: 'comfortable',
+    topbar: { style: 'collapsed', pinned: [] },
+    modules: {
+      files: true, terminal: false, browser: false, side: false,
+      daily: false, todos: false, tasks: false, monitor: false,
+    },
+    center: { layout: 'auto', defaultTab: 'auto', order: [] },
+    sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true },
+    composer: { showPermChip: false, showModelLabel: false, showHint: false, showStarters: true },
+    chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
+  },
+  standard: {
+    preset: 'standard',
+    density: 'comfortable',
+    topbar: { style: 'collapsed', pinned: [] },
+    modules: {
+      files: true, terminal: true, browser: true, side: true,
+      daily: true, todos: true, tasks: true, monitor: true,
+    },
+    center: { layout: 'auto', defaultTab: 'auto', order: [] },
+    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
+    composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
+    chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+  },
+  pro: {
+    preset: 'pro',
+    density: 'compact',
+    topbar: { style: 'icons', pinned: ['files', 'terminal', 'browser', 'side'] },
+    modules: {
+      files: true, terminal: true, browser: true, side: true,
+      daily: true, todos: true, tasks: true, monitor: true,
+    },
+    center: { layout: 'wide', defaultTab: 'auto', order: [] },
+    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
+    composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: false },
+    chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+  },
+};
+
+export class UiConfigError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const clone = (v) => structuredClone(v);
+const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+export function defaultUiConfig() {
+  return clone(UI_PRESETS.standard);
+}
+
+function detectPreset(cfg) {
+  for (const id of UI_PRESET_IDS) {
+    const p = UI_PRESETS[id];
+    const cmp = { ...cfg, preset: id };
+    if (sameJson(cmp, p)) return id;
+  }
+  return 'custom';
+}
+
+function cleanArray(val, allowed, label, strict) {
+  if (!Array.isArray(val)) {
+    if (strict) throw new UiConfigError(400, `${label} 需要是数组`);
+    return null;
+  }
+  const out = [];
+  for (const item of val) {
+    if (typeof item !== 'string' || !allowed.includes(item)) {
+      if (strict) throw new UiConfigError(400, `${label} 包含不支持的项：${String(item)}`);
+      continue;
+    }
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
+}
+
+function cleanEnum(val, allowed, label, strict, fallback) {
+  if (typeof val === 'string' && allowed.includes(val)) return val;
+  if (strict) throw new UiConfigError(400, `${label} 必须是以下之一：${allowed.join(' / ')}`);
+  return fallback;
+}
+
+function cleanBool(val, label, strict, fallback) {
+  if (typeof val === 'boolean') return val;
+  if (strict) throw new UiConfigError(400, `${label} 必须是布尔值`);
+  return fallback;
+}
+
+function applyPatch(base, patch, { strict = false } = {}) {
+  if (!isObj(patch)) {
+    if (strict) throw new UiConfigError(400, '界面配置必须是 JSON 对象');
+    return base;
+  }
+  let next = clone(base);
+  if (patch.preset !== undefined) {
+    if (typeof patch.preset === 'string' && UI_PRESET_IDS.includes(patch.preset)) {
+      next = clone(UI_PRESETS[patch.preset]);
+    } else if (patch.preset !== 'custom' && strict) {
+      throw new UiConfigError(400, `预设必须是 ${UI_PRESET_IDS.join(' / ')} 之一`);
+    }
+  }
+  if (patch.density !== undefined) next.density = cleanEnum(patch.density, DENSITIES, 'density', strict, next.density);
+
+  if (patch.topbar !== undefined) {
+    if (!isObj(patch.topbar)) { if (strict) throw new UiConfigError(400, 'topbar 配置格式错误'); }
+    else {
+      if (patch.topbar.style !== undefined) next.topbar.style = cleanEnum(patch.topbar.style, TOPBAR_STYLES, 'topbar.style', strict, next.topbar.style);
+      if (patch.topbar.pinned !== undefined) {
+        const p = cleanArray(patch.topbar.pinned, TOPBAR_TOOLS, 'topbar.pinned', strict);
+        if (p) next.topbar.pinned = p;
+      }
+    }
+  }
+
+  if (patch.modules !== undefined) {
+    if (!isObj(patch.modules)) { if (strict) throw new UiConfigError(400, 'modules 配置格式错误'); }
+    else {
+      for (const [k, v] of Object.entries(patch.modules)) {
+        if (!MODULE_IDS.includes(k)) {
+          if (strict) throw new UiConfigError(400, `不支持的模块：${k}`);
+          continue;
+        }
+        next.modules[k] = cleanBool(v, `modules.${k}`, strict, next.modules[k]);
+      }
+    }
+  }
+
+  if (patch.center !== undefined) {
+    if (!isObj(patch.center)) { if (strict) throw new UiConfigError(400, 'center 配置格式错误'); }
+    else {
+      if (patch.center.layout !== undefined) next.center.layout = cleanEnum(patch.center.layout, CENTER_LAYOUTS, 'center.layout', strict, next.center.layout);
+      if (patch.center.defaultTab !== undefined) next.center.defaultTab = cleanEnum(patch.center.defaultTab, CENTER_TABS, 'center.defaultTab', strict, next.center.defaultTab);
+      if (patch.center.order !== undefined) {
+        const o = cleanArray(patch.center.order, CENTER_ORDER_IDS, 'center.order', strict);
+        if (o) next.center.order = o;
+      }
+    }
+  }
+
+  if (patch.sidebar !== undefined) {
+    if (!isObj(patch.sidebar)) { if (strict) throw new UiConfigError(400, 'sidebar 配置格式错误'); }
+    else {
+      for (const k of ['defaultCollapsed', 'showProjects', 'showSearch']) {
+        if (patch.sidebar[k] !== undefined) next.sidebar[k] = cleanBool(patch.sidebar[k], `sidebar.${k}`, strict, next.sidebar[k]);
+      }
+    }
+  }
+
+  if (patch.composer !== undefined) {
+    if (!isObj(patch.composer)) { if (strict) throw new UiConfigError(400, 'composer 配置格式错误'); }
+    else {
+      for (const k of ['showPermChip', 'showModelLabel', 'showHint', 'showStarters']) {
+        if (patch.composer[k] !== undefined) next.composer[k] = cleanBool(patch.composer[k], `composer.${k}`, strict, next.composer[k]);
+      }
+    }
+  }
+
+  if (patch.chat !== undefined) {
+    if (!isObj(patch.chat)) { if (strict) throw new UiConfigError(400, 'chat 配置格式错误'); }
+    else {
+      if (patch.chat.width !== undefined) next.chat.width = cleanEnum(patch.chat.width, CHAT_WIDTHS, 'chat.width', strict, next.chat.width);
+      for (const k of ['showTimestamps', 'showModelBadge', 'showToolDetails']) {
+        if (patch.chat[k] !== undefined) next.chat[k] = cleanBool(patch.chat[k], `chat.${k}`, strict, next.chat[k]);
+      }
+    }
+  }
+
+  next.preset = detectPreset(next);
+  return next;
+}
+
+/** Tolerant normalisation for persisted data on disk (missing/unknown fields fall back safely). */
+export function normalizeUiConfig(raw) {
+  return applyPatch(defaultUiConfig(), raw || {}, { strict: false });
+}
+
+/** Strict merge for API and MCP mutations (throws UiConfigError 400 on invalid input). */
+export function mergeUiConfig(current, patch) {
+  return applyPatch(normalizeUiConfig(current), patch, { strict: true });
+}
+
+/** Live server-grounded capability manifest for both the page and AI conversational discovery. */
+export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defaultUiConfig(), version = '' }) {
+  const availability = {
+    browser: Boolean(cfg?.browserEnabled),
+    planner: Boolean(cfg?.plannerUrl),
+    monitor: cfg?.monitorEnabled !== false,
+  };
+  const cfgNorm = normalizeUiConfig(uiConfig);
+  return {
+    platform: {
+      name: 'MambaBot',
+      version,
+      description: '自托管多端自适应 AI 工作台，支持多 AI 服务切换、分支对话、文件阅读、终端、云端浏览器接管、定时任务、待办清单与对话式界面定制。',
+    },
+    serverFeatures: availability,
+    presets: Object.values(PRESET_META),
+    modules: MODULE_DEFS.map((m) => ({
+      id: m.id,
+      title: m.title,
+      category: m.category,
+      description: m.description,
+      serverAvailable: m.requires ? availability[m.requires] : true,
+      enabled: Boolean(cfgNorm.modules[m.id]),
+    })),
+    coreCapabilities: [
+      { id: 'multi-runtime', title: '多 AI 服务与跨电脑运行', description: '可按对话或定时任务独立固定 Claude / Codex / Antigravity 及远程电脑 CLI，互不干扰' },
+      { id: 'branches', title: '消息树与分支编辑', description: '支持编辑任意历史消息、重新生成回复、在多条分支间切换与对比' },
+      { id: 'reader', title: '内置多格式阅读器', description: '直接在线阅读 PDF、Word、Excel、PPT、CSV、Markdown、代码、Jupyter 笔记本与音视频' },
+      { id: 'steer', title: '流式追加与即时打断', description: 'AI 工作时可排队补充要求、快进打断立即发送，或开启旁路提问 (/btw)' },
+      { id: 'conversational-ui', title: '对话式自定义界面', description: '随时用自然语言让 AI 切换极简/标准/专业模式、开关任意模块、调整右上角按钮风格与阅读宽度，实时生效无需刷新' },
+    ],
+    runtimes: runtimes.map((r) => ({ id: r.id, name: r.name, provider: r.provider, available: r.available })),
+    uiConfig: cfgNorm,
+    options: {
+      presets: UI_PRESET_IDS,
+      topbarStyles: TOPBAR_STYLES,
+      topbarTools: TOPBAR_TOOLS,
+      densities: DENSITIES,
+      chatWidths: CHAT_WIDTHS,
+      centerLayouts: CENTER_LAYOUTS,
+      centerTabs: CENTER_TABS,
+    },
+  };
+}
+
+/* ---------------- MCP tools for conversational UI customization ---------------- */
+
+export const UI_TOOLS = [
+  {
+    name: 'get_platform_capabilities',
+    description: '查询 MambaBot 平台当前服务器已启用的真实功能清单、可选界面预设（simple 极简对话 / standard 标准工作台 / pro 专业极客）、全部可开关模块及当前界面配置。用户询问“平台有什么功能”“能怎么自定义界面”时优先调用。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_ui_config',
+    description: '读取用户当前的 MambaBot 界面布局与功能模块配置（预设、右上角工具栏折叠/图标/文字风格、模块开关、密度、对话宽度、侧边栏与输入栏显示项等）。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'update_ui_config',
+    description: '按用户意愿修改 MambaBot 界面布局与功能开关（只传需要改动的字段），修改后立即保存并实时推送到已打开的网页生效（无需刷新）。可先选 preset（simple/standard/pro）再叠加局部微调，也可单独开关任意模块（如关闭 todos/daily/terminal/browser/side/tasks/monitor，或把 topbar.style 设为 collapsed/icons/labeled、把常用工具 pin 到右上角、调整 chat.width / density 等）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        preset: { type: 'string', enum: UI_PRESET_IDS, description: '一键应用预设：simple=极简对话，standard=标准工作台，pro=专业极客' },
+        density: { type: 'string', enum: DENSITIES, description: '界面密度：compact 紧凑 / comfortable 舒适 / spacious 宽松' },
+        topbar: {
+          type: 'object',
+          properties: {
+            style: { type: 'string', enum: TOPBAR_STYLES, description: '右上角工具栏风格：collapsed 折叠成一个按钮 / icons 纯图标悬停显字 / labeled 图标+文字' },
+            pinned: { type: 'array', items: { type: 'string', enum: TOPBAR_TOOLS }, description: '常驻右上角的面板 id（files/terminal/browser/side）' },
+          },
+          additionalProperties: false,
+        },
+        modules: {
+          type: 'object',
+          description: '按模块开关显示与入口（true 开启 / false 隐藏）',
+          properties: Object.fromEntries(MODULE_IDS.map((id) => [id, { type: 'boolean' }])),
+          additionalProperties: false,
+        },
+        center: {
+          type: 'object',
+          properties: {
+            layout: { type: 'string', enum: CENTER_LAYOUTS, description: '用户中心布局：auto 按设备自动 / wide 桌面双栏 / compact 单手紧凑' },
+            defaultTab: { type: 'string', enum: CENTER_TABS, description: '默认打开的标签：auto / daily / todos' },
+            order: { type: 'array', items: { type: 'string', enum: CENTER_ORDER_IDS }, description: '用户中心模块顺序' },
+          },
+          additionalProperties: false,
+        },
+        sidebar: {
+          type: 'object',
+          properties: {
+            defaultCollapsed: { type: 'boolean', description: '桌面端默认收起侧边栏' },
+            showProjects: { type: 'boolean', description: '显示侧边栏项目分组' },
+            showSearch: { type: 'boolean', description: '显示侧边栏搜索框' },
+          },
+          additionalProperties: false,
+        },
+        composer: {
+          type: 'object',
+          properties: {
+            showPermChip: { type: 'boolean', description: '输入栏显示权限模式徽章' },
+            showModelLabel: { type: 'boolean', description: '输入栏显示当前模型与推理强度' },
+            showHint: { type: 'boolean', description: '输入框下方显示提示语' },
+            showStarters: { type: 'boolean', description: '新对话空白页显示快捷引导词' },
+          },
+          additionalProperties: false,
+        },
+        chat: {
+          type: 'object',
+          properties: {
+            width: { type: 'string', enum: CHAT_WIDTHS, description: '对话阅读宽度：narrow / normal / wide / full' },
+            showTimestamps: { type: 'boolean', description: '显示消息时间戳' },
+            showModelBadge: { type: 'boolean', description: '回复下方显示模型角标' },
+            showToolDetails: { type: 'boolean', description: '显示工具调用步骤折叠区' },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'reset_ui_config',
+    description: '将 MambaBot 界面配置恢复为默认（标准工作台），并立即同步到网页端。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+];
+
+export const UI_TOOL_NAMES = new Set(UI_TOOLS.map((t) => t.name));
+
+export async function uiToolCall(adapter, name, args = {}) {
+  switch (name) {
+    case 'get_platform_capabilities':
+      return adapter.capabilities();
+    case 'get_ui_config':
+      return { uiConfig: adapter.get(), presets: Object.values(PRESET_META) };
+    case 'update_ui_config':
+      return { uiConfig: await adapter.update(args || {}), appliedLive: true };
+    case 'reset_ui_config':
+      return { uiConfig: await adapter.reset(), appliedLive: true };
+    default:
+      throw new Error(`未知工具 ${name}`);
+  }
+}
+
+/** Coordinates persisted <dataDir>/ui-config.json updates with live SSE broadcasts and capabilities. */
+export async function createUiAdapter({ cfg, runtimeList, events, version = '' }) {
+  const file = join(cfg.dataDir, 'ui-config.json');
+  let current = normalizeUiConfig(await readJson(file, null));
+  let writeChain = Promise.resolve();
+  const save = (nextUi) => {
+    current = nextUi;
+    events?.emit('ui', { uiConfig: current });
+    const snapshot = clone(current);
+    writeChain = writeChain.catch(() => {}).then(() => writeJsonAtomic(file, snapshot));
+    return writeChain.then(() => snapshot);
+  };
+  return {
+    get: () => clone(current),
+    update: (patch) => save(mergeUiConfig(current, patch)),
+    reset: () => save(defaultUiConfig()),
+    capabilities: () => buildPlatformCapabilities({ cfg, runtimes: runtimeList(), uiConfig: current, version }),
+  };
+}

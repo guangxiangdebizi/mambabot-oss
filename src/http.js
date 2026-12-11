@@ -1,12 +1,18 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlibConst, gzip, gzipSync } from 'node:zlib';
 import { FileError } from './projects.js';
 import { FileAccessError } from './hostfiles.js';
 import { PreviewError } from './preview.js';
 import { RemoteError } from './remote.js';
 import { MachineError } from './machines.js';
+import { UiConfigError } from './ui-config.js';
+
+const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
+const BROTLI_OPTS = { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 4 } };
 
 export const COOKIE = 'aw_session';
 export const MAX_BODY = 64 * 1024;
@@ -48,7 +54,7 @@ export class HttpError extends Error {
 
 /** Errors from the file, preview and remote modules carry their own HTTP status. */
 export const statusOf = (err) => (err instanceof HttpError || err instanceof FileError || err instanceof FileAccessError
-  || err instanceof PreviewError || err instanceof RemoteError || err instanceof MachineError ? err.status : 500);
+  || err instanceof PreviewError || err instanceof RemoteError || err instanceof MachineError || err instanceof UiConfigError ? err.status : 500);
 
 export function sendJson(res, status, body, headers = {}) {
   let data = JSON.stringify(body);
@@ -179,35 +185,58 @@ export async function internalMcp(req, res, browser, log) {
 }
 
 /**
- * Versioned static asset handlers (ETag + gzip cache + inline importmap with CSP hash).
+ * Versioned static asset handlers (ETag + async gzip/brotli cache + cached importmap with CSP hash).
  */
 export function createStaticHandlers(publicDir) {
-  const gzipCache = new Map();
+  const assetCache = new Map();
+  let indexCache = null; // { sig, etag, hash, raw, gz, br }
   const versionOf = (st) => `${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}`;
+  const pickEncoding = (ae) => {
+    const s = String(ae || '');
+    if (/\bbr\b/.test(s)) return 'br';
+    if (/\bgzip\b/.test(s)) return 'gzip';
+    return null;
+  };
+  const compressAsync = (buf, enc) => (enc === 'br' ? brotliAsync(buf, BROTLI_OPTS) : gzipAsync(buf, { level: 6 }));
 
-  async function serveIndex(req, res) {
-    const names = (await readdir(publicDir)).filter((n) => /^[\w.-]+\.(js|css)$/.test(n));
-    const versions = new Map(await Promise.all(names.map(async (n) => [n, versionOf(await stat(join(publicDir, n)))])));
+  async function buildIndex() {
+    const names = (await readdir(publicDir)).filter((n) => /^[\w.-]+\.(js|css)$/.test(n)).sort();
+    const [idxStat, ...stats] = await Promise.all([stat(join(publicDir, 'index.html')), ...names.map((n) => stat(join(publicDir, n)))]);
+    const versions = new Map(names.map((n, i) => [n, versionOf(stats[i])]));
+    const sig = `${versionOf(idxStat)}|${names.map((n) => `${n}=${versions.get(n)}`).join(',')}`;
+    if (indexCache && indexCache.sig === sig) return indexCache;
     const url = (n) => `/${n}?v=${versions.get(n)}`;
     const map = JSON.stringify({ imports: Object.fromEntries(names.filter((n) => n.endsWith('.js')).map((n) => [`/${n}`, url(n)])) });
     let html = await readFile(join(publicDir, 'index.html'), 'utf8');
     html = html.replace(/(href|src)="\/([\w.-]+\.(?:js|css))"/g, (m, attr, n) => (versions.has(n) ? `${attr}="${url(n)}"` : m));
     html = html.replace(/(\s*)(<link rel="modulepreload"|<script type="module")/, `$1<script type="importmap">${map}</script>$1$2`);
     const hash = createHash('sha256').update(map).digest('base64');
-    const csp = String(res.getHeader('Content-Security-Policy') || SECURITY_HEADERS['Content-Security-Policy']);
     const etag = `"${createHash('sha1').update(html).digest('base64url').slice(0, 20)}"`;
+    indexCache = { sig, etag, hash, raw: Buffer.from(html), gz: null, br: null };
+    return indexCache;
+  }
+
+  async function serveIndex(req, res) {
+    const entry = await buildIndex();
+    const csp = String(res.getHeader('Content-Security-Policy') || SECURITY_HEADERS['Content-Security-Policy']);
     const headers = {
-      'Content-Type': MIME['.html'], ETag: etag, Vary: 'Accept-Encoding', 'Cache-Control': 'no-cache',
-      'Content-Security-Policy': csp.replace("script-src 'self'", `script-src 'self' 'sha256-${hash}'`),
+      'Content-Type': MIME['.html'], ETag: entry.etag, Vary: 'Accept-Encoding', 'Cache-Control': 'no-cache',
+      'Content-Security-Policy': csp.replace("script-src 'self'", `script-src 'self' 'sha256-${entry.hash}'`),
     };
     const tags = String(req.headers['if-none-match'] || '').split(',').map((t) => t.trim().replace(/^W\//, ''));
-    if (tags.includes(etag)) {
+    if (tags.includes(entry.etag)) {
       res.writeHead(304, headers);
       return res.end();
     }
-    let data = Buffer.from(html);
-    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-      data = gzipSync(data, { level: 6 });
+    const enc = pickEncoding(req.headers['accept-encoding']);
+    let data = entry.raw;
+    if (enc === 'br') {
+      entry.br ||= await compressAsync(entry.raw, 'br');
+      data = entry.br;
+      headers['Content-Encoding'] = 'br';
+    } else if (enc === 'gzip') {
+      entry.gz ||= await compressAsync(entry.raw, 'gzip');
+      data = entry.gz;
       headers['Content-Encoding'] = 'gzip';
     }
     headers['Content-Length'] = data.length;
@@ -249,19 +278,24 @@ export function createStaticHandlers(publicDir) {
       res.writeHead(304, headers);
       return res.end();
     }
+    const enc = COMPRESSIBLE.has(ext) && st.size > 1024 ? pickEncoding(req.headers['accept-encoding']) : null;
+    if (enc) {
+      const key = `${file}|${etag}|${enc}`;
+      let cached = assetCache.get(key);
+      if (!cached) {
+        let raw;
+        try { raw = await readFile(file); } catch { return sendJson(res, 404, { error: '未找到' }); }
+        cached = await compressAsync(raw, enc);
+        assetCache.set(key, cached);
+        if (assetCache.size > 260) assetCache.delete(assetCache.keys().next().value);
+      }
+      headers['Content-Encoding'] = enc;
+      headers['Content-Length'] = cached.length;
+      res.writeHead(200, headers);
+      return res.end(req.method === 'HEAD' ? undefined : cached);
+    }
     let data;
     try { data = await readFile(file); } catch { return sendJson(res, 404, { error: '未找到' }); }
-    if (COMPRESSIBLE.has(ext) && data.length > 1024 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-      const key = `${file}|${etag}`;
-      let gz = gzipCache.get(key);
-      if (!gz) {
-        gz = gzipSync(data, { level: 6 });
-        gzipCache.set(key, gz);
-        if (gzipCache.size > 200) gzipCache.delete(gzipCache.keys().next().value);
-      }
-      data = gz;
-      headers['Content-Encoding'] = 'gzip';
-    }
     headers['Content-Length'] = data.length;
     res.writeHead(200, headers);
     return res.end(req.method === 'HEAD' ? undefined : data);

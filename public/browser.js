@@ -47,7 +47,8 @@ export function startBrowserEvents(h) {
   es.onerror = () => {
     if (es?.readyState === EventSource.CLOSED) {
       es = null;
-      setTimeout(() => { if (!es && hooks.isAuthed?.()) startBrowserEvents(hooks); }, 3000);
+      if (hooks.browserEnabled?.() === false) return;
+      setTimeout(() => { if (!es && hooks.isAuthed?.() && hooks.browserEnabled?.() !== false) startBrowserEvents(hooks); }, 3000);
     }
   };
 }
@@ -99,7 +100,7 @@ export function close({ focus = true } = {}) {
   ui.chip.setAttribute('aria-expanded', 'false');
   // Stop streaming frames when nobody is looking; the browser itself keeps running.
   disconnect();
-  if (focus) ui.chip.focus();
+  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
 }
 
 function render() {
@@ -108,7 +109,9 @@ function render() {
   ui.chip.classList.toggle('waiting', Boolean(help) && mode !== 'human');
   ui.dot.hidden = !(state === 'ready' || help);
   ui.dot.classList.toggle('warn', Boolean(help) && mode !== 'human');
-  ui.chip.title = help ? '浏览器：等待你操作' : (state === 'ready' ? '浏览器运行中' : '打开浏览器面板');
+  const tip = help ? '浏览器：等待你操作' : (state === 'ready' ? '浏览器运行中' : '云端浏览器');
+  ui.chip.dataset.tip = tip;
+  ui.chip.setAttribute('aria-label', tip);
 
   let tone = 'off';
   let label = '未启动';

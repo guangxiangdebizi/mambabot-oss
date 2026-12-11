@@ -269,6 +269,9 @@ export async function ensureShadowHome(geminiDir, box = '.agy-home') {
 export function geminiSessionPlan(conv, parentId, cwd = null, account = null) {
   const prior = pathTo(conv, parentId).filter((m) => m.role === 'assistant').at(-1);
   if (prior?.provider !== 'gemini' || !prior.geminiPersistent || !prior.geminiSessionId) return { mode: 'new' };
+  // Never resume a session whose last turn was stopped/errored before completing: the CLI may not
+  // have persisted the aborted user turn, so starting fresh with visible history preserves context.
+  if (prior.status && prior.status !== 'done') return { mode: 'new' };
   if ((prior.account || null) !== (account || null)) return { mode: 'new' };
   if (cwd && prior.cwd && prior.cwd !== cwd) return { mode: 'new' };
   if (conv.tips?.[`gemini:${prior.geminiSessionId}`] === prior.id) {

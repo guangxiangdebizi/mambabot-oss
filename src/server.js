@@ -30,6 +30,8 @@ import { RemoteImages } from './remote.js';
 import { MachineStore } from './machines.js';
 import { Monitor } from './monitor.js';
 import { SideQuestions } from './sidequestion.js';
+import { AppEvents } from './events.js';
+import { createUiAdapter } from './ui-config.js';
 import {
   COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory,
   internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf,
@@ -63,6 +65,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await uploads.load();
   const prefsPath = join(cfg.dataDir, 'prefs.json');
   let prefs = { model: 'default', effort: null, permissionMode: 'auto', maxRuns: cfg.maxRuns, remoteImages: 'auto', ...(await readJson(prefsPath, {})) };
+  const events = new AppEvents();
+  const setPrefs = async (next) => { prefs = next; await writeJsonAtomic(prefsPath, prefs); };
   const geminiAccounts = cfg.geminiAccounts || [];
   const geminiServices = new Map(geminiAccounts.map((a) => [a.id, new GeminiService(cfg, { dir: a.dir, accountId: a.id })]));
   const gemini = geminiAccounts.length ? geminiServices.get(geminiAccounts[0].id) : new GeminiService(cfg);
@@ -355,6 +359,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
   const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts });
   taskMcp.todos = center.todos;
+  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.12.0' });
+  taskMcp.ui = ui;
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
     if (!done) return;
@@ -405,10 +411,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
   const accounts = createAccountRoutes({
     cfg, log, sessions, catalog, configured, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
-    codex, remoteSvcs, cookieFlags,
-    getPrefs: () => prefs,
-    setPrefs: async (next) => { prefs = next; await writeJsonAtomic(prefsPath, prefs); },
-    prefsView, provider, providerService, providerName,
+    codex, remoteSvcs, cookieFlags, ui, events,
+    getPrefs: () => prefs, setPrefs, prefsView, provider, providerService, providerName,
     resolveRuntime, defaultRuntime, runtimeList, featuresOf,
     refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
     accountService, accountServices, claudeAccountLabel,
@@ -440,6 +444,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/conversations/order' && method === 'PUT') return chats.orderPinned(req, res);
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs: prefsView(), runtimes: runtimeList(), defaultRuntime: idOfRuntime(defaultRuntime()),
+      uiConfig: ui.get(), serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false },
     });
     if (path === '/api/models' && method === 'GET') {
       if (cfg.remoteProbe !== false) remoteSvcs.refreshStale();
@@ -454,6 +459,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
       return sendJson(res, 200, modelsPayload());
     }
     if (path === '/api/prefs' && method === 'PUT') return accounts.updatePrefs(req, res);
+    if (path === '/api/ui-config' || path === '/api/ui-config/reset' || path === '/api/capabilities' || path === '/api/events') {
+      return accounts.uiApi(req, res, path, method);
+    }
     if (path === '/api/providers' && method === 'GET') return accounts.providersApi(res);
     if (path === '/api/providers/gemini/check' && method === 'POST') return accounts.checkProvider(res, 'gemini');
     if (path === '/api/providers/codex/check' && method === 'POST') return accounts.checkProvider(res, 'codex');
@@ -547,6 +555,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     async close() {
       scheduler.stop();
       monitor.stop();
+      events.closeAll();
       terminal.shutdown();
       side.shutdown();
       server.close();

@@ -62,7 +62,7 @@ export function closeSide({ focus = true } = {}) {
   ui.panel.hidden = true;
   document.body.classList.remove('bp-open');
   ui.chip.setAttribute('aria-expanded', 'false');
-  if (focus) ui.chip.focus();
+  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
 }
 
 function blocked() {
@@ -368,7 +368,9 @@ function renderChrome() {
   ui.chip.hidden = !supported && !isSideOpen();
   ui.dot.hidden = !running && !fresh;
   ui.dot.classList.toggle('pulse', running);
-  ui.chip.title = running ? '提问：正在回答' : (fresh ? '提问：有新的回答' : '旁路提问：不打断主任务');
+  const tip = running ? '提问：正在回答' : (fresh ? '提问：有新的回答' : '旁路提问：不打断主任务');
+  ui.chip.dataset.tip = tip;
+  ui.chip.setAttribute('aria-label', tip);
   if (st.modeBtn) {
     st.modeBtn.textContent = st.allowTools ? '可跑检查命令' : '只读查文件';
     st.modeBtn.setAttribute('aria-pressed', String(st.allowTools));

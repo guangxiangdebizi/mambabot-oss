@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { closeChildTree, killProcessTree, managedSpawnOptions } from './proc.js';
 import { StreamTranslator } from './stream.js';
 import {
   acpContent, acpToolOutput, buildGeminiEnv, clipStr, detectGeminiFlavor, ensureShadowHome,
@@ -40,7 +41,7 @@ export class AcpClient {
     const args = flavor === 'gemini-cli'
       ? [...(cfg.geminiPrefixArgs || []), ...(cfg.geminiAcpArgs || ['--experimental-acp']), ...(bypass ? ['--yolo'] : [])]
       : [...(cfg.geminiPrefixArgs || []), 'acp', '--gemini-dir', dir, '--disable-telemetry', '--process-per-session', ...(bypass ? ['--dangerously-skip-permissions'] : [])];
-    this.child = spawn(cfg.geminiBin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = spawn(cfg.geminiBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
     this.child.stdin.on('error', () => {});
     this.child.stderr.on('data', (s) => { this.stderr = (this.stderr + s).slice(-4000); });
     this.child.on('error', (err) => this.fail(err));
@@ -95,7 +96,11 @@ export class AcpClient {
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
     this.pending.clear();
   }
-  close() { this.child.stdin.end(); this.child.kill('SIGTERM'); }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    closeChildTree(this.child, { graceMs: 2500 });
+  }
 
   async open({ resumeSessionId = null, forkSessionId = null, systemAppend = '' } = {}) {
     this.info = await this.request('initialize', {
@@ -587,6 +592,6 @@ export class GeminiRunner {
     run.terminated = true;
     if (run.sessionId) run.client?.notify('session/cancel', { sessionId: run.sessionId });
     run.client?.close();
-    run.killTimers.push(setTimeout(() => run.child?.kill('SIGKILL'), this.manager.cfg.stopGraceMs * 2));
+    run.killTimers.push(setTimeout(() => killProcessTree(run.child, 'SIGKILL'), this.manager.cfg.stopGraceMs * 2));
   }
 }

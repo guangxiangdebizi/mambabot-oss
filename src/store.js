@@ -6,6 +6,7 @@ import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 export const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LIVE_STATUSES = new Set(['running', 'stopping']);
 const SAVE_DELAY_MS = 1000;
+const LOAD_CONCURRENCY = 16;
 
 /** One JSON file per conversation, cached in memory (single user, small data). */
 export class ConversationStore {
@@ -14,36 +15,47 @@ export class ConversationStore {
     this.items = new Map();
     this.timers = new Map();
     this.writes = new Map();
+    this._sorted = null;
   }
 
   file(id) {
     return join(this.dir, `${id}.json`);
   }
 
-  /** Loads everything; replies left running by a crash or restart are marked interrupted. */
+  /** Loads everything with bounded concurrency; replies left running by a crash are marked interrupted. */
   async load() {
     await ensurePrivateDir(this.dir);
-    for (const name of await readdir(this.dir)) {
-      if (!name.endsWith('.json')) continue;
-      const conv = await readJson(join(this.dir, name));
-      if (!conv || !ID_RE.test(conv.id || '')) continue;
-      let changed = migrate(conv);
-      for (const msg of conv.messages) {
-        if (!LIVE_STATUSES.has(msg.status)) continue;
-        msg.status = 'interrupted';
-        msg.error = '服务在回复过程中重启，这条回复已中断。';
-        for (const part of msg.parts) if (part.type === 'approval' && part.state === 'pending') part.state = 'expired';
-        for (const entry of msg.queued || []) msg.parts.push({ type: 'followup', ...entry, undelivered: true });
-        delete msg.queued;
-        changed = true;
+    const names = (await readdir(this.dir)).filter((n) => n.endsWith('.json'));
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < names.length) {
+        const name = names[cursor++];
+        const conv = await readJson(join(this.dir, name));
+        if (!conv || !ID_RE.test(conv.id || '')) continue;
+        let changed = migrate(conv);
+        for (const msg of conv.messages) {
+          if (!LIVE_STATUSES.has(msg.status)) continue;
+          msg.status = 'interrupted';
+          msg.error = '服务在回复过程中重启，这条回复已中断。';
+          for (const part of msg.parts) if (part.type === 'approval' && part.state === 'pending') part.state = 'expired';
+          for (const entry of msg.queued || []) msg.parts.push({ type: 'followup', ...entry, undelivered: true });
+          delete msg.queued;
+          changed = true;
+        }
+        this.items.set(conv.id, conv);
+        if (changed) await this.saveNow(conv);
       }
-      this.items.set(conv.id, conv);
-      if (changed) await this.saveNow(conv);
-    }
+    };
+    const count = Math.min(LOAD_CONCURRENCY, names.length);
+    await Promise.all(Array.from({ length: count }, worker));
+    this._sorted = null;
   }
 
   list() {
-    return [...this.items.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    if (!this._sorted) {
+      this._sorted = [...this.items.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+    }
+    return this._sorted.slice();
   }
 
   get(id) {
@@ -62,12 +74,14 @@ export class ConversationStore {
       leafId: null, tips: {}, messages: [],
     };
     this.items.set(conv.id, conv);
+    this._sorted = null;
     await this.saveNow(conv);
     return conv;
   }
 
   touch(conv) {
     conv.updatedAt = new Date().toISOString();
+    this._sorted = null;
   }
 
   /** Debounced save for streaming updates. */
@@ -96,6 +110,7 @@ export class ConversationStore {
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
     this.items.delete(id);
+    this._sorted = null;
     await (this.writes.get(id) || Promise.resolve()).catch(() => {});
     this.writes.delete(id);
     await unlink(this.file(id)).catch((err) => { if (err.code !== 'ENOENT') throw err; });

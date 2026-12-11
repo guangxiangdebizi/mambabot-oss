@@ -8,7 +8,7 @@ import { isAbsolute, join, resolve, sep } from 'node:path';
 // and folders are refused wherever they are, as are this app's own config and data.
 
 // Never listed or served, wherever they appear in a path.
-export const HIDDEN_DIRS = new Set(['.git', '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.password-store', 'keyrings']);
+export const HIDDEN_DIRS = new Set(['.git', '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.password-store', 'keyrings', '.system_generated']);
 export const SECRET_FILE = /^(\.env(\..*)?|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|\.credentials\.json|\.claude\.json(\.backup)?|\.[\w-]*_history|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|keystore|jks|kdbx))$/i;
 
 export class FileAccessError extends Error {
@@ -36,8 +36,28 @@ export class HostFiles {
       ...(cfg.browserProfile ? [cfg.browserProfile] : []),
       // The default account has no dir of its own (it is ~/.claude, already listed).
       ...(cfg.claudeAccounts || []).map((a) => a.dir).filter(Boolean),
+      ...(cfg.geminiAccounts || []).map((a) => a.dir).filter(Boolean),
       '/proc', '/sys', '/dev', '/run', '/boot', '/root', '/etc/ssh',
     ].filter((d) => typeof d === 'string' && d);
+    // Antigravity stores user-facing artifacts & scratch images under <geminiDir>/antigravity(-cli)/brain,
+    // while OAuth tokens sit alongside it. Carve out only the brain subtrees (secretParts + .system_generated
+    // remain blocked, and symlinks escaping brain/ resolve via realpath before check()).
+    const geminiRoots = [...new Set([
+      cfg.geminiDir, join(home, '.gemini'), ...(cfg.geminiAccounts || []).map((a) => a.dir),
+    ].filter((d) => typeof d === 'string' && d))];
+    this.allowedRoots = geminiRoots;
+    this.allowedSuffixes = [['antigravity-cli', 'brain'], ['antigravity', 'brain']];
+  }
+
+  async allowedReal() {
+    if (!this.allowedCache) {
+      const roots = (await Promise.all(this.allowedRoots.map(async (d) => {
+        const r = await realpath(d).catch(() => resolve(d));
+        return r === resolve(d) ? [r] : [r, resolve(d)];
+      }))).flat();
+      this.allowedCache = [...new Set(roots.flatMap((r) => this.allowedSuffixes.map((parts) => join(r, ...parts))))];
+    }
+    return this.allowedCache;
   }
 
   async deniedReal() {
@@ -51,6 +71,7 @@ export class HostFiles {
   /** Refuses credential locations; `real` must already be a real path. */
   async check(real) {
     if (secretParts(real.split(sep).filter(Boolean))) throw new FileAccessError(403, '这个文件可能含有凭据，不能在网页上查看');
+    if ((await this.allowedReal()).some((a) => within(real, a))) return;
     if ((await this.deniedReal()).some((d) => within(real, d))) throw new FileAccessError(403, '这个位置的文件含有凭据或服务数据，不能在网页上查看');
   }
 

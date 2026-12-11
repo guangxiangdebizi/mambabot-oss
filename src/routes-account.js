@@ -2,12 +2,13 @@ import { LoginLimiter, readAuthRecord, verifyPassword } from './auth.js';
 import { PERMISSION_MODES } from './runner.js';
 import { catalogKey, idOfRuntime, runtimeId } from './runtimes.js';
 import { TOOL_NAME } from './remote-runtimes.js';
+import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
 
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
-  codex, remoteSvcs, cookieFlags,
+  codex, remoteSvcs, cookieFlags, ui, events,
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -135,6 +136,17 @@ export function createAccountRoutes({
     return sendJson(res, 200, { prefs: prefsView() });
   }
 
+  async function uiApi(req, res, path, method) {
+    if (path === '/api/capabilities' && method === 'GET') return sendJson(res, 200, ui.capabilities());
+    if (path === '/api/events' && method === 'GET') { events.subscribe(res, { ui: { uiConfig: ui.get() } }); return undefined; }
+    if (path === '/api/ui-config') {
+      if (method === 'GET') return sendJson(res, 200, { uiConfig: ui.get(), presets: Object.values(PRESET_META) });
+      if (method === 'PUT') return sendJson(res, 200, { uiConfig: await ui.update(await readBody(req)) });
+    }
+    if (path === '/api/ui-config/reset' && method === 'POST') return sendJson(res, 200, { uiConfig: await ui.reset() });
+    throw new HttpError(405, '不支持的请求方法');
+  }
+
   function providersApi(res) {
     refreshClaudeAccountsLazy();
     const def = defaultRuntime();
@@ -232,5 +244,5 @@ export function createAccountRoutes({
     return sendJson(res, 200, { commands: account.commands() });
   }
 
-  return { login, logout, updatePrefs, providersApi, checkProvider, claudeAccountsApi, geminiAccountsApi, accountApi, commandsApi };
+  return { login, logout, updatePrefs, uiApi, providersApi, checkProvider, claudeAccountsApi, geminiAccountsApi, accountApi, commandsApi };
 }

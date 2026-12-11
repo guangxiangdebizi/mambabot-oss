@@ -227,7 +227,10 @@ export function createChatRoutes({
       mcpFile = join(runMcpDir, `mcp-${runId}.json`);
       await writeFile(mcpFile, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
     }
-    const extraArgs = ['--mcp-config', mcpFile, '--allowedTools', `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${TASK_SERVER}__list_todos,mcp__${MEDIA_SERVER}__show_file`];
+    const extraArgs = [
+      '--mcp-config', mcpFile, '--allowedTools',
+      `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${TASK_SERVER}__list_todos,mcp__${TASK_SERVER}__get_platform_capabilities,mcp__${TASK_SERVER}__get_ui_config,mcp__${MEDIA_SERVER}__show_file`,
+    ];
     const mcpServers = selectedProvider !== 'claude' ? Object.entries((await readJson(mcpFile, {})).mcpServers || {}).map(([name, s]) => ({
       name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
     })) : [];

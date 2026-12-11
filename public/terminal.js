@@ -68,7 +68,7 @@ export function closeTerminal({ focus = true } = {}) {
   // Keep streaming only while someone looks; a running command continues on the server.
   st.es?.close();
   st.es = null;
-  if (focus) ui.chip.focus();
+  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
 }
 
 /** Opens the panel at one of Claude's commands (a Bash call in a reply). */

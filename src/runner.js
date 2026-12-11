@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
+import { killProcessTree, managedSpawnOptions } from './proc.js';
 import { StreamTranslator, approvalDetail, summarizeTool } from './stream.js';
 import { GeminiRunner, splitGeminiModelId } from './gemini.js';
 import { CodexRunner } from './codex.js';
@@ -115,11 +116,11 @@ export class RunManager {
 
     const child = remote
       ? remote.spawn(this.cfg.claudeBin, args, { remoteCwd: remote.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-      : this.spawnImpl(this.cfg.claudeBin, args, {
+      : this.spawnImpl(this.cfg.claudeBin, args, managedSpawnOptions({
         cwd,
         env: claudeEnv(claudeDir),
         stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      }));
     run.child = child;
     child.stdin.on('error', () => {});
     let buf = '';
@@ -429,8 +430,10 @@ export class RunManager {
     this.send(run, { type: 'control_request', request_id: `stop_${run.id}`, request: { subtype: 'interrupt' } });
     run.child?.stdin?.end();
     const grace = this.cfg.stopGraceMs;
-    run.killTimers.push(setTimeout(() => run.child?.kill('SIGTERM'), grace));
-    run.killTimers.push(setTimeout(() => run.child?.kill('SIGKILL'), grace * 2));
+    const t1 = setTimeout(() => killProcessTree(run.child, 'SIGTERM'), grace);
+    const t2 = setTimeout(() => killProcessTree(run.child, 'SIGKILL'), grace * 2);
+    t1.unref?.(); t2.unref?.();
+    run.killTimers.push(t1, t2);
   }
 
   finish(run, code, signal) {
