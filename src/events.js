@@ -1,7 +1,10 @@
 // Lightweight global Server-Sent Events hub for cross-tab / AI-driven live UI sync.
 // Uses a single shared keepalive heartbeat timer instead of one timer per connected client.
 
-const HEARTBEAT_MS = 25 * 1000;
+// The heartbeat of every event stream. A named event, because a page cannot see SSE comments:
+// one that hears nothing for a while knows its connection is dead (public/live.js).
+export const PING = 'event: ping\ndata: {}\n\n';
+const HEARTBEAT_MS = 15 * 1000;
 const MAX_CLIENTS = 32;
 
 export class AppEvents {
@@ -66,7 +69,7 @@ export class AppEvents {
       for (const res of [...this.clients]) {
         if (res.writableEnded || res.destroyed) this.clients.delete(res);
         else {
-          try { res.write(': ping\n\n'); } catch { this.clients.delete(res); }
+          try { res.write(PING); } catch { this.clients.delete(res); }
         }
       }
       if (!this.clients.size) this.stopHeartbeat();

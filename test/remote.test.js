@@ -4,7 +4,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRuntime, runtimeId } from '../src/runtimes.js';
-import { LAUNCHER, explainRemote, launcherCommand, shortVersion } from '../src/remote-runtimes.js';
+import { LAUNCHER, launcherCommand } from '../src/remote-launcher.js';
+import { explainRemote, shortVersion } from '../src/remote-runtimes.js';
 import { finalStatus, login, makeDirs, readEvents, request, startApp } from './helpers.js';
 
 const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));

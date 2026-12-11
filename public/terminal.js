@@ -1,6 +1,7 @@
 // Terminal panel: the owner's own commands (run in the chat's project directory, output
 // streamed live, stdin and stop) and, in the same list, every command Claude ran in this
 // chat with its output.
+import { openLive } from './live.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 
@@ -100,19 +101,16 @@ function connect() {
   st.es?.close();
   if (!st.key) return;
   const key = st.key;
-  const es = new EventSource(`${base()}/events`);
+  const es = openLive(() => `${base()}/events`, {
+    onMessage(e) {
+      if (st.es !== es || st.key !== key) return;
+      let ev;
+      try { ev = JSON.parse(e.data); } catch { return; }
+      onEvent(ev);
+    },
+    wanted: isTerminalOpen,
+  });
   st.es = es;
-  es.onmessage = (e) => {
-    if (st.es !== es || st.key !== key) return;
-    let ev;
-    try { ev = JSON.parse(e.data); } catch { return; }
-    onEvent(ev);
-  };
-  es.onerror = () => {
-    if (st.es !== es || es.readyState !== EventSource.CLOSED) return;
-    st.es = null;
-    setTimeout(() => { if (!st.es && isTerminalOpen()) connect(); }, 3000);
-  };
 }
 
 function onEvent(ev) {

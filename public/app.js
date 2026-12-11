@@ -22,6 +22,9 @@ import {
 } from './extras.js';
 import { initResizers } from './resize.js';
 import { LatestRequest, mergeWindow } from './conversation-load.js';
+import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
+import { createOutbox } from './outbox.js';
+import { initQuote, quoteLines } from './quote.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts } from './drafts.js';
 import { el, iconButton } from './dom.js';
@@ -151,8 +154,9 @@ class ApiError extends Error {
   constructor(message, status, data) { super(message); this.status = status; this.data = data; }
 }
 
-async function api(path, { method = 'GET', body, raw, headers = {}, signal } = {}) {
-  const timeout = method === 'GET' && path.startsWith('/api/conversations/') ? AbortSignal.timeout(30000) : null;
+async function api(path, { method = 'GET', body, raw, headers = {}, signal, timeoutMs = 0 } = {}) {
+  const limit = timeoutMs || (method === 'GET' && path.startsWith('/api/conversations/') ? 30000 : 0);
+  const timeout = limit ? AbortSignal.timeout(limit) : null;
   const fetchSignal = timeout ? (signal ? AbortSignal.any([signal, timeout]) : timeout) : signal;
   let res;
   try {
@@ -213,6 +217,20 @@ function showBanner(text, tone = 'warn') {
   ui.banner.hidden = false;
 }
 function hideBanner() { ui.banner.hidden = true; }
+
+/* ================= connection ================= */
+
+const deliver = createOutbox(api);
+const LOST_TEXT = '网络断开，正在自动重连…正在进行的回复不受影响。';
+function startLive() {
+  initLive({
+    check: async () => { if (!(await api('/api/session', { timeoutMs: 8000 })).authenticated && authed) showLogin(); },
+    onChange(lost) {
+      if (lost && !ui.app.hidden) showBanner(LOST_TEXT);
+      else if (!lost && ui.banner.textContent === LOST_TEXT) hideBanner();
+    },
+  });
+}
 
 /* ================= browser hooks ================= */
 
@@ -301,7 +319,10 @@ async function loadModels() {
   try {
     applyModels(await api('/api/models'));
   } catch (err) {
-    if (err.status !== 401) showBanner(`无法读取模型列表：${err.message}`, 'error');
+    if (isConnectionError(err)) {
+      reportLost();
+      whenOnline().then(loadModels);
+    } else if (err.status !== 401) showBanner(`无法读取模型列表：${err.message}`, 'error');
   }
   updateModelChrome();
 }
@@ -791,6 +812,11 @@ async function openConversation(id) {
   } catch (err) {
     if (!request.current()) return;
     if (err.status === 401) return;
+    if (isConnectionError(err)) {
+      reportLost();
+      whenOnline().then(() => { if (request.current()) openConversation(id); });
+      return;
+    }
     saveComposer();
     state.conv = null;
     loadComposer();
@@ -843,35 +869,33 @@ function closeStream() {
   state.es = null;
 }
 
+/** Follows a running reply from event `after` on; an interruption continues from the newest one. */
 function openStream(runId, after) {
   closeStream();
   const convId = state.conv.id;
-  const es = new EventSource(`/api/conversations/${convId}/events?run=${encodeURIComponent(runId)}&after=${after}`);
-  state.es = es;
-  es.onopen = () => hideBanner();
-  es.onmessage = (e) => {
-    if (state.es !== es || state.conv?.id !== convId) return;
-    let ev;
-    try { ev = JSON.parse(e.data); } catch { return; }
-    applyEvent(ev);
-  };
-  es.addEventListener('gone', () => {
-    if (state.es !== es) return;
-    closeStream();
-    reloadCurrent();
+  let seq = after;
+  const es = openLive((gap) => `/api/conversations/${convId}/events?run=${encodeURIComponent(runId)}&after=${seq}${gap ? `&gap=${gap}` : ''}`, {
+    onMessage(e) {
+      if (state.es !== es || state.conv?.id !== convId) return;
+      let ev;
+      try { ev = JSON.parse(e.data); } catch { return; }
+      if (ev.seq <= seq) return;
+      seq = ev.seq;
+      applyEvent(ev);
+    },
+    onOpen: hideBanner,
+    events: {
+      gone() {
+        if (state.es !== es) return;
+        closeStream();
+        reloadCurrent();
+      },
+    },
   });
-  es.onerror = () => {
-    if (state.es !== es) return;
-    if (es.readyState === EventSource.CLOSED) {
-      closeStream();
-      showBanner('连接已断开，正在重新连接…', 'warn');
-      setTimeout(reloadCurrent, 1500);
-    } else {
-      showBanner('连接中断，正在重新连接…', 'warn');
-    }
-  };
+  state.es = es;
 }
 
+/** Loads the open chat's newest state; waits for the connection when there is none. */
 async function reloadCurrent() {
   if (!state.conv || state.loading) return;
   const previous = state.conv;
@@ -885,9 +909,9 @@ async function reloadCurrent() {
     if (conversation.run) openStream(conversation.run.id, conversation.run.seq);
   } catch (err) {
     if (!request.current()) return;
-    if (err.status === 0) {
-      showBanner('无法连接服务器，稍后自动重试…', 'warn');
-      setTimeout(() => { if (request.current()) reloadCurrent(); }, 4000);
+    if (isConnectionError(err)) {
+      reportLost();
+      whenOnline().then(() => { if (request.current() && state.conv?.id === previous.id) reloadCurrent(); });
       return;
     }
     if (err.status !== 401) showBanner(err.message, 'error');
@@ -915,6 +939,7 @@ function applyEvent(ev) {
     if (ev.queued) msg.queued = ev.queued;
     if (ev.background !== undefined) msg.background = ev.background;
     if (ev.media) msg.media = ev.media;
+    if (ev.link !== undefined) msg.link = ev.link;
   } else if (ev.type === 'status') {
     msg.status = ev.status;
     if (ev.error) msg.error = ev.error;
@@ -1757,6 +1782,7 @@ function renderStatus(msg) {
   const waiting = msg.parts.some((x) => x.type === 'approval' && x.state === 'pending');
   switch (msg.status) {
     case 'running':
+      if (msg.link) { p.append(thinkingDots(), el('span', '', ` 和「${linkName(msg)}」的连接断了，正在重连。回复在那边继续进行`)); break; }
       if (waiting) { p.textContent = '等待你的授权…'; break; }
       if (browserSnapshot().help?.convId === state.conv?.id) { p.textContent = '等待你在浏览器中操作…'; break; }
       if (msg.background) { p.textContent = `等待 ${msg.background} 个后台任务 · 可以继续发消息`; break; }
@@ -1783,6 +1809,8 @@ function renderStatus(msg) {
   }
   return p;
 }
+
+const linkName = (msg) => state.runtimes.find((r) => r.machine && r.machine === msg.machine)?.machineName || msg.machine || '电脑';
 
 function thinkingDots() {
   const d = el('span', 'thinking');
@@ -1891,15 +1919,11 @@ async function send(extra = {}) {
     const attachments = ready.map((a) => a.id);
     let res;
     if (draft) {
-      res = await api('/api/conversations', {
-        method: 'POST', body: { ...selBody(), projectId: conv.projectId || undefined, message: { text, attachments }, ...extra },
-      });
+      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text, attachments }, ...extra });
       Object.assign(conv, res.conversation, { pending: false });
       if (state.conv === conv) history.replaceState(null, '', `#${conv.id}`);
     } else {
-      res = await api(`/api/conversations/${conv.id}/messages`, {
-        method: 'POST', body: { text, parentId, attachments, ...selBody(), ...extra },
-      });
+      res = await deliver(`/api/conversations/${conv.id}/messages`, { text, parentId, attachments, ...selBody(), ...extra });
     }
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.messages.push(res.userMessage, res.assistantMessage);
@@ -1943,9 +1967,7 @@ async function sendFollowup(text, ready) {
   state.sending = true;
   updateChrome();
   try {
-    const { followup } = await api(`/api/conversations/${conv.id}/followups`, {
-      method: 'POST', body: { text, attachments: ready.map((a) => a.id) },
-    });
+    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { text, attachments: ready.map((a) => a.id) });
     for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
     // The stream usually reports it too; whichever comes first shows it.
     const m = conv.messages.find((x) => x.id === msgId);
@@ -1961,7 +1983,7 @@ async function sendFollowup(text, ready) {
     if (m && state.conv === conv) scheduleMessageRender(m);
     const restored = restoreComposer(saved.text, saved.attachments);
     if (err.status === 409 && err.message === '这条回复已经结束，请直接发送') {
-      // A definite rejection, not a transport failure. Refresh the route, never replay the POST.
+      // A definite rejection, not a transport failure: show the chat as it is now.
       await reloadCurrent();
       if (state.conv?.id === conv.id) {
         const reason = isLive() ? '这条回复的输入已关闭，补充未送达。请等当前回复结束后发送。' : '上一条回复已结束，现在可以直接发送。';
@@ -1975,8 +1997,6 @@ async function sendFollowup(text, ready) {
     updateChrome();
   }
 }
-
-const quoteLines = (text) => text.split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n');
 
 /** Appends a block (a quote, a side answer) to the composer, after what is already typed. */
 function appendToComposer(block) {
@@ -1995,76 +2015,13 @@ function bringBtw(b) {
   appendToComposer(`（以下是刚才的一条旁路问答，供参考）\n${quoteLines(`问：${b.question}`)}\n>\n${quoteLines(`答：${b.answer}`)}`);
 }
 
-/* ---------- quoting a selection ---------- */
-
-const quoteBtn = el('button', 'quote-btn');
-quoteBtn.type = 'button';
-quoteBtn.hidden = true;
-quoteBtn.append(icon('quote', 16), el('span', '', '引用'));
-quoteBtn.setAttribute('aria-label', '引用选中的内容到输入框');
-let pendingQuote = null;
-let quoteHide = null;
-let selecting = false;
-
-/** The selected text in the chat as a Markdown quote (code stays a code block), or null. */
-function selectionQuote() {
-  const sel = document.getSelection();
-  if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const range = sel.getRangeAt(0);
-  const node = range.commonAncestorContainer;
-  const anc = node.nodeType === 1 ? node : node.parentElement;
-  if (!anc || !ui.messages.contains(anc) || anc.closest('.edit-box, textarea, button')) return null;
-  const raw = sel.toString().replace(/[​‎‏]/g, '');
-  if (!raw.trim()) return null;
-  const pre = anc.closest('pre');
-  let text;
-  if (pre) {
-    const lang = pre.closest('.code-block')?.querySelector('.code-lang')?.textContent || '';
-    const body = raw.replace(/^\n+|\s+$/g, '');
-    const fence = body.includes('```') ? '````' : '```';
-    text = `${fence}${lang && lang !== '代码' ? lang : ''}\n${body}\n${fence}`;
-  } else {
-    text = quoteLines(raw.trim().replace(/\n{3,}/g, '\n\n'));
-  }
-  return { text, rect: range.getBoundingClientRect() };
-}
-
-function placeQuoteBtn() {
-  clearTimeout(quoteHide);
-  const q = selecting ? null : selectionQuote();
-  if (!q) {
-    // A short grace period: on phones tapping the button can clear the selection first.
-    quoteHide = setTimeout(() => { quoteBtn.hidden = true; pendingQuote = null; }, 300);
-    return;
-  }
-  pendingQuote = q.text;
-  quoteBtn.hidden = false;
-  const w = quoteBtn.offsetWidth;
-  const hgt = quoteBtn.offsetHeight;
-  let left;
-  let top;
-  if (coarse.matches) {
-    // Above the composer, away from the system's copy / select-all menu.
-    const r = ui.composer.getBoundingClientRect();
-    left = r.left + (r.width - w) / 2;
-    top = r.top - hgt - 10;
-  } else {
-    const r = q.rect;
-    left = r.left + (r.width - w) / 2;
-    top = r.top - hgt - 8;
-    if (top < 8) top = r.bottom + 8;
-  }
-  quoteBtn.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, left))}px`;
-  quoteBtn.style.top = `${Math.max(8, top)}px`;
-}
-
 async function submitEdit(msg, value) {
   const text = value.trim();
   if (!text && !msg.attachments?.length) return;
   if (isLive()) return;
   try {
-    const res = await api(`/api/conversations/${state.conv.id}/messages`, {
-      method: 'POST', body: { text, parentId: msg.parentId, attachments: (msg.attachments || []).map((a) => a.id), ...selBody() },
+    const res = await deliver(`/api/conversations/${state.conv.id}/messages`, {
+      text, parentId: msg.parentId, attachments: (msg.attachments || []).map((a) => a.id), ...selBody(),
     });
     state.editing = null;
     state.conv.messages.push(res.userMessage, res.assistantMessage);
@@ -2078,9 +2035,7 @@ async function regenerate(assistantId) {
   if (isLive()) return;
   const msg = byId().get(assistantId);
   try {
-    const res = await api(`/api/conversations/${state.conv.id}/regenerate`, {
-      method: 'POST', body: { userMessageId: msg.parentId, ...selBody() },
-    });
+    const res = await deliver(`/api/conversations/${state.conv.id}/regenerate`, { userMessageId: msg.parentId, ...selBody() });
     state.conv.messages.push(res.assistantMessage);
     afterStart(res);
   } catch (err) {
@@ -2463,25 +2418,7 @@ ui.messages.addEventListener('keydown', (e) => {
   if (pathLink) { e.preventDefault(); openReplyPath(pathLink.dataset.path); }
 });
 // Quoting: select text in a message, then 引用 adds it to the composer as a Markdown quote.
-document.body.append(quoteBtn);
-quoteBtn.addEventListener('pointerdown', (e) => e.preventDefault());
-quoteBtn.addEventListener('click', () => {
-  if (!pendingQuote) return;
-  appendToComposer(pendingQuote);
-  document.getSelection()?.removeAllRanges();
-  quoteBtn.hidden = true;
-  pendingQuote = null;
-});
-let quoteRaf = null;
-const schedulePlaceQuote = () => {
-  if (quoteRaf) return;
-  quoteRaf = requestAnimationFrame(() => { quoteRaf = null; placeQuoteBtn(); });
-};
-document.addEventListener('selectionchange', schedulePlaceQuote);
-// With a mouse the button appears once the drag ends.
-ui.messages.addEventListener('mousedown', (e) => { if (e.button === 0) { selecting = true; quoteBtn.hidden = true; } });
-document.addEventListener('mouseup', () => { if (selecting) { selecting = false; schedulePlaceQuote(); } });
-ui.scroller.addEventListener('scroll', () => { if (!quoteBtn.hidden) schedulePlaceQuote(); }, { passive: true });
+initQuote({ messages: ui.messages, scroller: ui.scroller, composer: ui.composer, append: appendToComposer });
 // 补充 / 提问 while a reply runs.
 ui.askMode.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-mode]');
@@ -2617,11 +2554,15 @@ document.addEventListener('visibilitychange', () => {
 });
 
 (async function boot() {
+  startLive();
   try {
     const { authenticated } = await api('/api/session');
     if (authenticated) await showApp();
     else showLogin();
   } catch (err) {
-    ui.boot.textContent = `${err.message}。请刷新页面重试。`;
+    ui.boot.textContent = `${err.message}。连上后会自动打开…`;
+    reportLost();
+    await whenOnline();
+    location.reload();
   }
 }());

@@ -8,6 +8,7 @@ import { describeCron, nextRun, parseCron } from './schedule.js';
 import { DEFAULT_ROOT, FileError } from './projects.js';
 import { buildPreview, previewPart, sendFile, typeOf } from './preview.js';
 import { displayPath } from './machines.js';
+import { PING } from './events.js';
 import { COOKIE, HttpError, readBody, readCookie, sendJson, sendPart } from './http.js';
 
 const MAX_COMMAND = 20000;
@@ -246,7 +247,7 @@ export function createPanelRoutes({
       send({ type: 'snapshot', ...terminal.snapshot(key, dir) });
       const listener = (k, ev) => { if (k === key) send(ev); };
       terminal.on('event', listener);
-      const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 20000);
+      const ping = setInterval(() => { if (!res.writableEnded) res.write(PING); }, 15000);
       res.on('close', () => { clearInterval(ping); terminal.off('event', listener); });
       return undefined;
     }
@@ -286,7 +287,7 @@ export function createPanelRoutes({
       const send = (snap) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(snap)}\n\n`); };
       send(browser.snapshot());
       browser.on('change', send);
-      const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 20000);
+      const ping = setInterval(() => { if (!res.writableEnded) res.write(PING); }, 15000);
       res.on('close', () => { clearInterval(ping); browser.off('change', send); });
       return undefined;
     }

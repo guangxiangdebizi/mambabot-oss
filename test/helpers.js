@@ -7,6 +7,9 @@ import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/server.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
+// Run hosts started by tests leave soon after the test is done with them.
+process.env.MAMBABOT_HOST_IDLE_MS = '1';
+process.env.MAMBABOT_HOST_ORPHAN_MS = '10000';
 const quiet = { info() {}, warn() {}, error() {} };
 
 export async function makeDirs() {
@@ -72,6 +75,7 @@ export function readEvents(port, path, cookie, onEvent = () => {}, timeoutMs = 8
           if (block.startsWith('event: gone')) { gone = true; continue; }
           const line = block.split('\n').find((l) => l.startsWith('data: '));
           if (!line) continue;
+          if (block.startsWith('event: ping')) continue;
           const ev = JSON.parse(line.slice(6));
           events.push(ev);
           if ((await onEvent(ev, events)) === 'close') { req.destroy(); resolve({ events, gone }); return; }

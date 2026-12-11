@@ -56,3 +56,17 @@ export function closeChildTree(child, { graceMs = 2500, onDone = null } = {}) {
     killProcessTree(child, 'SIGTERM');
   });
 }
+
+/** Calls onLine(text, bytes) for every complete line of a byte stream; `bytes` counts its newline. */
+export function eachLine(stream, onLine) {
+  let rest = Buffer.alloc(0);
+  stream.on('data', (chunk) => {
+    rest = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+    let start = 0;
+    for (let nl = rest.indexOf(10); nl >= 0; nl = rest.indexOf(10, start)) {
+      onLine(rest.toString('utf8', start, nl), nl + 1 - start);
+      start = nl + 1;
+    }
+    rest = rest.subarray(start);
+  });
+}

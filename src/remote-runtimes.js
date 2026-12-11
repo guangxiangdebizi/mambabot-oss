@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,17 +9,19 @@ import { AccountService } from './account.js';
 import { isClaudeAuthenticated } from './claude-accounts.js';
 import { CodexService } from './codex.js';
 import { normalizeModels } from './models.js';
+import { launcherCommand, launcherInput } from './remote-launcher.js';
+import { DurableChild, HOST_VERSION, HostConnection } from './run-link.js';
 
 // Remote runtimes (跨电脑运行): a reply can run on one of the owner's own computers instead of
 // this server, so the Claude Code / Codex logged in THERE does the work (its plan limits, its
 // files, its tools). The page still talks to this server; this server reaches the computer with
 // an SSH alias that already exists in ~/.ssh/config and relays the CLI's JSON stream both ways.
 //
-// Nothing is installed on the computer. Every run starts `node` there with a small launcher
-// (below) passed on the command line; the launcher reads one line from stdin (base64 JSON: which
-// CLI, its arguments, working directory, extra environment), starts the CLI and then just pipes
-// stdin to it, while the CLI writes straight to the SSH channel. Arguments never pass through the
-// remote shell (Windows PowerShell 5.1 mangles quotes), so a long system prompt is safe.
+// Nothing is installed on the computer: every connection brings the launcher with it
+// (remote-launcher.js). A reply's CLI belongs to a run host over there (run-host.cjs), so it
+// keeps working when the connection drops and is picked up again from the exact byte; account
+// and model checks are short-lived and end with their connection. Arguments never pass through
+// the remote shell (Windows PowerShell 5.1 mangles quotes), so a long system prompt is safe.
 //
 // Which computers take part is the owner's choice (设备监控 → 接入 AI); which CLIs each offers is
 // found out by a probe (launcher `probe` mode): the CLIs on PATH (or npm's shims) and versions.
@@ -36,117 +39,6 @@ const PROBE_TIMEOUT_MS = 60 * 1000;
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const OFFLINE_TTL_MS = 2 * 60 * 1000;
 const MAX_HOSTS = 20;
-
-/*
- * The launcher, run as `node -e <text>` on the remote computer. It must contain neither ' nor "
- * (it is passed inside a PowerShell or POSIX single-quoted string, and PowerShell 5.1 does not
- * escape double quotes in native arguments): strings use backticks, a double quote is \x22.
- *
- * Bin lookup: <name>.exe on PATH (plus ~/.local/bin and %APPDATA%\npm), or an npm .cmd shim whose
- * target (a .js run with this node, or an .exe) is read from the shim; on Linux/macOS the name on
- * PATH. When stdin ends (reply over, or the SSH connection dropped) the CLI gets EOF, and is
- * killed with its children if it has not exited 20 s later, so nothing is left running.
- */
-export const LAUNCHER = String.raw`
-const cp=require(${'`'}child_process${'`'}),fs=require(${'`'}fs${'`'}),path=require(${'`'}path${'`'}),os=require(${'`'}os${'`'});
-const win=process.platform===${'`'}win32${'`'};
-let buf=Buffer.alloc(0),child=null,started=false,ended=false;
-function say(o){process.stdout.write(JSON.stringify(o)+String.fromCharCode(10));}
-function resolveBin(name){
-  const home=os.homedir();
-  const extra=win?[path.join(home,${'`'}.local${'`'},${'`'}bin${'`'}),path.join(process.env.APPDATA||home,${'`'}npm${'`'})]:[path.join(home,${'`'}.local${'`'},${'`'}bin${'`'}),path.join(home,${'`'}.npm-global${'`'},${'`'}bin${'`'}),${'`'}/usr/local/bin${'`'},${'`'}/opt/homebrew/bin${'`'}];
-  const dirs=(process.env.PATH||${'`'}${'`'}).split(path.delimiter).concat(extra).filter(Boolean);
-  for(const d of dirs){
-    for(const ext of (win?[${'`'}.exe${'`'},${'`'}.cmd${'`'}]:[${'`'}${'`'}])){
-      const p=path.join(d,name+ext);
-      let st;try{st=fs.statSync(p);}catch(e){continue;}
-      if(!st.isFile())continue;
-      if(ext===${'`'}.cmd${'`'}){
-        let t=${'`'}${'`'};try{t=fs.readFileSync(p,${'`'}utf8${'`'});}catch(e){continue;}
-        const m=/%~?dp0%?\\([^\x22%\r\n]+?\.(?:js|cjs|mjs|exe))\x22?\s+%\*/i.exec(t);
-        if(!m)continue;
-        const target=path.join(d,m[1]);
-        if(!fs.existsSync(target))continue;
-        return /\.exe$/i.test(target)?{cmd:target,pre:[]}:{cmd:process.execPath,pre:[target]};
-      }
-      return {cmd:p,pre:[]};
-    }
-  }
-  return null;
-}
-function killTree(){
-  if(!child||child.exitCode!==null||child.signalCode)return;
-  try{if(win)cp.spawnSync(${'`'}taskkill${'`'},[${'`'}/PID${'`'},String(child.pid),${'`'}/T${'`'},${'`'}/F${'`'}],{stdio:${'`'}ignore${'`'},windowsHide:true});else process.kill(-child.pid,${'`'}SIGKILL${'`'});}catch(e){}
-}
-function probe(spec){
-  const tools={};
-  for(const name of spec.tools||[]){
-    const r=resolveBin(name);
-    if(!r){tools[name]=null;continue;}
-    const v=cp.spawnSync(r.cmd,r.pre.concat([${'`'}--version${'`'}]),{encoding:${'`'}utf8${'`'},timeout:25000,windowsHide:true});
-    tools[name]={path:r.pre[0]||r.cmd,version:String(v.stdout||${'`'}${'`'}).trim().split(/\r?\n/)[0].slice(0,120),ok:v.status===0};
-  }
-  say({mambabot:1,platform:process.platform,home:os.homedir(),host:os.hostname(),node:process.version,tools});
-  process.exit(0);
-}
-function run(spec){
-  const r=resolveBin(spec.bin);
-  if(!r){process.stderr.write(${'`'}MAMBABOT_NO_BIN ${'`'}+spec.bin+String.fromCharCode(10));process.exit(127);}
-  const env=Object.assign({},process.env,spec.env||{});
-  for(const k of spec.unset||[])delete env[k];
-  const cwd=spec.cwd||os.homedir();
-  let ok=false;try{ok=fs.statSync(cwd).isDirectory();}catch(e){}
-  if(!ok){process.stderr.write(${'`'}MAMBABOT_NO_CWD ${'`'}+cwd+String.fromCharCode(10));process.exit(126);}
-  child=cp.spawn(r.cmd,r.pre.concat(spec.args||[]),{cwd,env,stdio:[${'`'}pipe${'`'},${'`'}inherit${'`'},${'`'}inherit${'`'}],windowsHide:true,detached:!win});
-  child.stdin.on(${'`'}error${'`'},function(){});
-  child.on(${'`'}error${'`'},function(e){process.stderr.write(${'`'}MAMBABOT_SPAWN ${'`'}+e.message+String.fromCharCode(10));process.exit(125);});
-  child.on(${'`'}exit${'`'},function(code){process.exit(code===null?1:code);});
-  if(buf.length)child.stdin.write(buf);
-  buf=null;
-  if(ended){child.stdin.end();setTimeout(killTree,20000);}
-}
-process.stdin.on(${'`'}data${'`'},function(c){
-  if(child){child.stdin.write(c);return;}
-  if(started)return;
-  buf=Buffer.concat([buf,c]);
-  const i=buf.indexOf(10);
-  if(i<0)return;
-  const line=buf.slice(0,i).toString(${'`'}latin1${'`'}).trim();
-  buf=buf.slice(i+1);
-  started=true;
-  let spec;
-  try{spec=JSON.parse(Buffer.from(line,${'`'}base64${'`'}).toString(${'`'}utf8${'`'}));}catch(e){process.stderr.write(${'`'}MAMBABOT_BAD_SPEC${'`'}+String.fromCharCode(10));process.exit(2);}
-  if(spec.mode===${'`'}probe${'`'})probe(spec);else run(spec);
-});
-process.stdin.on(${'`'}end${'`'},function(){
-  ended=true;
-  if(child){child.stdin.end();setTimeout(killTree,20000);}
-  else if(!started)process.exit(2);
-});
-`.trim();
-
-if (/['"]/.test(LAUNCHER)) throw new Error('remote launcher must not contain quotes');
-
-const encodePowerShell = (script) => Buffer.from(script, 'utf16le').toString('base64');
-
-/** The command line for `ssh <host> <command>` that starts the launcher on that computer. */
-export function launcherCommand(os) {
-  if (os === 'windows') {
-    // PowerShell is the usual OpenSSH default shell on Windows; -EncodedCommand keeps the text
-    // away from its quoting rules. The launcher's only quotes are the PowerShell ones around it.
-    const script = [
-      "$ProgressPreference = 'SilentlyContinue'",
-      `$js = '${LAUNCHER.replace(/'/g, "''")}'`,
-      '& node -e $js',
-      'exit $LASTEXITCODE',
-    ].join('\n');
-    return `powershell -NoProfile -NonInteractive -EncodedCommand ${encodePowerShell(script)}`;
-  }
-  return `node -e '${LAUNCHER}'`;
-}
-
-/** The first stdin line the launcher reads. */
-export const specLine = (spec) => `${Buffer.from(JSON.stringify(spec), 'utf8').toString('base64')}\n`;
 
 /**
  * A reply that failed for a reason of that computer's account (logged out, no balance, plan
@@ -244,7 +136,7 @@ export class RemoteHosts {
 
   sshArgs(host, command) {
     return [
-      ...this.sshPrefixArgs, '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12',
+      ...this.sshPrefixArgs, '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20',
       '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', '--', host, command,
     ];
   }
@@ -261,18 +153,60 @@ export class RemoteHosts {
       env: { ...process.env, LC_ALL: 'C.UTF-8' },
     });
     child.stdin.on('error', () => {});
-    child.stdin.write(specLine({ mode: 'run', bin: tool, args, cwd: cwd || '', env, unset }));
+    child.stdin.write(launcherInput({ mode: 'run', bin: tool, args, cwd: cwd || '', setEnv: env, unset }));
     return child;
+  }
+
+  /** How a reply reaches the run host on `host`: one SSH connection at a time, as often as needed. */
+  link(host, version = HOST_VERSION) {
+    return {
+      version,
+      connect: ({ start }) => {
+        const conn = new HostConnection();
+        let child;
+        try {
+          child = this.spawnImpl(this.sshBin, this.sshArgs(host, launcherCommand(this.status.get(host)?.os || 'windows')), {
+            stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C.UTF-8' },
+          });
+        } catch (err) {
+          conn.destroy = () => {};
+          queueMicrotask(() => conn.ended({ stderr: err.message, code: -1 }));
+          return conn;
+        }
+        let stderr = '';
+        conn.destroy = () => { child.kill('SIGKILL'); conn.ended({ stderr }); };
+        child.stdout.on('data', (chunk) => conn.emit('data', chunk));
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (text) => { stderr = (stderr + text).slice(-4000); });
+        child.stdin.on('error', () => {});
+        child.on('error', (err) => conn.ended({ stderr: err.message, code: -1 }));
+        child.on('close', (code) => conn.ended({ stderr, code }));
+        child.stdin.write(launcherInput({ mode: 'relay', version, start: start && version === HOST_VERSION }));
+        conn.ready(child.stdin);
+        return conn;
+      },
+    };
+  }
+
+  /** Attaches to a reply already running on `host` (after this server restarted). */
+  attach(host, { id, version, from, ...rest }) {
+    return new DurableChild({ id, link: this.link(host, version), from, timing: this.cfg.runLinkTiming, ...rest });
   }
 
   /**
    * A spawn function with the `(bin, args, opts)` shape the CLI wrappers use, bound to one tool.
    * `dropPrefix`: this server's own command prefix (claudePrefixArgs), removed when present.
+   * `durable`: the process survives a lost connection (see link).
    */
-  spawner(host, tool, { dropPrefix = [], ...extra } = {}) {
+  spawner(host, tool, { dropPrefix = [], durable = false, ...extra } = {}) {
     return (_bin, args, opts = {}) => {
       const own = dropPrefix.length && dropPrefix.every((x, i) => args[i] === x) ? args.slice(dropPrefix.length) : args;
-      return this.spawn(host, tool, own, { ...extra, cwd: opts.remoteCwd ?? extra.cwd ?? '', stdio: opts.stdio });
+      const cwd = opts.remoteCwd ?? extra.cwd ?? '';
+      if (!durable) return this.spawn(host, tool, own, { ...extra, cwd, stdio: opts.stdio });
+      return new DurableChild({
+        id: opts.runId || randomUUID(), link: this.link(host), autoAck: opts.autoAck, timing: this.cfg.runLinkTiming,
+        spec: { bin: tool, args: own, cwd, setEnv: extra.env || {}, unset: extra.unset || [] },
+      });
     };
   }
 
@@ -396,7 +330,7 @@ export class RemoteHosts {
       child.on('error', (e) => { err += e.message; finish(-1); });
       child.on('close', (code) => finish(code));
       child.stdin.on('error', () => {});
-      child.stdin.end(specLine(spec));
+      child.stdin.end(launcherInput(spec));
     });
   }
 
@@ -421,6 +355,9 @@ export function explainRemote(name, stderr = '', code = null) {
   let m;
   if ((m = s.match(/MAMBABOT_NO_BIN (\S+)/))) return `「${name}」上没有找到 ${m[1]}（没有安装，或不在 PATH 里）。`;
   if ((m = s.match(/MAMBABOT_NO_CWD ([^\r\n]+)/))) return `「${name}」上没有这个目录：${m[1].trim()}。`;
+  if (/MAMBABOT_GONE/.test(s)) return `「${name}」重启过，这条回复没能接上，已中断。`;
+  if (/MAMBABOT_LOST/.test(s)) return `和「${name}」断开太久，没能重新连上，这条回复已中断。`;
+  if (/MAMBABOT_HOST/.test(s)) return `「${name}」上的执行程序没能启动，请稍后再试。`;
   if ((m = s.match(/MAMBABOT_SPAWN ([^\r\n]+)/))) return `「${name}」上的 CLI 启动失败：${m[1].trim().slice(0, 160)}`;
   if (/node(\.exe)?['"]? *(is not recognized|: (command )?not found)|无法将[“"]?node/i.test(s)) return `「${name}」上没有 Node.js，无法远程启动 CLI。`;
   if (code === 255 || /^ssh: |connection (refused|closed|timed out|reset)|could not resolve|no route to host|network is unreachable|kex_exchange|banner exchange|permission denied \(/im.test(s)) {
@@ -555,7 +492,7 @@ export class RemoteServices {
   }
 
   /** Before a reply: a service that is not ready and was last checked a while ago is checked again. */
-  async ensure(key, maxAgeMs = 20 * 1000) {
+  async ensure(key, maxAgeMs = 5 * 1000) {
     const s = this.service(key);
     if (!s) return null;
     const age = Date.now() - Date.parse(s.availability?.checkedAt || 0);

@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
-import { killProcessTree, managedSpawnOptions } from './proc.js';
-import { StreamTranslator, approvalDetail, summarizeTool } from './stream.js';
+import { eachLine, killProcessTree, managedSpawnOptions } from './proc.js';
+import { Checkpoint, localFailure } from './run-recovery.js';
+import { StreamTranslator, approvalDetail, clipError, decisionReason, summarizeTool } from './stream.js';
 import { GeminiRunner, splitGeminiModelId } from './gemini.js';
 import { CodexRunner } from './codex.js';
 import { PERMISSION_MODES, buildHandoff, catalogKey, projectNote, remoteNote } from './runtimes.js';
@@ -18,8 +19,9 @@ const RESULT_SETTLE_MS = 100;
 
 /** One Claude Code process per running reply, driven over the stream-json control channel. */
 export class RunManager {
-  constructor({ cfg, store, log = console, spawnImpl = spawn, catalog = null }) {
-    Object.assign(this, { cfg, store, log, spawnImpl, catalog });
+  /** @param localHost  LocalRunHost: this server's replies outlive its restarts; @param stats  LinkStats */
+  constructor({ cfg, store, log = console, spawnImpl = spawn, catalog = null, localHost = null, stats = null }) {
+    Object.assign(this, { cfg, store, log, spawnImpl, catalog, localHost, stats });
     // Config directory of the Claude account to run as (see claude-accounts.js); set by the server.
     this.claudeDir = () => undefined;
     this.provider = () => 'claude';
@@ -79,19 +81,7 @@ export class RunManager {
     if (remote) message.machine = remote.host;
     const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : 'manual';
     if (this.shuttingDown) throw new Error('服务正在重启');
-    const run = {
-      id: runId, conv, msg: message, cwd, seq: 0, events: [], listeners: new Set(),
-      approvals: new Map(), stopRequested: false, finished: false, steering: false, stderr: '', killTimers: [],
-      // uuids of the user messages written to this process; their replays are not transcript tails.
-      sent: new Set(), inputClosed: false, pendingStdin: [],
-      // Between turns (after a result) and the background tasks Claude left running: while any
-      // run, Claude Code wakes the reply up again when they finish, so input stays open.
-      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, remote,
-    };
-    run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
-    run.translator = new StreamTranslator(message, (ev) => this.emit(run, ev));
-    this.active.set(conv.id, run);
-    this.recent.delete(conv.id);
+    const run = this.newRun({ id: runId, conv, msg: message, cwd, remote });
 
     const args = [
       // A remote computer runs its own `claude` (remote-runtimes.js), not this server's command.
@@ -115,25 +105,47 @@ export class RunManager {
     if (effort) args.push('--effort', effort);
     args.push(...extraArgs);
 
-    const child = remote
-      ? remote.spawn(this.cfg.claudeBin, args, { remoteCwd: remote.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-      : this.spawnImpl(this.cfg.claudeBin, args, managedSpawnOptions({
-        cwd,
-        env: claudeEnv(claudeDir),
-        stdio: ['pipe', 'pipe', 'pipe'],
-      }));
+    const { claudeBin } = this.cfg;
+    const env = remote ? null : claudeEnv(claudeDir);
+    this.drive(run, remote
+      ? remote.spawn(claudeBin, args, { remoteCwd: remote.cwd, stdio: ['pipe', 'pipe', 'pipe'], runId: run.id, autoAck: false })
+      : this.localHost
+        ? this.localHost.spawn(claudeBin, args, { cwd, env, id: run.id, autoAck: false })
+        : this.spawnImpl(claudeBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })));
+    this.send(run, { type: 'control_request', request_id: `init_${run.id}`, request: { subtype: 'initialize', hooks: null } });
+    this.sendUser(run, randomUUID(), content);
+    this.log.info(`回复开始 conv=${conv.id} run=${run.id} pid=${run.child.pid ?? '-'}${remote ? ` host=${remote.host}` : ''}`);
+    return run;
+  }
+
+  /** A running reply's record; a later server process builds the same one (run-recovery.js). */
+  newRun({ id, conv, msg, cwd, remote = null }) {
+    const run = {
+      id, conv, msg, cwd, seq: 0, baseSeq: 0, offset: 0, events: [], listeners: new Set(),
+      approvals: new Map(), stopRequested: false, finished: false, steering: false, stderr: '', killTimers: [],
+      // uuids of the user messages written to this process; their replays are not transcript tails.
+      sent: new Set(), inputClosed: false, pendingStdin: [],
+      // Between turns (after a result) and the background tasks Claude left running: while any
+      // run, Claude Code wakes the reply up again when they finish, so input stays open.
+      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, remote,
+    };
+    run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
+    run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev));
+    this.active.set(conv.id, run);
+    this.recent.delete(conv.id);
+    return run;
+  }
+
+  /** Connects a run to its process, whether just started or found again after a restart. */
+  drive(run, child) {
     run.child = child;
+    if (child.detach) run.conv.live = new Checkpoint(run);
     child.stdin.on('error', () => {});
-    let buf = '';
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => {
-      buf += chunk;
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        if (line.trim()) this.onLine(run, line);
-      }
+    eachLine(child.stdout, (line, bytes) => {
+      if (run.detached) return;
+      run.offset += bytes;
+      if (line.trim()) this.onLine(run, line);
+      if (run.conv.live?.due) this.store.scheduleSave(run.conv);
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => { run.stderr = (run.stderr + chunk).slice(-STDERR_KEEP); });
@@ -142,11 +154,20 @@ export class RunManager {
       this.finish(run, null, null);
     });
     child.on('close', (code, signal) => this.finish(run, code, signal));
+    this.watchLink(run);
+  }
 
-    this.send(run, { type: 'control_request', request_id: `init_${run.id}`, request: { subtype: 'initialize', hooks: null } });
-    this.sendUser(run, randomUUID(), content);
-    this.log.info(`回复开始 conv=${conv.id} run=${run.id} pid=${child.pid ?? '-'}${remote ? ` host=${remote.host}` : ''}`);
-    return run;
+  /** Shows a lost connection to the run's computer while it is being restored. */
+  watchLink(run) {
+    run.child.on('link', ({ state }) => {
+      const down = state === 'down';
+      if (run.finished || run.detached || down === Boolean(run.msg.link)) return;
+      if (down) run.msg.link = { downAt: new Date().toISOString() };
+      else delete run.msg.link;
+      this.emit(run, { type: 'meta', link: run.msg.link || null });
+      if (run.remote) this.stats?.note(down ? 'drop' : 'back', run.remote.host);
+      this.log.info(`${down ? '连接断开，正在重连' : '连接已恢复'} conv=${run.conv.id} run=${run.id}${run.remote ? ` host=${run.remote.host}` : ''}`);
+    });
   }
 
   /** System prompt addition for one run; `provider` drops the lines only Claude Code needs. */
@@ -341,6 +362,11 @@ export class RunManager {
     run.child.stdin.end();
   }
 
+  /** A reply found again after its last turn ended has nothing left to wait for. */
+  settleIfIdle(run) {
+    if (run.idle && !run.background) run.settleTimer = setTimeout(() => this.closeInputIfDone(run), BACKGROUND_SETTLE_MS);
+  }
+
   /** Tells the page the reply is waiting on background tasks (and still takes messages). */
   noteWaiting(run) {
     const background = run.idle ? Math.max(run.background, run.announcedTasks.size) : 0;
@@ -371,8 +397,13 @@ export class RunManager {
       detail: approvalDetail(req.tool_name, req.input), state: 'pending', canAllowForRun: suggestions.length > 0,
       ...(decisionReason(req) ? { reason: decisionReason(req), safetyCheck: req.decision_reason_type === 'safetyCheck' } : {}),
     });
-    const timer = setTimeout(() => this.resolveApproval(run, approvalId, 'expired'), this.cfg.approvalTimeoutMs);
-    run.approvals.set(approvalId, { requestId: m.request_id, index, input: req.input, timer, suggestions });
+    this.holdApproval(run, approvalId, { requestId: m.request_id, index, input: req.input, suggestions });
+  }
+
+  /** Waits for the owner's answer, for a limited time. */
+  holdApproval(run, id, approval) {
+    const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.cfg.approvalTimeoutMs);
+    run.approvals.set(id, { ...approval, timer });
   }
 
   approvalByRequest(run, requestId) {
@@ -446,6 +477,8 @@ export class RunManager {
     run.finished = true;
     clearTimeout(run.settleTimer);
     delete msg.background;
+    delete msg.link;
+    delete conv.live;
     // Kept in the reply so the text is not lost, marked as never seen by Claude.
     if (msg.queued?.length) {
       for (const entry of msg.queued) translator.pushPart({ type: 'followup', ...entry, undelivered: true });
@@ -479,8 +512,9 @@ export class RunManager {
       status = 'error';
       error = `无法启动 ${runtime}，请检查服务配置。`;
     } else if (!result) {
-      status = 'error';
-      error = (run.remote && run.remote.explain?.(run.stderr, code)) || `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
+      const local = run.remote ? null : localFailure(run.stderr, runtime);
+      status = local?.status || 'error';
+      error = (run.remote && run.remote.explain?.(run.stderr, code)) || local?.error || `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
     } else if (result.is_error || result.subtype !== 'success') {
       status = 'error';
       error = clipError(result.result) || `${runtime} 返回错误（${result.subtype}）。`;
@@ -527,31 +561,32 @@ export class RunManager {
    */
   subscribe(convId, runId, after, listener) {
     const run = this.active.get(convId) || this.recent.get(convId);
-    if (!run || run.id !== runId) return null;
+    if (!run || run.id !== runId || after < (run.baseSeq || 0)) return null;
     for (const ev of run.events) if (ev.seq > after) listener(ev);
     if (run.finished) return { live: false, unsubscribe() {} };
     run.listeners.add(listener);
     return { live: true, unsubscribe: () => run.listeners.delete(listener) };
   }
 
+  /** Ends this process's part: replies that can be attached to again keep running. */
   async shutdown() {
     this.shuttingDown = true;
-    await Promise.all([...this.active.values()].map((run) => new Promise((resolve) => {
-      run.onFinished = resolve;
-      this.terminate(run);
-    })));
+    await Promise.all([...this.active.values()].map((run) => {
+      if (run.conv.live?.mark && !run.stopRequested) return this.letGo(run);
+      return new Promise((resolve) => {
+        run.onFinished = resolve;
+        this.terminate(run);
+      });
+    }));
   }
-}
 
-/** Why Claude Code asks (e.g. a safety check that applies even under bypassPermissions). */
-function decisionReason(req) {
-  const r = req.decision_reason;
-  const text = typeof r === 'string' ? r : (r && (r.reason || r.message)) || '';
-  return String(text).replace(/\s+/g, ' ').trim().slice(0, 300);
-}
-
-function clipError(text) {
-  if (!text) return '';
-  const s = String(text).trim();
-  return s.length > 300 ? `${s.slice(0, 299)}…` : s;
+  letGo(run) {
+    run.detached = true;
+    clearTimeout(run.settleTimer);
+    for (const a of run.approvals.values()) clearTimeout(a.timer);
+    run.child.detach();
+    run.listeners.clear();
+    this.log.info(`回复继续运行，等待重新接上 conv=${run.conv.id} run=${run.id}`);
+    return this.store.saveNow(run.conv);
+  }
 }

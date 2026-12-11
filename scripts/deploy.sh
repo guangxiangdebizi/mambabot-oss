@@ -11,7 +11,8 @@
 #   PUBLIC_URL            public address checked after the switch (optional)
 #
 # What it does, in order:
-#   1. refuses to run while the live site has a reply in progress, or when tests fail
+#   1. refuses to run while a reply is in progress that a restart would end (most go on by
+#      themselves, see src/run-recovery.js), or when tests fail
 #   2. backs up live data (conversations, sessions, prefs) and the current code directory
 #   3. stops the preview server and the browser it owns (the live server starts its own)
 #   4. installs NGINX_SITE as NGINX_CONF when both are set (nginx -t first; restored on failure)
@@ -41,8 +42,8 @@ say() { printf '\n== %s\n' "$*"; }
 say "预检"
 SHA=$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")
 echo "版本 $SHA"
-if grep -lq '"status":"\(running\|stopping\)"' "$DATA"/conversations/*.json 2>/dev/null; then
-  echo "线上有正在进行的回复，先等它结束或停止后再部署。" >&2
+if ! "$NODE" "$REPO/scripts/running.mjs" "$DATA" >/dev/null; then
+  echo "线上有重启后接不上的回复正在进行，先等它结束或停止后再部署。" >&2
   exit 1
 fi
 (cd "$REPO" && "$NODE" --test --test-timeout=20000 test/*.test.js >/dev/null) || { echo "测试未通过，停止部署。" >&2; exit 1; }

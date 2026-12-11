@@ -1,6 +1,7 @@
 // Client-side declarative UI preferences, live SSE sync (/api/events), and minimalist topbar
 // workspace controller. Drives layout attributes on <html> so every surface (topbar, panels,
 // sidebar, composer, messages, user center) updates reactively from one source of truth.
+import { openLive } from './live.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 
@@ -53,7 +54,6 @@ let current = loadCached();
 let serverFeatures = { browser: true, planner: true, monitor: true };
 let hooks = {};
 let es = null;
-let reconnectTimer = null;
 let dotObserver = null;
 const listeners = new Set();
 
@@ -279,37 +279,20 @@ function openWorkspaceMenu(anchor) {
 export function startAppEvents() {
   stopAppEvents();
   if (!hooks.isAuthed?.()) return;
-  es = new EventSource('/api/events');
-  es.addEventListener('ui', (e) => {
-    try {
-      const payload = JSON.parse(e.data);
-      if (payload?.uiConfig) setUiConfig(payload.uiConfig, { source: 'sse' });
-    } catch { /* ignore */ }
-  });
-  es.addEventListener('behavior', (e) => {
-    try {
-      const payload = JSON.parse(e.data);
-      if (payload?.insights) hooks.onBehaviorEvent?.(payload.insights);
-    } catch { /* ignore */ }
-  });
-  es.addEventListener('memory', (e) => {
-    try {
-      const payload = JSON.parse(e.data);
-      if (payload) hooks.onMemoryEvent?.(payload);
-    } catch { /* ignore */ }
-  });
-  es.onerror = () => {
-    if (es?.readyState === EventSource.CLOSED) {
-      es = null;
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => { if (!es && hooks.isAuthed?.()) startAppEvents(); }, 4000);
-    }
+  const on = (fn) => (e) => {
+    try { fn(JSON.parse(e.data)); } catch { /* ignore */ }
   };
+  es = openLive(() => '/api/events', {
+    events: {
+      ui: on((p) => { if (p?.uiConfig) setUiConfig(p.uiConfig, { source: 'sse' }); }),
+      behavior: on((p) => { if (p?.insights) hooks.onBehaviorEvent?.(p.insights); }),
+      memory: on((p) => { if (p) hooks.onMemoryEvent?.(p); }),
+    },
+    wanted: () => hooks.isAuthed?.(),
+  });
 }
 
 export function stopAppEvents() {
-  clearTimeout(reconnectTimer);
-  reconnectTimer = null;
   es?.close();
   es = null;
 }

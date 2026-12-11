@@ -4,13 +4,14 @@ import { historyText } from './gemini.js';
 import { machineField } from './runtimes.js';
 import { progressText, sideHistoryText } from './sidequestion.js';
 import { HttpError, readBody, sendJson } from './http.js';
+import { clientIdOf } from './idempotency.js';
 
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 const MAX_MESSAGE = 20000;
 const IDEM_TTL_MS = 30 * 1000;
 
 export function createSteerRoutes({
-  store, catalog, uploads, runs, projects, side,
+  store, catalog, uploads, runs, projects, side, sends,
   getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
   dirOf, geminiDirOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
 }) {
@@ -19,17 +20,31 @@ export function createSteerRoutes({
 
   function withConvLock(convId, fn) {
     const prev = convLocks.get(convId) || Promise.resolve();
-    const run = prev.catch(() => {}).then(fn);
-    convLocks.set(convId, run.finally(() => {
-      if (convLocks.get(convId) === run) convLocks.delete(convId);
-    }));
+    const run = prev.then(fn);
+    // The queue goes on whatever `fn` did; its failure is the caller's to handle. (Left
+    // unhandled here, a refused tap on 打断并立即发送 ended the whole server.)
+    const tail = run.catch(() => {}).then(() => {
+      if (convLocks.get(convId) === tail) convLocks.delete(convId);
+    });
+    convLocks.set(convId, tail);
     return run;
   }
 
   async function postFollowup(req, res, conv) {
+    const body = await readBody(req);
+    const clientId = clientIdOf(body);
+    const addedBefore = () => {
+      const all = conv.messages.flatMap((m) => [...(m.queued || []), ...m.parts.filter((p) => p.type === 'followup')]);
+      const followup = all.find((f) => f.clientId === clientId);
+      return followup && { followup };
+    };
+    return sendJson(res, 201, await sends.once(clientId, addedBefore, () => addFollowup(conv, body, clientId)));
+  }
+
+  async function addFollowup(conv, body, clientId) {
     const NOT_RUNNING = '这条回复已经结束，请直接发送';
     if (!runs.isRunning(conv.id)) throw new HttpError(409, NOT_RUNNING);
-    const { text, files } = await readInput(await readBody(req));
+    const { text, files } = await readInput(body);
     if (COMPACT_RE.test(text)) throw new HttpError(400, '压缩上下文要等当前回复结束');
     const entry = {
       id: crypto.randomUUID(),
@@ -37,12 +52,13 @@ export function createSteerRoutes({
       attachments: files.map((f) => uploads.publicView(f)),
       attachmentIds: files.map((f) => f.id),
       createdAt: new Date().toISOString(),
+      ...(clientId ? { clientId } : {}),
     };
     const live = runs.active.get(conv.id);
     const content = await contentFor(text, files, live?.remote ? { machine: live.remote.host } : null);
     if (!runs.followup(conv.id, entry, content)) throw new HttpError(409, NOT_RUNNING);
     await store.saveNow(conv);
-    return sendJson(res, 201, { followup: entry });
+    return { followup: entry };
   }
 
   async function deleteFollowup(res, conv, fid) {

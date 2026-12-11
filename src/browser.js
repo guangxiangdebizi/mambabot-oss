@@ -272,12 +272,12 @@ export class BrowserManager extends EventEmitter {
 
   /* ---------- runs, hand-off ---------- */
 
+  adopt(runId, convId, token) { this.tokens.set(createHash('sha256').update(token).digest('hex'), { convId, runId }); }
   /** A run gets a private MCP config file pointing at this app with its own bearer token. */
   async mcpConfigFor(runId, convId, extraServers = {}) {
     const token = randomBytes(32).toString('base64url');
-    this.tokens.set(createHash('sha256').update(token).digest('hex'), { convId, runId });
-    const file = join(this.dir, `mcp-${runId}.json`);
-    await writeFile(file, JSON.stringify({
+    this.adopt(runId, convId, token);
+    await writeFile(this.mcpFile(runId), JSON.stringify({
       mcpServers: {
         'browseros-neo': {
           type: 'http', url: `http://127.0.0.1:${this.cfg.port}/internal/mcp/browseros`, headers: { Authorization: `Bearer ${token}` },
@@ -285,12 +285,13 @@ export class BrowserManager extends EventEmitter {
         ...extraServers,
       },
     }), { mode: 0o600 });
-    return file;
+    return this.mcpFile(runId);
   }
 
+  mcpFile(runId) { return join(this.dir, `mcp-${runId}.json`); }
   async runEnded(runId, convId) {
     for (const [hash, t] of this.tokens) if (t.runId === runId) this.tokens.delete(hash);
-    await rm(join(this.dir, `mcp-${runId}.json`), { force: true });
+    await rm(this.mcpFile(runId), { force: true });
     if (this.help?.convId === convId && ![...this.tokens.values()].some((t) => t.convId === convId)) {
       await this.cancelHelp();
     }

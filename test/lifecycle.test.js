@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { login, makeDirs, readEvents, request, startApp } from './helpers.js';
 
-test('service restart marks an in-flight reply interrupted and keeps sessions and history', async () => {
+test('a restart that cannot keep replies marks them interrupted and keeps sessions and history', async () => {
   const dirs = await makeDirs();
   try {
-    const first = await startApp(dirs);
+    const first = await startApp(dirs, { durableRuns: false });
     const cookie = await login(first.port, first.password);
     const conv = (await request(first.port, 'POST', '/api/conversations', { body: {}, cookie })).json.conversation;
     const { run } = (await request(first.port, 'POST', `/api/conversations/${conv.id}/messages`, { body: { text: 'slow' }, cookie })).json;
@@ -14,7 +14,7 @@ test('service restart marks an in-flight reply interrupted and keeps sessions an
     await first.app.close();
     assert.ok(Date.now() - started < 5000, 'shutdown is bounded');
 
-    const second = await startApp(dirs);
+    const second = await startApp(dirs, { durableRuns: false });
     try {
       const got = await request(second.port, 'GET', `/api/conversations/${conv.id}`, { cookie });
       assert.equal(got.status, 200, 'session cookie survives restart');

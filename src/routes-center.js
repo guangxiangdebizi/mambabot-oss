@@ -10,7 +10,7 @@ const asHttp = (err) => {
   return err;
 };
 
-export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, getMemorySummary = null }) {
+export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary = null }) {
   const todos = new TodoStore(cfg.dataDir);
   await todos.load();
   const planner = new PlannerClient({ url: cfg.plannerUrl, tokenFile: cfg.plannerTokenFile });
@@ -97,7 +97,7 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, getMe
   }
 
   async function monitorApi(req, res, path, method) {
-    const snapshot = async () => ({ ...(await monitor.snapshot()), remoteHosts: remoteHosts.list() });
+    const snapshot = async () => ({ ...(await monitor.snapshot()), remoteHosts: remoteHosts.list(), link: linkStats.view() });
     if (path === '/api/monitor' && method === 'GET') {
       monitor.touch();
       return sendJson(res, 200, await snapshot());
@@ -110,7 +110,7 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, getMe
     }
     if (path === '/api/monitor/refresh' && method === 'POST') {
       const started = await monitor.refresh();
-      return sendJson(res, 200, { started, ...(await monitor.snapshot()) });
+      return sendJson(res, 200, { started, ...(await snapshot()) });
     }
     throw new HttpError(404, '接口不存在');
   }

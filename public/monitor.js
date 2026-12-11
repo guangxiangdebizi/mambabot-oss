@@ -201,6 +201,7 @@ function render() {
   const mins = d.intervalSec >= 60 ? `${Math.round(d.intervalSec / 60)} 分钟` : `${d.intervalSec} 秒`;
   body.append(el('p', 'sheet-muted mon-note', `每台设备约每 ${mins}扫描一次，只在这个面板打开时进行（关闭几分钟后自动停止），只读进程列表和最近一小时的会话记录，不做任何修改。${d.scanning ? ' 正在扫描…' : ''}`));
   if (mon.error) body.append(el('p', 'sheet-error', mon.error));
+  if (d.link) body.append(linkHealth(d.link));
 
   for (const m of d.machines) body.append(machineCard(m));
 
@@ -262,6 +263,17 @@ function cardActions(m) {
   return box;
 }
 
+/** 连接健康: how often connections broke lately, and that they were repaired (src/link-stats.js). */
+function linkHealth(k) {
+  const facts = [
+    k.page ? `网页重连 ${k.page} 次${k.gapSec ? `（平均 ${Math.max(1, Math.round(k.gapSec / k.page))} 秒接上）` : ''}` : '',
+    k.drop ? `电脑断线 ${k.drop} 次，接回 ${k.back} 次` : '',
+    k.resumed ? `重启后接着跑 ${k.resumed} 条回复` : '',
+    k.repeat ? `拦下重复发送 ${k.repeat} 次` : '',
+  ].filter(Boolean);
+  return el('p', 'sheet-muted mon-note mon-link', `连接健康（近 ${k.days} 天）：${facts.join('，') || '没有断线'}`);
+}
+
 function machineCard(m) {
   const card = el('section', `mon-card ${m.online === false ? 'offline' : ''}`);
   const head = el('div', 'mon-head');
@@ -281,6 +293,8 @@ function machineCard(m) {
   if (m.checkedAt) meta.push(`${ago(m.checkedAt)}扫描`);
   if (m.host?.memTotalMb && m.host?.memFreeMb !== null && m.online) meta.push(`内存可用 ${mem(m.host.memFreeMb)} / ${mem(m.host.memTotalMb)}`);
   if (m.host?.uptimeSec && m.online) meta.push(`已开机 ${since(new Date(Date.now() - m.host.uptimeSec * 1000).toISOString())}`);
+  const drops = mon.data?.link?.hosts?.[aiOf(m)?.host]?.drop;
+  if (drops) meta.push(`近 ${mon.data.link.days} 天回复途中断线 ${drops} 次`);
   if (meta.length) card.append(el('p', 'mon-meta', meta.join(' · ')));
   if (!m.local) card.append(cardActions(m));
   if (m.online === false) {

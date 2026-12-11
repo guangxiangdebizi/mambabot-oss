@@ -22,8 +22,11 @@ export class ConversationStore {
     return join(this.dir, `${id}.json`);
   }
 
-  /** Loads everything with bounded concurrency; replies left running by a crash are marked interrupted. */
-  async load() {
+  /**
+   * Loads everything with bounded concurrency. Replies left running are marked interrupted,
+   * except (with `keepLive`) those whose process can be attached to again (run-recovery.js).
+   */
+  async load({ keepLive = false } = {}) {
     await ensurePrivateDir(this.dir);
     const names = (await readdir(this.dir)).filter((n) => n.endsWith('.json'));
     let cursor = 0;
@@ -35,6 +38,8 @@ export class ConversationStore {
         let changed = migrate(conv);
         for (const msg of conv.messages) {
           if (!LIVE_STATUSES.has(msg.status)) continue;
+          if (keepLive && conv.live?.messageId === msg.id) continue;
+          delete conv.live;
           msg.status = 'interrupted';
           msg.error = '服务在回复过程中重启，这条回复已中断。';
           for (const part of msg.parts) if (part.type === 'approval' && part.state === 'pending') part.state = 'expired';
@@ -100,7 +105,11 @@ export class ConversationStore {
     const prev = this.writes.get(conv.id) || Promise.resolve();
     const next = prev.catch(() => {}).then(() => {
       if (this.items.get(conv.id) !== conv) return undefined;
-      return writeJsonAtomic(this.file(conv.id), conv);
+      // A running reply's checkpoint (run-recovery.js) counts once the file that holds it is there.
+      const { live } = conv;
+      let mark;
+      return writeJsonAtomic(this.file(conv.id), { toJSON: () => { mark = live?.mark?.(); return conv; } })
+        .then(() => live?.saved?.(mark));
     });
     this.writes.set(conv.id, next);
     return next;

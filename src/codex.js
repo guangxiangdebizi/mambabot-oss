@@ -312,7 +312,7 @@ export class CodexRunner {
     const cfg = run.remote ? { ...manager.cfg, codexSpawn: run.remote.spawn, codexExplain: run.remote.explain } : manager.cfg;
     const client = new CodexClient(cfg, { cwd: run.cwd, servers: run.remote ? [] : opts.mcpServers || [], permissionMode: opts.permissionMode,
       onNotification: (method, params) => this.update(run, method, params), onRequest: (method, params, id) => this.permission(run, method, params, id) });
-    run.client = client; run.child = client.child;
+    run.client = client; run.child = client.child; manager.watchLink(run);
     client.child.on('close', (code) => { if (!run.finished) { run.stderr = client.stderr; manager.finish(run, code ?? 1); } });
     await client.open();
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);

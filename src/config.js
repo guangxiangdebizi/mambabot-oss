@@ -68,6 +68,8 @@ export function loadConfig(overrides = {}) {
     maxLoginInFlight: 2,
     approvalTimeoutMs: Number(env.AW_APPROVAL_TIMEOUT_MS || 30 * 60 * 1000),
     stopGraceMs: 2500,
+    // Replies belong to a run host (run-host.cjs) and outlive restarts and dropped connections.
+    durableRuns: env.AW_DURABLE_RUNS !== '0',
     // The live browser panel needs BrowserOS (AppImage AppRun or binary); off when unset.
     browserBin: env.AW_BROWSER_BIN || '',
     browserProfile: env.AW_BROWSER_PROFILE || join(env.AW_DATA_DIR || join(home, '.local/share/assistant-web'), 'browser-profile'),

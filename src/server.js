@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,6 +7,10 @@ import { loadConfig } from './config.js';
 import { SessionStore, checkHost, checkOrigin, ensureCredentials } from './auth.js';
 import { ConversationStore, ID_RE, pathTo } from './store.js';
 import { RunManager } from './runner.js';
+import { LocalRunHost } from './run-link.js';
+import { recoverRuns } from './run-recovery.js';
+import { RunTools } from './run-tools.js';
+import { LinkStats } from './link-stats.js';
 import { ModelCatalog } from './models.js';
 import { GeminiService, geminiContext, geminiSessionPlan } from './gemini.js';
 import { CodexService } from './codex.js';
@@ -54,7 +58,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const sessions = new SessionStore(join(cfg.dataDir, 'sessions.json'), cfg.sessionTtlMs);
   await sessions.load();
   const store = new ConversationStore(join(cfg.dataDir, 'conversations'));
-  await store.load();
+  await store.load({ keepLive: cfg.durableRuns });
   const catalog = new ModelCatalog({ cfg, log });
   await catalog.load();
   const uploads = new UploadStore(cfg);
@@ -127,7 +131,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
   checkLocalServices();
 
   const maxRuns = () => prefs.maxRuns || cfg.maxRuns;
-  const runs = new RunManager({ cfg, store, log, catalog });
+  const linkStats = await new LinkStats(cfg.dataDir, log).load();
+  const localHost = cfg.durableRuns ? new LocalRunHost(join(cfg.dataDir, 'run-host'), { timing: cfg.runLinkTiming }) : null;
+  const runs = new RunManager({ cfg, store, log, catalog, localHost, stats: linkStats });
   runs.provider = provider;
   runs.handoffExtra = (await readFile(join(cfg.configDir, 'handoff.md'), 'utf8').catch(() => '')).trim();
   const browser = cfg.browserEnabled ? new BrowserManager({ cfg, log }) : null;
@@ -353,9 +359,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const monitor = new Monitor(cfg, log, {
     localRuns: () => [...runs.active.values()].filter((r) => r.child?.pid).map((r) => ({ pid: r.child.pid, title: r.conv?.title || '' })),
   });
-  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.14.0' });
+  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.15.0' });
   const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events });
-  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts, getMemorySummary: memory.summary });
+  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary: memory.summary });
   taskMcp.todos = center.todos;
   taskMcp.ui = ui;
   taskMcp.memory = memory;
@@ -371,17 +377,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const terminal = new TerminalManager({ cfg, log });
   const shares = new ShareStore(cfg.dataDir);
   await shares.load();
-  const runMcpDir = join(cfg.dataDir, 'run-mcp');
-  await mkdir(runMcpDir, { recursive: true, mode: 0o700 });
+  const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser });
 
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
 
-  runs.onRunEnd = async (run) => {
-    taskMcp.runEnded(run.id);
-    mediaMcp.runEnded(run.id);
-    await rm(join(runMcpDir, `mcp-${run.id}.json`), { force: true });
-    await browser?.runEnded(run.id, run.conv.id);
-  };
+  runs.onRunEnd = (run) => runTools.revoke(run.id, run.conv.id);
 
   const serverZone = serverTimeZone();
   const panels = createPanelRoutes({
@@ -398,12 +398,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   const chats = createChatRoutes({
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
-    contextProbe, side, shares, browser, taskMcp, mediaMcp, runMcpDir,
+    contextProbe, side, shares, runTools, linkStats,
     getPrefs: () => prefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
     serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
     dirOf, geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan,
   });
 
+  if (cfg.durableRuns) await recoverRuns(runs, { remoteOf: chats.remoteOf, restoreTools: (...a) => runTools.restore(...a) });
   scheduler.fire = chats.fireScheduledTask;
   scheduler.start();
 
@@ -561,7 +562,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       server.close();
       await runs.shutdown();
       server.closeAllConnections();
-      await store.flushAll();
+      await Promise.all([store.flushAll(), linkStats.save()]);
       clearInterval(browser?.idleTimer);
     },
   };

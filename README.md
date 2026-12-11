@@ -203,6 +203,7 @@ node src/server.js                # 默认监听 127.0.0.1:3400
 | `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | 未启用 / `~/.config/mambabot-antigravity` | Antigravity CLI（`agy`）或官方 `@google/gemini-cli`（`gemini`）可执行文件及其配置目录 |
 | `AW_GEMINI_ACCOUNTS` | — | 这台机器上的多个 Antigravity / Gemini 账号目录，格式 `名称\|目录`，逗号分隔，未登录的空目录自动隐藏 |
 | `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | 可选：`agy` 或 `gemini-cli`；认证模式 `oauth`、`env`（透传 `GEMINI_API_KEY` / `AW_GEMINI_API_KEY`）或 `vertex` |
+| `AW_DURABLE_RUNS` | `1` | 回复独立于网页服务和 SSH 连接运行：断线自动重连、重启后接着跑；设为 `0` 关闭 |
 | `AW_MONITOR_INTERVAL` | `120` | 设备监控：每台机器两次扫描之间的秒数（最少 30）；只在面板打开时扫描 |
 | `AW_MONITOR_EXCLUDE` | — | 设备监控：从不连接的 SSH 别名（逗号分隔，同一地址的其他别名一并排除）；默认为空（监控全部配置主机） |
 | `AW_MONITOR_HOSTS` | | 设备监控：只监控这些别名（逗号分隔）；默认 `~/.ssh/config` 里的全部 |

@@ -1,6 +1,7 @@
 // Live view of the agent's real browser (noVNC over an authenticated WebSocket), with the
 // hand-off states: agent working, waiting for the owner, owner in control, handed back.
 import { icon } from './icons.js';
+import { openLive } from './live.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -40,17 +41,10 @@ async function post(path) {
 export function startBrowserEvents(h) {
   hooks = h;
   stopBrowserEvents();
-  es = new EventSource('/api/browser/events');
-  es.onmessage = (e) => {
-    try { onSnapshot(JSON.parse(e.data)); } catch { /* ignore */ }
-  };
-  es.onerror = () => {
-    if (es?.readyState === EventSource.CLOSED) {
-      es = null;
-      if (hooks.browserEnabled?.() === false) return;
-      setTimeout(() => { if (!es && hooks.isAuthed?.() && hooks.browserEnabled?.() !== false) startBrowserEvents(hooks); }, 3000);
-    }
-  };
+  es = openLive(() => '/api/browser/events', {
+    onMessage: (e) => { try { onSnapshot(JSON.parse(e.data)); } catch { /* ignore */ } },
+    wanted: () => hooks.isAuthed?.() && hooks.browserEnabled?.() !== false,
+  });
 }
 
 export function stopBrowserEvents() {

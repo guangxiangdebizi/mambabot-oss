@@ -1,0 +1,313 @@
+import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { PassThrough, Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import runHost from './run-host.cjs';
+
+// The server's end of a run kept alive by a run host (run-host.cjs). `DurableChild` looks like
+// the ChildProcess the CLI wrappers already drive (stdin, stdout, stderr, kill, 'close'), but a
+// lost connection is not the end of it: it reconnects and continues from the exact byte, and a
+// later server process can attach to the same run again.
+
+const { FrameReader, connectHost, frame } = runHost;
+
+export const HOST_CODE = readFileSync(fileURLToPath(new URL('./run-host.cjs', import.meta.url)), 'utf8');
+export const HOST_VERSION = createHash('sha256').update(HOST_CODE).digest('hex').slice(0, 12);
+
+const IN_CHUNK = 256 * 1024;
+const ACK_EVERY = 256 * 1024;
+const DEFAULTS = {
+  graceMs: 10 * 60 * 1000, // how long a lost connection may last before the reply is given up
+  openMs: 90 * 1000, // one connection attempt, from start to the host's answer
+  firstTries: 2, // attempts before a run that never started counts as failed
+  pingMs: 15 * 1000,
+  silentMs: 75 * 1000, // a connection that has said nothing for this long is dead
+  retryMs: 1000,
+  retryMaxMs: 20 * 1000,
+};
+
+// Failures that another attempt right away will not change.
+const DEFINITE = /connection refused|could not resolve|no route to host|permission denied|host key verification|is not recognized|not found|无法将/i;
+
+export class DurableChild extends EventEmitter {
+  /**
+   * @param link   { version, connect({ start }) → connection } reaches the run host. A connection
+   *   emits 'data' (Buffer) and 'close' ({ stderr, code }), and has write(buf) and destroy().
+   * @param spec   what to run; absent to attach to a run that is already there
+   * @param from   output offset to continue at (bytes already handled by an earlier server)
+   * @param autoAck  output counts as handled once delivered; otherwise the owner calls ack(),
+   *   and unacknowledged output can be read again after a restart
+   */
+  constructor({ id, link, spec = null, from = 0, autoAck = true, timing = {} }) {
+    super();
+    this.id = id;
+    this.link = link;
+    this.spec = spec;
+    this.autoAck = autoAck;
+    this.t = { ...DEFAULTS, ...timing };
+    this.pid = undefined;
+    this.hostPid = null;
+    this.exitCode = null;
+    this.signalCode = null;
+    this.killed = false;
+    this.state = 'connecting'; // connecting | up | down | closed
+    this.opened = false; // the host has confirmed the run at least once
+    this.outAt = from;
+    this.acked = from;
+    this.pending = []; // input the host has not confirmed
+    this.inStart = 0; // offset of pending[0]
+    this.tries = 0;
+    this.downSince = 0;
+    this.lastError = '';
+    this.stdout = new PassThrough();
+    this.stderr = new PassThrough();
+    this.stdin = new Writable({
+      highWaterMark: 16 * 1024 * 1024,
+      write: (chunk, _enc, done) => { this.input(chunk); done(); },
+      final: (done) => { this.inputEnded = true; if (this.state === 'up') this.send({ op: 'eof' }); done(); },
+    });
+    queueMicrotask(() => this.connect());
+  }
+
+  /* ---------- connection ---------- */
+
+  connect() {
+    if (this.state === 'closed') return;
+    clearTimeout(this.retryTimer);
+    const conn = this.link.connect({ start: !this.opened && Boolean(this.spec) });
+    this.conn = conn;
+    this.rx = Date.now();
+    const reader = new FrameReader((f, payload) => { if (this.conn === conn) this.onFrame(f, payload); });
+    conn.on('data', (chunk) => {
+      this.rx = Date.now();
+      try { reader.push(chunk); } catch { conn.destroy(); }
+    });
+    conn.on('close', (info = {}) => this.lost(conn, info));
+    conn.write(frame({ op: 'open', id: this.id, from: this.outAt, ...(this.opened || !this.spec ? {} : { spec: this.spec }) }));
+    this.openTimer = setTimeout(() => conn.destroy(), this.t.openMs);
+  }
+
+  send(header, payload) {
+    if (this.state === 'up') this.conn.write(frame(header, payload));
+  }
+
+  onFrame(f, payload) {
+    switch (f.op) {
+      case 'open': this.onOpen(f); break;
+      case 'out': {
+        const fresh = payload.subarray(Math.max(0, this.outAt - f.at));
+        this.outAt = Math.max(this.outAt, f.at + payload.length);
+        if (fresh.length && !this.reported) this.stdout.write(fresh);
+        if (this.autoAck && this.outAt - this.acked >= ACK_EVERY) this.ack(this.outAt);
+        break;
+      }
+      case 'err': if (!this.reported) this.stderr.write(payload); break;
+      case 'in': this.confirmInput(f.at); break;
+      case 'exit': this.finish(f.code, f.signal); break;
+      case 'fail': this.finish(f.code ?? 1, null, f.text); break;
+      default: break;
+    }
+  }
+
+  onOpen(f) {
+    clearTimeout(this.openTimer);
+    const back = this.opened;
+    if (!back) this.inStart = f.in;
+    this.opened = true;
+    this.state = 'up';
+    this.tries = 0;
+    this.downSince = 0;
+    this.hostPid = f.pid;
+    if (this.link.local) this.pid = f.pid; // only a pid of this computer may be signalled directly
+    this.confirmInput(f.in);
+    let at = this.inStart;
+    for (const buf of this.pending) {
+      this.send({ op: 'in', at }, buf);
+      at += buf.length;
+    }
+    if (this.inputEnded) this.send({ op: 'eof' });
+    if (this.wantKill) this.send({ op: 'kill', sig: this.wantKill });
+    clearInterval(this.pingTimer);
+    this.pingTimer = setInterval(() => {
+      if (Date.now() - this.rx > this.t.silentMs) this.conn.destroy();
+      else this.send({ op: 'ping' });
+    }, this.t.pingMs);
+    this.emit('link', { state: 'up', again: back });
+  }
+
+  lost(conn, { stderr = '', code = null } = {}) {
+    if (this.conn !== conn || this.state === 'closed') return;
+    clearTimeout(this.openTimer);
+    clearInterval(this.pingTimer);
+    this.conn = null;
+    this.tries += 1;
+    this.lastError = stderr || this.lastError;
+    if (!this.opened && this.spec) {
+      // Never started (as far as we know). Asking again with the same id cannot start it twice.
+      if (this.tries >= this.t.firstTries || DEFINITE.test(stderr)) { this.finish(code ?? 255, null, stderr); return; }
+    } else {
+      if (!this.downSince) {
+        this.downSince = Date.now();
+        this.state = 'down';
+        this.emit('link', { state: 'down' });
+      }
+      if (Date.now() - this.downSince > this.t.graceMs) { this.finish(255, null, 'MAMBABOT_LOST\n'); return; }
+    }
+    const wait = Math.min(this.t.retryMaxMs, this.t.retryMs * 2 ** Math.min(this.tries - 1, 6));
+    this.retryTimer = setTimeout(() => this.connect(), wait * (0.75 + Math.random() / 2));
+    if (this.reported) this.retryTimer.unref?.(); // only delivering a kill: nobody waits for it
+  }
+
+  /* ---------- input and output ---------- */
+
+  input(chunk) {
+    for (let i = 0; i < chunk.length; i += IN_CHUNK) {
+      const buf = Buffer.from(chunk.subarray(i, i + IN_CHUNK));
+      const at = this.inStart + this.pending.reduce((n, b) => n + b.length, 0);
+      this.pending.push(buf);
+      this.send({ op: 'in', at }, buf);
+    }
+  }
+
+  confirmInput(at) {
+    while (this.pending.length && at > this.inStart) {
+      const take = Math.min(this.pending[0].length, at - this.inStart);
+      this.inStart += take;
+      if (take === this.pending[0].length) this.pending.shift();
+      else this.pending[0] = this.pending[0].subarray(take);
+    }
+  }
+
+  /** Output up to this offset is safely handled; the host may drop it. */
+  ack(at) {
+    if (at <= this.acked) return;
+    this.acked = at;
+    this.send({ op: 'ack', at });
+  }
+
+  /* ---------- endings ---------- */
+
+  kill(signal = 'SIGTERM') {
+    if (this.state === 'closed') return false;
+    this.killed = true;
+    this.wantKill = signal;
+    this.send({ op: 'kill', sig: signal });
+    // A stop must not wait for a slow or lost connection: it takes effect here now, and over
+    // there when this arrives (or, if nobody returns, by itself).
+    if (signal === 'SIGKILL' && !(this.link.local && this.state === 'up')) this.report(null, signal);
+    return true;
+  }
+
+  /** Lets go of the run without ending it, for a later server process to attach to. */
+  detach() {
+    const { conn } = this;
+    this.close();
+    conn?.destroy();
+  }
+
+  close() {
+    this.state = 'closed';
+    this.conn = null;
+    clearTimeout(this.openTimer);
+    clearTimeout(this.retryTimer);
+    clearInterval(this.pingTimer);
+  }
+
+  finish(code, signal, stderr = '') {
+    const { conn } = this;
+    if (conn && this.opened) conn.write(frame({ op: 'close' }));
+    this.close();
+    // The host closes first once it has let the run go; do not wait for it for long.
+    if (conn) setTimeout(() => conn.destroy(), 1000).unref?.();
+    if (stderr && !this.reported) this.stderr.write(stderr);
+    this.report(code, signal);
+  }
+
+  /** 'exit' and 'close' as a ChildProcess emits them: after the output has been read. */
+  report(code, signal) {
+    if (this.reported) return;
+    this.reported = true;
+    this.exitCode = code;
+    this.signalCode = signal;
+    this.stdout.once('end', () => {
+      this.emit('exit', code, signal);
+      this.emit('close', code, signal);
+    });
+    this.stderr.end();
+    this.stdout.end();
+  }
+}
+
+/** What every way of reaching a run host shares: buffered writes until it is there, one 'close'. */
+export class HostConnection extends EventEmitter {
+  constructor() {
+    super();
+    this.sink = null;
+    this.early = [];
+    this.gone = false;
+  }
+
+  ready(sink) {
+    if (this.gone) return;
+    this.sink = sink;
+    for (const buf of this.early.splice(0)) sink.write(buf);
+  }
+
+  write(buf) {
+    if (this.gone) return;
+    if (this.sink) this.sink.write(buf);
+    else this.early.push(buf);
+  }
+
+  ended(info) {
+    if (this.gone) return;
+    this.gone = true;
+    this.emit('close', info);
+  }
+}
+
+/** The run host on this server: keeps replies running while MambaBot itself restarts. */
+export class LocalRunHost {
+  constructor(dir, { timing = {} } = {}) {
+    this.dir = dir;
+    this.timing = timing;
+  }
+
+  link(version = HOST_VERSION) {
+    return {
+      version,
+      local: true,
+      connect: ({ start }) => {
+        const conn = new HostConnection();
+        let sock = null;
+        conn.destroy = () => { sock?.destroy(); conn.ended({}); };
+        connectHost({ dir: this.dir, version, code: HOST_CODE, start: start && version === HOST_VERSION }).then((s) => {
+          sock = s;
+          if (!s) {
+            // Not starting one means attaching: no host, no run.
+            if (!start) conn.emit('data', frame({ op: 'fail', code: 255, text: 'MAMBABOT_GONE\n' }));
+            conn.ended({ stderr: 'MAMBABOT_HOST\n' });
+            return;
+          }
+          if (conn.gone) { s.destroy(); return; }
+          s.on('data', (chunk) => conn.emit('data', chunk));
+          s.on('error', () => {});
+          s.on('close', () => conn.ended({}));
+          conn.ready(s);
+        }, (err) => conn.ended({ stderr: `MAMBABOT_HOST ${err.message}\n` }));
+        return conn;
+      },
+    };
+  }
+
+  spawn(bin, args, { cwd, env, id, ...rest }) {
+    return new DurableChild({
+      id, link: this.link(), spec: { bin, args, cwd, env, direct: true }, timing: this.timing, ...rest,
+    });
+  }
+
+  attach({ id, version, from, ...rest }) {
+    return new DurableChild({ id, link: this.link(version), from, timing: this.timing, ...rest });
+  }
+}

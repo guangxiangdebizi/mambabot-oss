@@ -2,6 +2,7 @@
 // their chats, then the ungrouped
 // chats by date, search, and the project menu. Shares the page's `state`; the page passes in
 // what it owns (dialogs, opening a chat, the chat menu) through initSidebar.
+import { isConnectionError, reportLost, whenOnline } from './live.js';
 import { icon } from './icons.js';
 import { el, iconButton } from './dom.js';
 import { checkMachine } from './machines.js';
@@ -56,7 +57,10 @@ export async function refreshList() {
     state.defaultDir = proj.defaultDir;
     state.projectConvs = new Map(lists);
   } catch (err) {
-    if (err.status !== 401) showBanner(err.message, 'error');
+    if (isConnectionError(err)) {
+      reportLost();
+      whenOnline().then(refreshList);
+    } else if (err.status !== 401) showBanner(err.message, 'error');
   }
   renderList();
   updateChrome();

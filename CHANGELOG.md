@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-11 - v0.15.0: Steady connections: replies outlive dropped networks and restarts
+
+- **回复不再因断线或重启中断 (`src/run-host.cjs`, `src/run-link.js`, `src/run-recovery.js`)**: a reply's CLI now belongs to a small run host instead of being a child of the web server or of an SSH session. Output and input are numbered by byte, so a lost connection to another computer is picked up exactly where it was, with nothing missing and nothing twice. The reply shows 正在重连 meanwhile and goes on over there for up to 10 minutes. A Claude reply, on this server or another computer, also continues when MambaBot restarts or crashes, including an approval that was waiting. On Windows the host is started through WMI, because everything else an SSH session starts ends with it. `AW_DURABLE_RUNS=0` turns this off.
+- **网页自动恢复 (`public/live.js`)**: every event stream of the page now shares one connection state. A break, a 502 during a restart, or 40 s of silence (a connection that only looks alive, common after a phone sleeps) is noticed, retried with growing pauses and continued from the newest event. Unlocking the phone or getting the network back checks at once. Heartbeats are now real events, as a page cannot see SSE comments.
+- **不丢消息、不重复发送 (`public/outbox.js`, `src/idempotency.js`)**: sending waits for the network and tries again by itself for up to 2 minutes. Every message carries its own id, so one whose answer was lost is never taken twice, also across a restart. (Browsers silently repeat a POST on a broken connection, which used to create duplicates.)
+- **修复一处会让整个服务崩溃的问题**: tapping 打断并立即发送 just after a reply had ended raised an unhandled rejection that ended the server, and every running reply with it.
+- **部署不再等所有回复结束**: `scripts/deploy.sh` waits only for replies that a restart would end (Codex and Antigravity; `scripts/running.mjs`).
+- **连接健康**: the device monitor shows how often connections broke in the last 7 days and how they recovered (`src/link-stats.js`).
+
 ## 2026-12-11 - v0.14.0: Governed local-first collaborative memory hub & scheduled conversation distillation
 
 - **嵌入式去中心化共享协作记忆中心 (`src/memory-hub.js`, `src/routes-memory.js`, `public/memory.js`, `public/memory.css`)**:

@@ -42,8 +42,12 @@ export class MediaMcp {
 
   serverFor(runId) {
     const token = randomBytes(32).toString('base64url');
-    this.tokens.set(createHash('sha256').update(token).digest('hex'), runId);
+    this.adopt(runId, token);
     return { type: 'http', url: `http://127.0.0.1:${this.cfg.port}/internal/mcp/media`, headers: { Authorization: `Bearer ${token}` } };
+  }
+
+  adopt(runId, token) {
+    this.tokens.set(createHash('sha256').update(token).digest('hex'), runId);
   }
 
   runEnded(runId) {

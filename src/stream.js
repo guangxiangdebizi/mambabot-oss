@@ -94,6 +94,24 @@ export class StreamTranslator {
     this.compactIndex = null;
   }
 
+  /** Everything besides the message itself that the next event depends on, as plain JSON. */
+  snapshot() {
+    const r = this.result;
+    return {
+      apiMessageId: this.apiMessageId, textMessageId: this.textMessageId || null,
+      streamed: [...this.streamed].slice(-20), toolIndex: [...this.toolIndex],
+      sessionId: this.sessionId, tailUuid: this.tailUuid, model: this.model, compactIndex: this.compactIndex,
+      result: r && {
+        subtype: r.subtype, is_error: r.is_error, result: String(r.result ?? '').slice(0, 2000),
+        permission_denials: (r.permission_denials || []).map((d) => ({ tool_name: d.tool_name })),
+      },
+    };
+  }
+
+  restore({ streamed = [], toolIndex = [], ...rest } = {}) {
+    Object.assign(this, rest, { streamed: new Set(streamed), toolIndex: new Map(toolIndex) });
+  }
+
   /** The model the runtime reports, which may differ from the one requested. */
   noteModel(model) {
     if (!model || model === this.model || model === '<synthetic>') return;
@@ -227,4 +245,17 @@ export class StreamTranslator {
       this.updatePart(index);
     }
   }
+}
+
+/** Why Claude Code asks (e.g. a safety check that applies even under bypassPermissions). */
+export function decisionReason(req) {
+  const r = req.decision_reason;
+  const text = typeof r === 'string' ? r : (r && (r.reason || r.message)) || '';
+  return String(text).replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+export function clipError(text) {
+  if (!text) return '';
+  const s = String(text).trim();
+  return s.length > 300 ? `${s.slice(0, 299)}…` : s;
 }

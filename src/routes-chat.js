@@ -1,5 +1,3 @@
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { pathTo, resumePlan } from './store.js';
 import {
   buildConversationStatus, conversationSummary as summary, conversationWindow,
@@ -15,20 +13,26 @@ import { MEDIA_SERVER } from './media.js';
 import { TASK_SERVER } from './schedule.js';
 import { displayPath } from './machines.js';
 import { HttpError, readBody, sendJson } from './http.js';
+import { PING } from './events.js';
 import { createSteerRoutes } from './routes-steer.js';
+import { Idempotency, clientIdOf } from './idempotency.js';
 
 const MAX_MESSAGE = 20000;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 
 export function createChatRoutes({
   cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
-  contextProbe, side, shares, browser, taskMcp, mediaMcp, runMcpDir,
+  contextProbe, side, shares, runTools, linkStats,
   getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
   dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null,
 }) {
+  const sends = new Idempotency({ onRepeat: () => linkStats.note('repeat') });
+
   function streamEvents(req, res, conv, url) {
     const runId = url.searchParams.get('run') || '';
+    const gap = Number(url.searchParams.get('gap'));
+    if (gap > 0 || req.headers['last-event-id']) linkStats.note('page', null, { gapSec: Math.min(gap || 0, 3600) });
     let after = Number(url.searchParams.get('after') ?? 0);
     const lastId = Number(req.headers['last-event-id']);
     if (Number.isFinite(lastId) && lastId > after) after = lastId;
@@ -56,7 +60,7 @@ export function createChatRoutes({
     }
     if (res.writableEnded) return;
     res.write(': ok\n\n');
-    const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15000);
+    const ping = setInterval(() => { if (!res.writableEnded) res.write(PING); }, 15000);
     res.on('close', () => {
       clearInterval(ping);
       sub.unsubscribe();
@@ -109,7 +113,8 @@ export function createChatRoutes({
     return {
       host, name, os: remoteHosts.osOf(host), cwd: sameMachine ? displayPath(project.remote.path) : remoteHosts.homeOf(host) || '',
       sameMachine,
-      spawn: remoteHosts.spawner(host, sel.provider, { env: { NO_COLOR: '1' } }),
+      spawn: remoteHosts.spawner(host, sel.provider, { env: { NO_COLOR: '1' }, durable: cfg.durableRuns }),
+      attach: (opts) => remoteHosts.attach(host, opts),
       onModels: (raw) => remoteSvcs.service(key)?.update?.(raw),
       explain: (stderr, code) => explainRemote(name, stderr, code),
       fail: (reason) => remoteSvcs.noteFailure(key, reason),
@@ -219,14 +224,7 @@ export function createChatRoutes({
       });
       return { assistantMessage, run };
     }
-    const servers = { [TASK_SERVER]: taskMcp.serverFor(runId), [MEDIA_SERVER]: mediaMcp.serverFor(runId) };
-    let mcpFile;
-    if (browser) {
-      mcpFile = await browser.mcpConfigFor(runId, conv.id, servers);
-    } else {
-      mcpFile = join(runMcpDir, `mcp-${runId}.json`);
-      await writeFile(mcpFile, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
-    }
+    const mcpFile = await runTools.issue(runId, conv.id);
     const extraArgs = [
       '--mcp-config', mcpFile, '--allowedTools',
       `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${TASK_SERVER}__list_todos,mcp__${TASK_SERVER}__get_platform_capabilities,mcp__${TASK_SERVER}__get_ui_config,mcp__${TASK_SERVER}__get_behavior_insights,mcp__${TASK_SERVER}__memory_list,mcp__${TASK_SERVER}__memory_read,mcp__${TASK_SERVER}__memory_search,mcp__${TASK_SERVER}__memory_distill_status,mcp__${MEDIA_SERVER}__show_file`,
@@ -246,7 +244,7 @@ export function createChatRoutes({
     return { assistantMessage, run };
   }
 
-  async function beginMessage(conv, body, { text, files }, offline = false, { bypassMaxRuns = false } = {}) {
+  async function beginMessage(conv, body, { text, files }, offline = false, { bypassMaxRuns = false, clientId = null } = {}) {
     preflight(conv, { bypassMaxRuns });
     const parentId = parentFor(conv, body.parentId);
     const sel = selection(body, conv);
@@ -267,7 +265,7 @@ export function createChatRoutes({
 
     const userMessage = {
       id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
-      parts: [{ type: 'text', text }], attachments: files.map((f) => uploads.publicView(f)),
+      parts: [{ type: 'text', text }], attachments: files.map((f) => uploads.publicView(f)), ...(clientId ? { clientId } : {}),
     };
     conv.messages.push(userMessage);
     if (!conv.title) conv.title = makeTitle(text || files[0].name);
@@ -279,17 +277,41 @@ export function createChatRoutes({
     return { userMessage, assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
   }
 
+  /** What sending a message returned, for one that was already sent (see idempotency.js). */
+  function sentBefore(conv, clientId) {
+    const userMessage = conv?.messages.find((m) => m.role === 'user' && m.clientId === clientId);
+    const assistantMessage = userMessage && conv.messages.find((m) => m.role === 'assistant' && m.parentId === userMessage.id);
+    if (!assistantMessage) return null;
+    const run = runs.publicState(conv.id);
+    return {
+      userMessage, assistantMessage, leafId: conv.leafId,
+      run: run?.messageId === assistantMessage.id ? run : { id: 'ended', seq: 0, messageId: assistantMessage.id },
+    };
+  }
+
   async function postMessage(req, res, conv) {
     const body = await readBody(req);
-    const input = await readInput(body);
-    preflight(conv);
-    await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
-    const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body);
-    return sendJson(res, 201, await beginMessage(conv, body, input, offline));
+    const clientId = clientIdOf(body);
+    return sendJson(res, 201, await sends.once(clientId, () => sentBefore(conv, clientId), async () => {
+      const input = await readInput(body);
+      preflight(conv);
+      await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
+      const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body);
+      return beginMessage(conv, body, input, offline, { clientId });
+    }));
   }
 
   async function createConversation(req, res) {
     const body = await readBody(req);
+    const clientId = clientIdOf(body);
+    const startedBefore = () => {
+      const conv = store.list().find((c) => c.messages[0]?.clientId === clientId);
+      return conv && { conversation: summary(conv, runs), ...sentBefore(conv, clientId) };
+    };
+    return sendJson(res, 201, await sends.once(clientId, startedBefore, () => startConversation(body, clientId)));
+  }
+
+  async function startConversation(body, clientId) {
     const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
     if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
     let settings = { provider: rt.provider, account: rt.account, ...machineField(rt), ...defaultSel(catalogKey(rt)) };
@@ -318,26 +340,30 @@ export function createChatRoutes({
     if (project) Object.assign(conv, { projectId: project.id, cwd: project.dir });
     if (!input) {
       if (project) await store.saveNow(conv);
-      return sendJson(res, 201, { conversation: summary(conv, runs) });
+      return { conversation: summary(conv, runs) };
     }
     let started;
     try {
-      started = await beginMessage(conv, { parentId: null, model: body.model, effort: body.effort }, input, offline);
+      started = await beginMessage(conv, { parentId: null, model: body.model, effort: body.effort }, input, offline, { clientId });
     } catch (err) {
       await store.delete(conv.id).catch(() => {});
       throw err;
     }
-    return sendJson(res, 201, { conversation: summary(conv, runs), ...started });
+    return { conversation: summary(conv, runs), ...started };
   }
 
   const steer = createSteerRoutes({
-    store, catalog, uploads, runs, projects, side,
+    store, catalog, uploads, runs, projects, side, sends,
     getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
     dirOf, geminiDirOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
   });
 
   async function regenerate(req, res, conv) {
     const body = await readBody(req);
+    return sendJson(res, 201, await sends.once(clientIdOf(body), null, () => answerAgain(conv, body)));
+  }
+
+  async function answerAgain(conv, body) {
     const userMessage = conv.messages.find((m) => m.id === body.userMessageId && m.role === 'user');
     if (!userMessage) throw new HttpError(400, '找不到要重新生成的消息');
     preflight(conv);
@@ -351,7 +377,7 @@ export function createChatRoutes({
     const content = await contentFor(text, files, sel);
     const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry });
     await store.saveNow(conv);
-    return sendJson(res, 201, { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } });
+    return { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
   }
 
   async function conversationStatus(res, conv) {
@@ -528,5 +554,8 @@ export function createChatRoutes({
     return { conversationId: conv.id };
   }
 
-  return { listConversations, createConversation, orderPinned, handleConversation, fireScheduledTask };
+  /** For a reply that outlived a restart: the computer it runs on. */
+  const remoteOf = (conv, msg) => remoteRunFor(msg.requested, conv, conv.projectId ? projects.get(conv.projectId) : null);
+
+  return { listConversations, createConversation, orderPinned, handleConversation, fireScheduledTask, remoteOf };
 }

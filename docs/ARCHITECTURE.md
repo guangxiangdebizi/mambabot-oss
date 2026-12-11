@@ -107,8 +107,28 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   `ignoreOffline` sends anyway with a note telling Claude not to keep retrying. The file panel
   opens the remote folder by default and has a source picker (云机 / each allowed folder); reply
   paths inside the project's remote folder, and `D:\…` paths inside any allowed folder, open there.
-- **Sending**: the page shows the owner's message at once (发送中) and clears the composer; a
-  failed request removes it and puts the text and attachments back. A new chat sends
+- **Run host** (`src/run-host.cjs`, `src/run-link.js`, `src/run-recovery.js`): a Claude reply on
+  this server, and any reply on another computer, runs under a daemon of its own on that machine
+  (`<data>/run-host` here, `~/.mambabot/run-host` there; one per code version, gone after a
+  minute without work). The server attaches over a Unix socket or named pipe, through SSH for
+  another computer. The wire format is JSON header lines plus raw bytes: output carries its byte
+  offset and is kept until acknowledged, input carries one too and is ignored when repeated, so
+  after a reconnect both sides go on from the same byte. `DurableChild` hides this behind the
+  ChildProcess interface. A lost connection is retried for 10 minutes (`meta.link` shows it on
+  the reply); the host ends a CLI nobody has come back to after 15. While a Claude reply runs,
+  its conversation file holds a checkpoint (`conv.live`): the output offset the saved reply
+  corresponds to, plus what the next output depends on. Output is acknowledged only once the file
+  holding its effect is written, so after a restart or crash `recoverRuns` attaches again and
+  continues from there. Codex and Antigravity keep JSON-RPC state in this process, so their
+  replies end with it (Codex on another computer still survives a lost connection).
+- **The page's connection** (`public/live.js`): all event streams are opened through `openLive`,
+  which closes a stream that breaks or stays silent for 40 s (heartbeat `event: ping` every
+  15 s), asks `/api/session` with growing pauses until the server answers, and reopens every
+  stream at its newest position. `EventSource`'s own retry is never used.
+- **Sending**: the page shows the owner's message at once (发送中) and clears the composer.
+  `public/outbox.js` retries connection failures for 2 minutes under one `clientId`, which
+  `src/idempotency.js` (and the id saved with the message) maps to one result. A send that fails
+  for good puts the text and attachments back. A new chat sends
   `POST /api/conversations` with `message: { text, attachments }`, which validates everything
   (text, model, concurrency, remote machine) before the chat exists and starts the reply in the
   same request. Queued follow-ups name the step they wait for (the running tool and its age).
