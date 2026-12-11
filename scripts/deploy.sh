@@ -42,14 +42,18 @@ say() { printf '\n== %s\n' "$*"; }
 say "预检"
 SHA=$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")
 echo "版本 $SHA"
-if ! "$NODE" "$REPO/scripts/running.mjs" "$DATA" >/dev/null; then
+idle() {
+  "$NODE" "$REPO/scripts/running.mjs" "$DATA" >/dev/null && return
   echo "线上有重启后接不上的回复正在进行，先等它结束或停止后再部署。" >&2
   exit 1
-fi
+}
+idle
 (cd "$REPO" && "$NODE" --test --test-timeout=20000 test/*.test.js >/dev/null) || { echo "测试未通过，停止部署。" >&2; exit 1; }
 if [ -n "$NGINX_CONF" ] && [ -n "$NGINX_SITE" ]; then
   sudo -n true || { echo "需要 sudo -n（安装 nginx 配置）。" >&2; exit 1; }
 fi
+
+idle # one may have started while the tests ran
 
 say "备份"
 mkdir -p "$STATE" && chmod 700 "$STATE"
