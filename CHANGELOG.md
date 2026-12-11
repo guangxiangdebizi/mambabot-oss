@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-11 - v0.11.1: Antigravity no longer disables itself when the model talks about verification
+
+- **误判“账号验证未放行”**: Antigravity reports a blocked Google account as ordinary message text, so MambaBot used to fail the run and grey out the whole service whenever a reply merely mentioned 真人验证 / Verification Required, e.g. a task reporting that Instagram asked for a human check. Such text is now only a hint: MambaBot re-runs the fixed no-tool readiness probe (`check({ force: true })`), and fails the run and marks the account `verification_required` only if Google blocks the probe too.
+
 ## 2026-12-10 - v0.11.0: Adaptive user center, explorer-style remote folder picker, per-process time zones
 
 - **用户中心按设备自适应 (#19)**: the center is now described by one declarative module registry (`public/center-modules.js`: daily tasks, todos, scheduled tasks, device monitor, usage & settings), and every layout renders from it. With a mouse or trackpad on a wide screen it is a two-column workspace: side navigation with today's summary, 日常 / 系统与工具 groups, live status lines (tasks, devices online), a three-way theme switch and sign out at the bottom, and the tools open over the right pane. On phones and touch screens it keeps tabs with counts on top, the three tools as cards with status lines, and only theme (left) and sign out (right) in the bottom bar. The layout is chosen by capability (`hover`/`pointer`/width), never by user agent; `localStorage['aw.ucPrefs']` already accepts an owner arrangement (order, hidden modules, forced layout) for a settings page later.

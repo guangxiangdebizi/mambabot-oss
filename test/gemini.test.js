@@ -203,6 +203,11 @@ test('Antigravity provider switching, grouped models + effort, quota, session re
     output = await eventsFor(sent);
     assert.match(textOf(output.events), /SLOWGEMINI:next/);
 
+    sent = await send('mention verification');
+    output = await eventsFor(sent);
+    assert.equal(finalStatus(output.events), 'done');
+    assert.equal((await api('GET', '/api/providers')).json.providers[1].availability.state, 'ready');
+
     sent = await send('verification');
     output = await eventsFor(sent);
     assert.equal(finalStatus(output.events), 'error');

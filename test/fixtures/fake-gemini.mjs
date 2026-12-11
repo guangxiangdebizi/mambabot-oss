@@ -45,6 +45,9 @@ const loadSessions = () => {
 const saveSessions = (data) => {
   if (storePath) writeFileSync(storePath, JSON.stringify(data));
 };
+// Once Google blocks the account, every prompt (the readiness probe too) gets the notice.
+const blockedPath = geminiDir ? join(geminiDir, 'fake-blocked') : '';
+const blocked = () => Boolean(blockedPath) && existsSync(blockedPath);
 
 let seq = 0;
 let sessionId = 'fake-gemini-session';
@@ -189,7 +192,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const text = m.params.prompt.at(-1)?.text || '';
       const sessions = loadSessions();
       const priorTurns = sessions[sessionId] || 0;
-      if (text.startsWith('Reply with exactly MAMBABOT_READY')) {
+      if (blocked()) {
+        answer(m.id, '⚠ Verification Required');
+      } else if (text.startsWith('Reply with exactly MAMBABOT_READY')) {
         answer(m.id, model.startsWith('gemini-') ? 'MAMBABOT_READY' : `CHECK_ON:${model}`);
       } else if (text === 'which model') {
         answer(m.id, `MODEL:${model}`);
@@ -210,7 +215,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
             options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }],
           },
         });
+      } else if (text === 'mention verification') {
+        answer(m.id, 'Instagram 要求真人验证，未重试发帖');
       } else if (text === 'verification') {
+        if (blockedPath) writeFileSync(blockedPath, '1');
         answer(m.id, '⚠ Verification Required');
       } else if (text === 'slow') {
         setTimeout(() => answer(m.id, 'SLOW'), 300);

@@ -218,9 +218,9 @@ export class GeminiService {
       : this.setAvailability('error', 'Antigravity 服务器连接未通过检查');
   }
 
-  check() {
+  check({ force = false } = {}) {
     if (this.checking) return this.checking;
-    if (Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
+    if (!force && Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
     this.checking = (async () => {
       let text = '';
       const client = new AcpClient(this.cfg, { geminiDir: this.dir, onUpdate: (u) => {
@@ -390,7 +390,7 @@ export class GeminiRunner {
         sessionId: session.sessionId,
         prompt: [{ type: 'text', text: `${history}\n\n${COMPACT_PROMPT}` }],
       }, 0);
-      this.checkResult(run, result, summary);
+      await this.checkResult(run, result, summary);
       const cleanSummary = summary.trim() || '（上下文已压缩）';
       Object.assign(run.msg.parts[idx], { state: 'done', summary: cleanSummary });
       run.translator.updatePart(idx);
@@ -444,7 +444,7 @@ export class GeminiRunner {
 
     let result = await client.request('session/prompt', { sessionId: run.sessionId, prompt: first }, 0);
     this.recordPromptUsage(run, result);
-    this.checkResult(run, result);
+    await this.checkResult(run, result);
     while (run.queued.length && !run.stopRequested && !run.terminated && !run.steering) {
       const { entry, prompt } = run.queued.shift();
       run.msg.queued = (run.msg.queued || []).filter((x) => x.id !== entry.id);
@@ -452,7 +452,7 @@ export class GeminiRunner {
       m.emit(run, { type: 'meta', queued: run.msg.queued });
       result = await client.request('session/prompt', { sessionId: run.sessionId, prompt }, 0);
       this.recordPromptUsage(run, result);
-      this.checkResult(run, result);
+      await this.checkResult(run, result);
     }
     run.translator.result = { subtype: 'success', is_error: false };
     return m.finish(run, 0);
@@ -471,10 +471,17 @@ export class GeminiRunner {
     };
   }
 
-  checkResult(run, result, extraText = '') {
+  async checkResult(run, result, extraText = '') {
     const text = `${run.msg.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')}\n${extraText}`;
-    if (VERIFICATION_REQUIRED.test(text)) throw new Error(VERIFICATION_ERROR);
+    // Antigravity reports a blocked account as message text, but the model can also just talk about
+    // verification (e.g. a site's captcha). Only the fixed no-tool probe can tell the two apart.
+    if (VERIFICATION_REQUIRED.test(text) && await this.accountBlocked(run)) throw new Error(VERIFICATION_ERROR);
     if (result.stopReason !== 'end_turn' && !run.stopRequested) throw new Error(`Antigravity 本轮未完成：${result.stopReason}`);
+  }
+
+  async accountBlocked(run) {
+    const svc = run.geminiService;
+    return svc ? (await svc.check({ force: true })).state === 'verification_required' : true;
   }
 
   update(run, u) {
