@@ -201,15 +201,22 @@ export function syncTopbarTools() {
   const wsBtn = $('workspace-btn');
   if (!wsBtn) return;
   wsBtn.hidden = foldedCount === 0;
+  let iconName = 'panels';
   if (foldedCount === 1) {
     const only = tools.find((t) => $(t.btn)?.dataset.topbarPin !== 'on');
     if (only) {
       wsBtn.dataset.tip = only.label;
       wsBtn.setAttribute('aria-label', only.label);
+      iconName = only.icon;
     }
   } else {
     wsBtn.dataset.tip = '工具面板';
     wsBtn.setAttribute('aria-label', '工具面板');
+  }
+  if (wsBtn.dataset.wsIcon !== iconName) {
+    wsBtn.dataset.wsIcon = iconName;
+    wsBtn.querySelector(':scope > svg')?.remove();
+    wsBtn.prepend(icon(iconName));
   }
 }
 
