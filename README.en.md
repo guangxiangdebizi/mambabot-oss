@@ -1,0 +1,499 @@
+<div align="center">
+
+<img src="public/icon.svg" width="76" alt="MambaBot">
+
+# MambaBot
+
+**An open-source, self-hosted, always-on AI agent**
+
+One cloud server plus your own Claude Code / Codex / Gemini subscription, and you have an assistant that is yours alone.<br>
+Hand it work from a phone or a desktop browser: it runs commands, reads and writes files, draws charts, writes reports and works on a schedule on your server, and asks you before anything that needs approval.
+
+[![version](https://img.shields.io/badge/version-0.16.0-d97757)](CHANGELOG.md)
+[![license](https://img.shields.io/badge/license-GPL--3.0-2b7489)](LICENSE)
+[![node](https://img.shields.io/badge/node-%E2%89%A5%2022-3c873a)](https://nodejs.org)
+[![deps](https://img.shields.io/badge/npm%20dependencies-0-555)](package.json)
+
+[简体中文](README.md) · **English**
+
+[Desktop](#desktop) · [Phone](#phone) · [Quick start](#quick-start) · [Step-by-step on Tencent Cloud](#step-by-step-a-server-from-scratch-on-tencent-cloud) · [Configuration](#configuration) · [Security](#security)
+
+</div>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-hero.png" alt="Desktop: in the project 行业研报 (industry report), Claude turns sales data into a bar chart, and the file panel on the right opens the report it just wrote" width="920">
+</p>
+<p align="center"><sub>Desktop: Claude charts the sales data and writes it into the report; the panel on the right opens the file it just wrote. Real v0.16.0 interface with sample data. The UI is in Simplified Chinese.</sub></p>
+
+## Why MambaBot
+
+- **The official CLIs, unchanged**: every reply starts the original `claude -p` (or Codex, or the Antigravity / Gemini CLI). Subscription logins and API keys both work, and permission rules behave exactly as in your terminal. MambaBot never touches your credentials.
+- **Zero dependencies**: one Node.js process, no npm packages, no build step. A 2 vCPU / 4 GB server is plenty.
+- **Always on**: replies are held by a separate run host, so a dropped connection, a phone going to sleep or a server restart does not stop them. Come back and pick up where it is.
+- **Everything in view**: the commands it ran and their output, the files it changed and the browser it is using are all in the right-hand panels. Anything that needs permission becomes a card, and you press Allow.
+- **Built for phones**: fits a phone screen and can be added to the home screen; notifies you when a reply finishes or needs approval; on a poor connection pictures are compressed first and uploads and downloads resume where they broke off.
+- **Your data stays with you**: chats, files and memory live on your server. GPL-3.0, change whatever you like.
+
+<details>
+<summary><b>Compared with ChatGPT dots, Grok Bot and Meta Muse</b></summary>
+
+<br>
+
+This year the big labs all launched always-on agents: the AI gets its own cloud computer and browser, you hand it work from your phone and it runs in the background. They need expensive plans or are region-locked, and your data and computer live in their cloud. MambaBot gives you the same experience on your own server.
+
+| | ChatGPT dots | Grok Bot | Meta Muse | **MambaBot** |
+|---|---|---|---|---|
+| What it is | Always-on agent with its own cloud computer and Chrome | A team of "AI coworkers" sharing a cloud computer | Personal agent in a dedicated secure VM | **Claude Code / Codex / Gemini running all the time on your own server** |
+| Scheduled / routine work | Proactive read-only research | Teach once, save as a routine | Not disclosed | **cron tasks, each with its own service and model** |
+| Browser | Chrome in the cloud computer, viewable | Can sign in to sites without an API | Connectors | **Live browser panel; logins and captchas are handed to you** |
+| Guardrails | Code-level guardrails and automated review | — | Sentinel approves outward actions | **An approval card for every tool call, four permission modes** |
+| Where the data lives | OpenAI cloud | xAI cloud | Meta VM | **Your own server** |
+| Open source | No | No | No | **Yes (GPL-3.0)** |
+
+<sub>Competitor details come from public reports; the vendors' own pages are authoritative. MambaBot is not affiliated with any of these companies or products.</sub>
+
+</details>
+
+---
+
+## Desktop
+
+On a wide screen MambaBot is a three-column workbench: projects and chats on the left, the chat in the middle, and the files, terminal and side-question panels on the right, which you can drag wider or close. The tools at the top right fold into one button by default; pin the ones you use most.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/desktop-model.png" alt="Model menu: pick the AI service and account (Claude, Codex, Antigravity), then the model and effort"></td>
+    <td width="50%"><img src="docs/screenshots/desktop-dark.png" alt="Dark mode: Claude checks disk and memory; the terminal panel lists every command it ran with the output"></td>
+  </tr>
+  <tr>
+    <td><sub><b>Model menu</b>: each chat picks its own AI service, account, model and effort.</sub></td>
+    <td><sub><b>Dark mode + terminal panel</b>: every command the AI ran, with its output; you can run your own too.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/desktop-btw.png" alt="While a reply runs: an added message says which step it waits for, and a side question is answered at once in the right-hand panel"></td>
+    <td><img src="docs/screenshots/desktop-memory.png" alt="The shared memory hub in the user center: preferences, project decisions and lessons as cards"></td>
+  </tr>
+  <tr>
+    <td><sub><b>Ask while it works</b>: an added instruction waits for the step it names; a side question is answered right away without interrupting the task.</sub></td>
+    <td><sub><b>Shared memory</b>: preferences, project decisions and lessons as cards, shared by Claude, Codex and Gemini.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/desktop-tasks.png" alt="Scheduled tasks: a morning news digest at 8:00, a server check every 6 hours, a weekly report draft on Mondays"></td>
+    <td><img src="docs/screenshots/desktop-center.png" alt="User center: to-dos, shared memory, scheduled tasks, device monitor, usage and settings"></td>
+  </tr>
+  <tr>
+    <td><sub><b>Scheduled tasks</b>: cron jobs for the AI, each with its own service and model.</sub></td>
+    <td><sub><b>User center</b>: to-dos, memory, scheduled tasks, device monitor and settings on one page.</sub></td>
+  </tr>
+</table>
+
+<details>
+<summary><b>Chat: Claude Code as a conversation</b></summary>
+
+<br>
+
+- **Model and effort**: the models come straight from the CLI (Opus, Sonnet, Haiku…), chosen per chat. If the model actually used differs from the one you picked, the page says so.
+- **Branches**: editing any message or regenerating any reply forks a new branch from that point (`‹ 1/2 ›`); switch back any time.
+- **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break.
+- **Instant sending**: your message shows at once and is retried by itself when the network drops; every message carries its own id, so nothing is sent twice. Each chat has its own composer, so unsent text and attachments stay with their chat, even across reloads.
+- **Add / Ask (补充 / 提问)**: while a reply runs, "add" goes into the running task and says which step the AI will see it after; "ask" or `/btw question` starts a separate read-only AI that answers right away with the current progress, without interrupting the task or entering its context.
+- **Quoting**: select text in a reply and press 引用 to add it to the composer as a quote; code stays a code block.
+- **Illustrated replies**: Markdown images in replies render inline, from server files or the web (fetched by the server, so a phone in mainland China still sees images hosted abroad), with a swipeable full-screen viewer.
+- **Delivered files**: reports, spreadsheets and archives come as attachment cards via `show_file`; open them in place or download (with progress, resumable).
+- Markdown tables, syntax highlighting with one-click copy, dark mode, full-text search, Markdown export and read-only share links.
+
+</details>
+
+<details>
+<summary><b>File reader: read in the page, no download needed</b></summary>
+
+<br>
+
+| Type | Shown as |
+|---|---|
+| PDF | Bundled pdf.js: CJK text, selectable text, zoom, page numbers, lazy rendering for long files, password prompt |
+| Word (docx) | Headings, paragraph styles, numbering, tables (merged cells), images, links, an outline to jump by heading |
+| Excel (xlsx) | Sheet switching, merged cells, date / percent / thousands formats |
+| PowerPoint (pptx) | Slide by slide: titles, text levels, images, tables and speaker notes |
+| CSV / TSV | A table, with GBK encoding detected |
+| Markdown, code, text | Rendered Markdown (relative images too, source toggle), code with line numbers |
+| Jupyter notebooks | Markdown cells, code, text output and charts |
+| Images, audio, video | Full-screen images, seekable audio and video |
+| HTML | A safe preview with no scripts and no network, source toggle |
+
+File links and back-quoted paths in replies, your attachments, delivered file cards and the file panel's tree all open with one tap. Locations holding credentials or service data never open.
+
+</details>
+
+<details>
+<summary><b>Projects, file panel and terminal</b></summary>
+
+<br>
+
+- **Projects**: each project is a directory on the server. Its chats run there and share its files, its project `CLAUDE.md` and its memory, so you do not repeat the background every time.
+- **File panel**: the project's tree; tap a file to open it in the reader. It refreshes after the AI changes files. Read-only; `.env`, private keys, `.ssh` and `.git` are hidden.
+- **Terminal panel**: run your own commands in the project directory with live output; `cd` sticks, Ctrl+C stops. Every command the AI ran in the chat is listed too, with its full output.
+- **Slash commands**: type `/` for the CLI's own commands and the web ones; `/compact` frees context, `/status` shows context use and spend.
+
+</details>
+
+<details>
+<summary><b>Several AI services and accounts</b></summary>
+
+<br>
+
+- **Claude**: with several of your own Claude accounts signed in on the server, each chat can pick its account; the accounts share chat history.
+- **Codex · ChatGPT**: your ChatGPT subscription through the official Codex app-server, with resume, fork, `/compact`, `/btw` and `/status`.
+- **Antigravity / Gemini**: the Antigravity CLI (`agy`) or the official `gemini` CLI, listing every model your plan offers.
+- Every chat and every scheduled task keeps its own service and account; the default in Settings only applies to new chats. Each service's 5-hour and weekly usage is shown in Settings.
+
+See [Configuration](#configuration).
+
+</details>
+
+<details>
+<summary><b>Remote computers: your machines at home and at work</b></summary>
+
+<br>
+
+- Under Settings › 远程机器, add SSH aliases from the server's `~/.ssh/config` (say, a home PC reached over Tailscale or a reverse tunnel) and the folders you allow. The file panel then switches between the server and those folders, with the same browsing, preview and download. Read-only; MambaBot stores no passwords and creates or exports no keys.
+- **Remote projects**: a project can live in a folder on one of those machines. The AI runs on the server and is told which computer holds the files and which SSH alias reaches it. You are asked first when the machine is offline.
+- **Running on another computer**: the AI itself can also run on another machine, held by a run host there that resumes byte by byte after a dropped connection.
+- **Device monitor**: one page shows which computers are online, which AI tools run on each (Claude Code, Codex, Gemini CLI, Cursor…) and what they are doing.
+
+</details>
+
+<details>
+<summary><b>An interface you can reshape: presets, a visual editor, or just ask</b></summary>
+
+<br>
+
+- Three presets: **Simple chat**, **Standard workbench** (default) and **Pro**; every module (files, terminal, browser, side questions, to-dos, scheduled tasks, device monitor, memory) can be switched on or off.
+- Topbar style, pinned tools, density and chat width are in 界面布局 (layout).
+- Or tell the AI "turn off the terminal and switch to simple mode": every open tab updates at once, no reload.
+- Local usage insights: only interface actions are recorded, on your own server (never chat text, paths or URLs). Tools you keep unfolding or modules you never use turn into suggestions on the new-chat page, applied with one tap or discussed with the AI. Turn it off or clear it any time.
+
+</details>
+
+<details>
+<summary><b>Optional: live browser panel</b></summary>
+
+<br>
+
+A real [BrowserOS](https://browseros.com) runs on the server and you watch the AI use it live on the right. For logins, QR codes and captchas the AI hands control to you, and you hand it back when done. Needs BrowserOS, Xvfb, x11vnc and noVNC; see `AW_BROWSER_BIN`.
+
+</details>
+
+---
+
+## Phone
+
+On a phone MambaBot is a single column: the chat fills the screen, the sidebar and panels slide in from the edges, and the user center is a page of cards. Buttons sit where a thumb reaches them and never cover the system copy menu. Add it to the home screen and it behaves like an app.
+
+<p align="center">
+  <img src="docs/screenshots/mobile-chat.png" alt="A chat on a phone: steps folded, the chart inline in the reply" width="24%">
+  <img src="docs/screenshots/mobile-approval.png" alt="Approval card: asked before exporting a PDF; allow, allow for this reply, or deny" width="24%">
+  <img src="docs/screenshots/mobile-sidebar.png" alt="Sidebar: projects and chats; running replies have a green dot" width="24%">
+  <img src="docs/screenshots/mobile-slash.png" alt="Typing / opens the slash commands" width="24%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/mobile-center.png" alt="User center: to-do list and tool cards" width="24%">
+  <img src="docs/screenshots/mobile-settings.png" alt="Usage and settings: AI services and 5-hour and weekly usage" width="24%">
+  <img src="docs/screenshots/mobile-dark.png" alt="A code block in dark mode" width="24%">
+  <img src="docs/screenshots/mobile-login.png" alt="Login page: paste the login secret" width="24%">
+</p>
+<p align="center"><sub>Chat · approval card · sidebar · slash commands / user center · usage and settings · dark mode · login</sub></p>
+
+<details>
+<summary><b>Getting the most out of it on a phone</b></summary>
+
+<br>
+
+- **Hand off the task and lock the screen**: replies run on the server whether or not the page is connected. With system notifications on (Settings), you hear when a reply finishes, fails or needs approval (on iPhone, add the page to the home screen first and open it from there); unlock and the page catches up by itself.
+- **Approval cards** show the full command or file content with three buttons: Allow, Allow for this reply, Deny. To tap less, switch to the "auto" or "accept edits" permission mode in Settings.
+- **Add / Ask next to the composer**: while a task runs, extra instructions queue up; switch to Ask to get the progress right away without interrupting it.
+- **Sidebar**: open it at the top left; projects fold, chats can be dragged to Pinned; running replies have a green dot.
+- **Poor connections**: pictures are compressed on the phone first (a 4K screenshot goes from about 6 MB to 250 KB), uploads and downloads show progress and resume; sending retries by itself and never duplicates.
+- **Select text and press 引用 (quote)**: the button sits above the composer, clear of the system copy menu.
+
+</details>
+
+---
+
+## Quick start
+
+You need a Linux server, Node.js ≥ 22 and a signed-in [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude` can chat; a subscription login or `ANTHROPIC_API_KEY` both work).
+
+```sh
+git clone https://github.com/guangxiangdebizi/mambabot-oss.git ~/mambabot
+cd ~/mambabot
+node src/server.js                # listens on 127.0.0.1:3400
+```
+
+The first start creates a login secret in `~/.config/assistant-web/initial-login-secret`. Open `http://127.0.0.1:3400` (from your own computer, forward it with `ssh -L 3400:127.0.0.1:3400 your-server`) and paste the secret.
+
+To keep it running and reach it from your phone, add nginx and HTTPS as in the walkthrough below.
+
+## Step by step: a server from scratch on Tencent Cloud
+
+<details>
+<summary><b>☁️ Expand: buy a server → install → HTTPS → sign in on your phone (about 30 minutes)</b></summary>
+
+<br>
+
+Our own MambaBot runs on a Tencent Cloud **Lighthouse server, 2 vCPU / 4 GB, Silicon Valley**, and every step below was done on that machine. Any Ubuntu 24.04 server with 2 vCPU / 4 GB works the same way. No domain needed: sslip.io gives you a free host name that can get an HTTPS certificate.
+
+### 1. Buy a server
+
+1. Open Tencent Cloud's official campaign page (Chinese site): <https://cloud.tencent.com/act/pro/double12-2025> and pick an overseas **Lighthouse** (轻量应用服务器) plan; prices are as listed there. Outside mainland China, Tencent Cloud's international site or any other provider is fine.
+2. Region: **Silicon Valley** (Singapore, Tokyo and other overseas regions also work). They reach GitHub, npm and the AI services without trouble.
+3. Size: **2 vCPU / 4 GB** or more. Each running reply takes about 400 MB, so 2 vCPU / 4 GB comfortably runs about 3 at once.
+4. Image: **Ubuntu Server 24.04 LTS**.
+5. In the [Lighthouse console](https://console.cloud.tencent.com/lighthouse), note the **public IP** and check that the instance firewall allows **TCP 22, 80 and 443** (the default rules usually do; add them if not).
+
+### 2. Sign in to the server
+
+Reset the instance password in the console (or bind an SSH key), then sign in from your own computer (Windows 10/11 ships `ssh`):
+
+```sh
+ssh ubuntu@YOUR_PUBLIC_IP
+```
+
+The console's Login button opens a web terminal too. Run everything below as this normal user, not root.
+
+### 3. Install Node.js 22, Claude Code and a few tools
+
+```sh
+sudo apt update && sudo apt install -y git tmux nginx certbot
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+curl -fsSL https://claude.ai/install.sh | bash     # official Claude Code installer, into ~/.local/bin
+exec bash -l                                       # put the new claude on PATH
+node -v && claude --version
+```
+
+Then run `claude` and sign in to your own Claude account with `/login` (it prints a link; open it in a browser, authorize, and paste the code back). Once it answers, leave with `/exit`.
+
+### 4. Download and configure MambaBot
+
+Pick the address first. Replace the dots in your public IP with dashes and add `.sslip.io`: that host name points at your server. IP `203.0.113.10` becomes `203-0-113-10.sslip.io`:
+
+```sh
+D=203-0-113-10.sslip.io            # use your own
+git clone https://github.com/guangxiangdebizi/mambabot-oss.git ~/mambabot
+mkdir -p ~/.config/assistant-web
+cp ~/mambabot/deploy/site.env.example ~/.config/assistant-web/site.env
+chmod 600 ~/.config/assistant-web/site.env
+sed -i "s/^AW_ALLOWED_HOSTS=.*/AW_ALLOWED_HOSTS=$D/" ~/.config/assistant-web/site.env
+```
+
+`site.env` already sets `TZ=Asia/Shanghai` (the time zone scheduled tasks use; change it to yours) and `AW_TRUST_PROXY=1`, `AW_COOKIE_SECURE=1` for running behind nginx. See [Configuration](#configuration) for the rest.
+
+### 5. Get an HTTPS certificate and set up nginx
+
+```sh
+sudo mkdir -p /var/www/certbot
+# Port 80 only at first, so Let's Encrypt can check the name
+echo "server { listen 80; server_name $D; location ^~ /.well-known/acme-challenge/ { root /var/www/certbot; } }" \
+  | sudo tee /etc/nginx/conf.d/mambabot.conf
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot certonly --webroot -w /var/www/certbot -d $D \
+  --agree-tos --register-unsafely-without-email -n --deploy-hook "systemctl reload nginx"
+# With the certificate in place, switch to the full config (streaming, uploads and the browser panel are set up)
+sed "s/example.com/$D/g" ~/mambabot/deploy/nginx.example.conf | sudo tee /etc/nginx/conf.d/mambabot.conf >/dev/null
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+The certificate lasts 90 days; certbot renews it and reloads nginx by itself.
+
+### 6. Start it, and start it again after a reboot
+
+```sh
+tmux new-session -d -s mambabot -c ~/mambabot scripts/serve.sh
+(crontab -l 2>/dev/null; echo "@reboot tmux new-session -d -s mambabot -c $HOME/mambabot scripts/serve.sh") | crontab -
+sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # the login secret; copy it
+```
+
+`serve.sh` restarts the server after a crash; the log is `~/.local/share/assistant-web/logs/server.log`.
+
+### 7. Open it on your phone
+
+<img src="docs/screenshots/mobile-login.png" alt="Login page" width="220" align="right">
+
+1. Open `https://203-0-113-10.sslip.io` (yours) in the phone's browser and paste the login secret.
+2. Choose "Add to Home Screen" in the browser menu, and open it like an app from now on.
+3. Turn on system notifications under User center › Usage and settings to hear when a reply finishes or needs approval.
+4. If the page or downloads are slow because you are far from the server (for example in China with the server in Silicon Valley), switch the server to BBR: `sudo bash ~/mambabot/scripts/net-tune.sh apply` (it affects the whole server; `revert` undoes it; read the note at the top of the script first).
+
+<br clear="right">
+
+**Updating later**: `cd ~/mambabot && git pull`, then `tmux kill-session -t mambabot` and run the first line of step 6 again. For deploys with tests, a backup and automatic rollback, use `scripts/deploy.sh` (see `LIVE_DIR` in `deploy/site.env.example`).
+
+</details>
+
+<details>
+<summary><b>✅ Expand: once it is running, what to ask it</b></summary>
+
+<br>
+
+After signing in, just say what you want. A few to start with:
+
+| You say | It will |
+|---|---|
+| Make a project "Industry report", chart `sales.csv` (dragged in) as bars and write three takeaways | Read the data, write a script, draw the chart inline in the reply, save the report in the project, open it on the right |
+| Every morning at 8, summarize yesterday's industry news into `news/` | Create a scheduled task that runs daily; pause it or change the time under Scheduled tasks |
+| How much disk and memory is left? Any odd processes? | Run `df`, `free` and `ps` and sum it up in a table; commands and output are in the terminal panel |
+| Export the report as a PDF into `~/exports` | Show an approval card with the full command, and run it only after you press Allow |
+| (while a task runs) `/btw how far along are you?` | A separate read-only AI answers right away; the task carries on |
+| Remember: lead with the conclusion | Save a shared memory card that Claude, Codex and Gemini all follow from now on |
+| Switch the interface to simple mode and hide the terminal | Change the interface settings; every open tab updates at once |
+| Show me the draft in `D:\Thesis` on my home PC | First add its SSH alias under 远程机器 (with Tailscale or a reverse tunnel on the home PC); then browse and preview it in the file panel |
+
+More:
+
+- **Use your ChatGPT / Codex subscription**: sign in on the server with `CODEX_HOME=~/.config/mambabot-codex codex login`, set `AW_CODEX_BIN` in `site.env`, restart, and pick "Codex · ChatGPT" in the model menu.
+- **Use Antigravity / Gemini**: sign in and fill `~/.config/assistant-web/gemini.env` as in [docs/gemini.md](docs/gemini.md), restart, and pick "Antigravity · Google AI".
+- **Several Claude accounts**: see "Several Claude accounts" under [Configuration](#configuration).
+- **Notes about this machine for the AI**: write what the AI should know (cores and memory, whether `sudo` works, what each SSH alias points to) in `~/.config/assistant-web/handoff.md`; it is added to every reply.
+- **Share memory with your other computers**: User center › Shared memory › 跨端接入 issues a token, and Claude Code, Codex or Cursor on your laptop can read and write the same memory.
+
+</details>
+
+---
+
+## Configuration
+
+Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/assistant-web/site.env`; restart the service after a change.
+
+<details>
+<summary><b>All environment variables</b></summary>
+
+<br>
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AW_PORT` / `AW_HOST` | `3400` / `127.0.0.1` | Listen address; keep it local and let nginx face the internet |
+| `AW_ALLOWED_HOSTS` | — | Public host names (comma-separated), checked against Host |
+| `AW_TRUST_PROXY` / `AW_COOKIE_SECURE` | `0` | Set both to `1` behind nginx |
+| `AW_CLAUDE_CWD` | `~/assistant-home` | The AI's working directory, separate from your terminal sessions |
+| `AW_CLAUDE_ACCOUNTS` | — | Your own Claude accounts on this host, `name\|config dir`, comma-separated |
+| `AW_CLAUDE_TZ` | inherits `TZ` | Time zone for Claude CLI processes only; `system` follows the host |
+| `AW_CODEX_BIN` / `AW_CODEX_HOME` | off / `~/.config/mambabot-codex` | The official Codex binary and its own config directory |
+| `AW_CODEX_EMAIL` | — | Optional: the ChatGPT email Codex must be signed in with |
+| `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | off / `~/.config/mambabot-antigravity` | The Antigravity CLI (`agy`) or official `gemini` binary and its config directory |
+| `AW_GEMINI_ACCOUNTS` | — | Several Antigravity / Gemini profile directories, `name\|dir` |
+| `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | `agy` or `gemini-cli`; auth `oauth`, `env` or `vertex` |
+| `AW_ACCOUNT_LINKS` | — | Your other MambaBot sites, listed under Settings › switch site, `name\|https://host` |
+| `AW_DATA_DIR` / `AW_CONFIG_DIR` | `~/.local/share/assistant-web` / `~/.config/assistant-web` | Chat data / login credentials |
+| `AW_DURABLE_RUNS` | `1` | Replies run apart from the web server and SSH connections and continue after breaks and restarts; `0` turns it off |
+| `AW_BROWSER_BIN` / `AW_BROWSER_PROFILE` | — | Turns on the live browser panel (needs BrowserOS, Xvfb, x11vnc, noVNC and `sudo -n iptables`) |
+| `AW_BROWSER_LANG` / `AW_BROWSER_TZ` | `zh-CN` / host | Language and time zone of the built-in browser |
+| `AW_REMOTE_IMAGES_FAKE_IP` | `0` | Set to `1` when the server's DNS goes through a local fake-ip proxy (names resolve to 198.18.x.x) |
+| `AW_REMOTE_MAX_MB` | `20` | Largest single file previewed or downloaded from a remote machine (MB) |
+| `AW_MONITOR` / `AW_MONITOR_INTERVAL` | `1` / `120` | Device monitor on/off; seconds between scans of each machine (min 30, only while the panel is open) |
+| `AW_MONITOR_HOSTS` / `AW_MONITOR_EXCLUDE` | — | SSH aliases to monitor only / never connect to (comma-separated) |
+| `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | User center › daily tasks: your planner service and its bearer token file; hidden when unset |
+| `TZ` | `UTC` in `serve.sh` | Scheduled tasks run in this time zone |
+
+</details>
+
+<details>
+<summary><b>Several Claude accounts</b></summary>
+
+<br>
+
+Sign each account in with its own Claude Code config directory, then share chat history and skills with the default one:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-2 claude            # /login with the second account
+ln -s ~/.claude/projects ~/.claude-2/projects  # if it exists, move its contents into ~/.claude/projects first
+ln -s ~/.claude/skills ~/.claude-2/skills
+```
+
+Then set `AW_CLAUDE_ACCOUNTS="Main|~/.claude,Second|~/.claude-2"` in `site.env` and restart. Only your own accounts; see [Accounts and Anthropic's terms](#accounts-and-anthropics-terms).
+
+</details>
+
+<details>
+<summary><b>ChatGPT / Codex subscription</b></summary>
+
+<br>
+
+MambaBot speaks the official Codex app-server protocol. As the service user, run `CODEX_HOME=~/.config/mambabot-codex codex login` and sign in through ChatGPT's own authorization page; then set `AW_CODEX_BIN` and friends in `site.env` or `~/.config/assistant-web/codex.env` and restart. Check the Codex connection in Settings, then pick "Codex · ChatGPT" for a chat in the model menu. MambaBot reads no browser cookies and uses no API key; login and renewal are handled by Codex itself.
+
+Codex chats keep persistent Codex threads: replies resume the thread, branching from an earlier message uses Codex's own fork, and `/compact`, `/btw` and `/status` use Codex's own features.
+
+</details>
+
+<details>
+<summary><b>Notes about this machine for the AI</b></summary>
+
+<br>
+
+Describe the machine in `~/.config/assistant-web/handoff.md`, for example "this is a 2-core server", "`sudo -n` works", "SSH alias xxx is my home PC". It is appended to the system prompt of every reply. The file stays on your server and never goes into the repository.
+
+</details>
+
+---
+
+## Security
+
+MambaBot gives a web login everything the server user can do (the terminal panel is a command line). Please:
+
+- **Guard the login secret**: whoever has it can do as much as you can over SSH. To change it, run `node scripts/reset-login.mjs` and restart.
+- **Always use HTTPS** from outside (see `deploy/nginx.example.conf`).
+- **Be careful with "bypass" mode**: tool calls are no longer confirmed one by one, and if the user also has passwordless sudo, the web login is effectively root.
+- Web pages the AI reads may carry prompt injection; for important work keep the "ask every time" or "auto" mode.
+
+<details>
+<summary><b>How MambaBot protects itself</b></summary>
+
+<br>
+
+- The login secret is random and stored only as a scrypt hash; cookies are `HttpOnly; SameSite=Strict; Secure`; Origin and Host are checked (against DNS rebinding); logins are rate-limited.
+- A strict CSP; model output is rendered as text, never HTML. Office files are parsed into plain data on the server; HTML is previewed only in a sandbox with no scripts.
+- The server never presses Allow for you. The file panel, the reader and `show_file` all go through a credential deny list (`~/.ssh`, `~/.claude`, service config and data, browser profiles, `/proc` and more).
+- Web images in replies are fetched by the server from public addresses only; if that worries you, set external images to "show on tap" in Settings.
+- Usage insights record interface actions only, never chat text, paths or URLs, and stay on your server.
+
+The full security model is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security-model).
+
+</details>
+
+## Accounts and Anthropic's terms
+
+MambaBot is a web front end for the official Claude Code using your own account, so Anthropic's terms apply to you. Breaking them can get your account suspended or banned.
+
+<details>
+<summary><b>What MambaBot does, and what you should keep in mind</b></summary>
+
+<br>
+
+**What MambaBot does**
+
+- It runs only the unmodified `claude` CLI published by Anthropic and never replaces its login.
+- "Several Claude accounts" only switches `CLAUDE_CONFIG_DIR`; you sign each account in yourself with `/login` on the server.
+- It never reads, stores or relays your Claude credentials. The web login secret only opens MambaBot and has nothing to do with your Claude account; the whole `~/.claude` directory is blocked in the file panel, the reader and `show_file`.
+
+**What to keep in mind**
+
+- **One deployment is for you alone.** Do not share the login secret, and do not use your subscription to serve, run work for or charge other people. Anyone else should deploy their own copy with their own account; a product for other users should use a Claude Console API key under the Commercial Terms.
+- **Subscription limits are sized for ordinary personal use.** Schedule tasks as needed; do not keep the AI busy around the clock.
+- **If an account is banned, do not continue with another one.** Only put your own accounts in "Several Claude accounts".
+- **Regions**: Anthropic serves only [supported countries and regions](https://www.anthropic.com/supported-countries). A server in a supported region does not make your own location supported; check for yourself.
+- **Content**: follow the [Usage Policy](https://www.anthropic.com/legal/aup); do not try to jailbreak or get around the model's safeguards.
+
+This is a reminder, not legal advice; Anthropic's current terms govern: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [Usage Policy](https://www.anthropic.com/legal/aup), [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance).
+
+</details>
+
+---
+
+## More
+
+- [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Gemini / Antigravity](docs/gemini.md)
+- Questions and ideas are welcome as [issues](https://github.com/guangxiangdebizi/mambabot-oss/issues) and PRs.
+
+## License
+
+[GPL-3.0](LICENSE). MambaBot is an independent project, not affiliated with or endorsed by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.
