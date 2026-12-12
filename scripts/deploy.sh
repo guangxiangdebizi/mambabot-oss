@@ -57,7 +57,8 @@ idle # one may have started while the tests ran
 
 say "备份"
 mkdir -p "$STATE" && chmod 700 "$STATE"
-tar czf "$STATE/data.tgz" -C "$(dirname "$DATA")" "$(basename "$DATA")"
+# GNU tar exits 1 when a live durable conversation writes mid-backup; exit 2+ is a real error.
+tar --exclude='*.sock' -czf "$STATE/data.tgz" -C "$(dirname "$DATA")" "$(basename "$DATA")" || { rc=$?; [ "$rc" -eq 1 ] || exit "$rc"; }
 [ -n "$NGINX_CONF" ] && sudo -n cat "$NGINX_CONF" > "$STATE/nginx.conf"
 echo "$LIVE_DIR.prev-$TS" > "$STATE/prev-dir"
 echo "$SHA" > "$STATE/commit"
