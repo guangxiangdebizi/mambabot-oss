@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
 import { eachLine, killProcessTree, managedSpawnOptions } from './proc.js';
 import { Checkpoint, localFailure } from './run-recovery.js';
-import { StreamTranslator, approvalDetail, clipError, decisionReason, summarizeTool } from './stream.js';
+import { StreamTranslator, approvalDetail, clipError, decisionReason, summarizeTool, toolDiff } from './stream.js';
 import { GeminiRunner, splitGeminiModelId } from './gemini.js';
 import { CodexRunner } from './codex.js';
 import { PERMISSION_MODES, buildHandoff, catalogKey, projectNote, remoteNote } from './runtimes.js';
@@ -28,6 +28,9 @@ export class RunManager {
     this.provider = () => 'claude';
     this.gemini = new GeminiRunner(this);
     this.codex = new CodexRunner(this);
+    this.onRunStart = null;
+    this.onApprovalChange = null;
+    this.onRunSettled = null;
     this.onRunEnd = null;
     this.beforeSave = null;
     this.handoffExtra = '';
@@ -45,38 +48,34 @@ export class RunManager {
     return this.active.has(convId);
   }
 
+  pendingApprovals(convId) { return this.active.get(convId)?.approvals?.size || 0; }
   publicState(convId) {
     const run = this.active.get(convId);
-    return run ? { id: run.id, seq: run.seq, messageId: run.msg.id } : null;
+    return run ? { id: run.id, seq: run.seq, messageId: run.msg.id, approvals: run.approvals.size } : null;
   }
 
-  /**
-   * @param content string or Claude content blocks for the user turn
-   * @param opts.model / opts.effort  validated selection, passed to the CLI as-is
-   * @param opts.resume  { sessionId, at?, fork? } from resumePlan()
-   * @param opts.cwd  the chat's working directory (its project's); the default one otherwise
-   * @param opts.project  { name } of the chat's project, mentioned to Claude
-   */
-  /**
-   * @param opts.remote  the reply runs on one of the owner's other computers (remote-runtimes.js):
-   *   { host, name, os, cwd (a path there), spawn(bin, args, opts), onModels?, explain?, service }
-   */
   start(conv, message, content, {
     model = '', effort = '', resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
     cwd = this.cfg.claudeCwd, project = null, mcpServers = [], provider = this.provider(),
-    // The chat's own Claude or Gemini account; undefined = the server's default.
     account = null, claudeDir = this.claudeDir(), geminiDir = undefined, geminiService = undefined, geminiAccount = undefined,
-    codexThread = null, compact = false, remote = null,
+    codexThread = null, compact = false, remote = null, timeoutSec = 0,
   } = {}) {
-    if (account && geminiAccount !== undefined) return this.gemini.start(conv, message, content, {
+    const armTimeout = (run) => {
+      if (timeoutSec > 0 && run && !run.timeoutTimer) {
+        run.timeoutTimer = setTimeout(() => this.stop(conv.id, { timeout: true }), timeoutSec * 1000);
+        run.timeoutTimer.unref?.();
+      }
+      return run;
+    };
+    if (account && geminiAccount !== undefined) return armTimeout(this.gemini.start(conv, message, content, {
       model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
-    });
-    if (provider === 'gemini') return this.gemini.start(conv, message, content, {
+    }));
+    if (provider === 'gemini') return armTimeout(this.gemini.start(conv, message, content, {
       model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
-    });
-    if (provider === 'codex') return this.codex.start(conv, message, content, {
+    }));
+    if (provider === 'codex') return armTimeout(this.codex.start(conv, message, content, {
       model, effort, runId, permissionMode, cwd, project, mcpServers, thread: codexThread, compact, remote,
-    });
+    }));
     message.provider = 'claude';
     if (account && !remote) message.account = account;
     if (remote) message.machine = remote.host;
@@ -116,24 +115,21 @@ export class RunManager {
     this.send(run, { type: 'control_request', request_id: `init_${run.id}`, request: { subtype: 'initialize', hooks: null } });
     this.sendUser(run, randomUUID(), content);
     this.log.info(`回复开始 conv=${conv.id} run=${run.id} pid=${run.child.pid ?? '-'}${remote ? ` host=${remote.host}` : ''}`);
-    return run;
+    return armTimeout(run);
   }
 
-  /** A running reply's record; a later server process builds the same one (run-recovery.js). */
   newRun({ id, conv, msg, cwd, remote = null }) {
     const run = {
       id, conv, msg, cwd, seq: 0, baseSeq: 0, offset: 0, events: [], listeners: new Set(),
-      approvals: new Map(), stopRequested: false, finished: false, steering: false, stderr: '', killTimers: [],
-      // uuids of the user messages written to this process; their replays are not transcript tails.
+      approvals: new Map(), stopRequested: false, timedOut: false, finished: false, steering: false, stderr: '', killTimers: [],
       sent: new Set(), inputClosed: false, pendingStdin: [],
-      // Between turns (after a result) and the background tasks Claude left running: while any
-      // run, Claude Code wakes the reply up again when they finish, so input stays open.
-      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, remote,
+      idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, timeoutTimer: null, remote,
     };
     run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
     run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev));
     this.active.set(conv.id, run);
     this.recent.delete(conv.id);
+    this.onRunStart?.(run);
     return run;
   }
 
@@ -392,19 +388,20 @@ export class RunManager {
     const suggestions = (Array.isArray(req.permission_suggestions) ? req.permission_suggestions : [])
       .filter((x) => x && x.type === 'addRules' && x.behavior === 'allow')
       .map((x) => ({ ...x, destination: 'session' }));
+    const diff = toolDiff(req.tool_name, req.input);
     const index = run.translator.pushPart({
       type: 'approval', id: approvalId, tool: req.tool_name,
       summary: req.description || summarizeTool(req.tool_name, req.input),
-      detail: approvalDetail(req.tool_name, req.input), state: 'pending', canAllowForRun: suggestions.length > 0,
+      detail: approvalDetail(req.tool_name, req.input), ...(diff ? { diff } : {}), state: 'pending', canAllowForRun: suggestions.length > 0,
       ...(decisionReason(req) ? { reason: decisionReason(req), safetyCheck: req.decision_reason_type === 'safetyCheck' } : {}),
     });
     this.holdApproval(run, approvalId, { requestId: m.request_id, index, input: req.input, suggestions });
   }
 
-  /** Waits for the owner's answer, for a limited time. */
   holdApproval(run, id, approval) {
     const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.cfg.approvalTimeoutMs);
     run.approvals.set(id, { ...approval, timer });
+    this.onApprovalChange?.(run, id, run.msg.parts[approval.index]);
   }
 
   approvalByRequest(run, requestId) {
@@ -428,6 +425,7 @@ export class RunManager {
     const part = run.msg.parts[a.index];
     part.state = { allow: 'allowed', allow_run: 'allowed_run', deny: 'denied' }[decision] || 'expired';
     run.translator.updatePart(a.index);
+    this.onApprovalChange?.(run, approvalId, part);
     if (reply) {
       const message = decision === 'deny' ? '所有者在网页上拒绝了这个操作。' : '授权请求已失效，操作未执行。';
       const allow = decision === 'allow' || decision === 'allow_run';
@@ -448,10 +446,11 @@ export class RunManager {
     return this.resolveApproval(run, approvalId, ['allow', 'allow_run'].includes(decision) ? decision : 'deny');
   }
 
-  stop(convId) {
+  stop(convId, { timeout = false } = {}) {
     const run = this.active.get(convId);
     if (!run || run.stopRequested || run.detached) return Boolean(run);
     run.stopRequested = true;
+    if (timeout) run.timedOut = true;
     for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, 'deny');
     this.setStatus(run, 'stopping');
     this.terminate(run);
@@ -477,6 +476,7 @@ export class RunManager {
     for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, 'expired', false);
     run.finished = true;
     clearTimeout(run.settleTimer);
+    clearTimeout(run.timeoutTimer);
     delete msg.background;
     delete msg.link;
     delete conv.live;
@@ -504,7 +504,10 @@ export class RunManager {
     let error;
     const base = run.backend?.name || (run.backend ? 'Gemini' : 'Claude');
     const runtime = run.remote ? `「${run.remote.name}」上的 ${base}` : base;
-    if (run.stopRequested) {
+    if (run.timedOut) {
+      status = 'error';
+      error = '任务运行超时已自动终止。';
+    } else if (run.stopRequested) {
       status = 'stopped';
     } else if (run.terminated) {
       status = 'interrupted';
@@ -531,14 +534,15 @@ export class RunManager {
       this.log.warn(`回复失败 conv=${conv.id} run=${run.id} code=${code} signal=${signal}: ${run.stderr.trim().slice(-500)}`);
     }
     msg.finishedAt = new Date().toISOString();
+    conv.lastReplyAt = msg.finishedAt;
     this.store.touch(conv);
     this.setStatus(run, status, error);
     this.active.delete(conv.id);
     this.recent.set(conv.id, run);
     setTimeout(() => { if (this.recent.get(conv.id) === run) this.recent.delete(conv.id); }, RECENT_KEEP_MS).unref();
     this.log.info(`回复结束 conv=${conv.id} run=${run.id} status=${status}`);
-    // `end` is only sent once the final state is on disk.
     Promise.resolve(this.onRunEnd?.(run)).catch(() => {});
+    Promise.resolve(this.onRunSettled?.(run, run.timedOut ? 'timeout' : status, error || null)).catch(() => {});
     const done = () => {
       this.emit(run, { type: 'end' });
       run.listeners.clear();

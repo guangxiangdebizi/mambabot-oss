@@ -7,8 +7,11 @@ let h = null;
 const $ = (id) => document.getElementById(id);
 
 const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
-const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['cron', '自定义']];
+const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['once', '单次'], ['cron', '自定义']];
 const DAYS = [['1', '一'], ['2', '二'], ['3', '三'], ['4', '四'], ['5', '五'], ['6', '六'], ['0', '日']];
+const STATUS_TEXT = { running: '运行中', done: '成功', ok: '成功', failed: '失败', error: '失败', timeout: '超时', stopped: '已停止' };
+const PERM_OPTS = [['inherit', '继承全局权限'], ['auto', '自动判断'], ['acceptEdits', '自动改文件'], ['manual', '逐条确认'], ['bypassPermissions', '完全放行']];
+const NOTIFY_OPTS = [['on_error', '仅失败/超时推送'], ['always', '每次完成都推送'], ['never', '不推送']];
 
 const pad = (n) => String(n).padStart(2, '0');
 function partsIn(date, tz) {
@@ -84,6 +87,12 @@ export function initTasks(hooks) {
 
 export function stopTasksPoll() {
   clearInterval(tasks.poll);
+}
+
+/** Real-time SSE wakeup when a scheduled task starts, settles, or changes. */
+export function onTasksEvent() {
+  const dlg = $('tasks-dialog');
+  if (dlg?.open && tasks.view === 'list') loadTasks();
 }
 
 export function openTasks() {
@@ -167,21 +176,60 @@ function taskCard(t) {
 
   const meta = el('div', 'task-meta');
   if (t.lastRunAt) {
-    const status = t.lastStatus === 'failed' ? `上次 ${whenInZone(t.lastRunAt, tasks.timezone)} 未能运行：${t.lastError || '未知原因'}` : `上次 ${whenInZone(t.lastRunAt, tasks.timezone)} 已运行`;
-    meta.append(el('span', t.lastStatus === 'failed' ? 'task-fail' : '', status));
-    if (t.lastConversationId && t.lastStatus !== 'failed') {
+    const stKey = t.lastStatus || 'done';
+    const stLabel = STATUS_TEXT[stKey] || stKey;
+    const isErr = ['failed', 'error', 'timeout'].includes(stKey);
+    const desc = `上次 ${whenInZone(t.lastRunAt, tasks.timezone)} · ${stLabel}${isErr && t.lastError ? `：${t.lastError}` : ''}`;
+    meta.append(el('span', `tk-st-${stKey}`, desc));
+    if (t.lastConversationId && stKey !== 'failed') {
       meta.append(button('查看对话', 'link-btn', () => { closeDialogStack($('tasks-dialog')); h.openConversation(t.lastConversationId); }));
     }
   } else {
     meta.append(el('span', '', '还没有运行过'));
   }
+  if (t.stats?.total) {
+    const rate = Math.round((t.stats.ok / t.stats.total) * 100);
+    meta.append(el('span', '', `· 近 ${t.stats.total} 次成功率 ${rate}%`));
+  }
   meta.append(el('span', '', t.target === 'same' ? '· 写入同一个对话' : '· 每次新建对话'));
-  const modelLine = el('p', 'task-model', `模型：${selText(t.model, t.effort, taskRuntime(t))}`);
+  const proj = t.projectId ? (h.projects?.() || []).find((p) => p.id === t.projectId) : null;
+  const extraBits = [
+    `模型：${selText(t.model, t.effort, taskRuntime(t))}`,
+    ...(proj ? [`项目：${proj.name}`] : []),
+    ...(t.permissionMode && t.permissionMode !== 'inherit' ? [`权限：${PERM_OPTS.find(([k]) => k === t.permissionMode)?.[1] || t.permissionMode}`] : []),
+    ...(t.timeoutSec ? [`超时 ${t.timeoutSec}s`] : []),
+  ];
+  const modelLine = el('p', 'task-model', extraBits.join(' · '));
+
+  const runsHost = el('div', 'tk-runs');
+  runsHost.hidden = true;
+  const toggleRuns = async () => {
+    if (!runsHost.hidden) { runsHost.hidden = true; return; }
+    runsHost.hidden = false;
+    runsHost.replaceChildren(el('p', 'sheet-muted', '读取执行历史…'));
+    try {
+      const { runs } = await h.api(`/api/tasks/${t.id}/runs`);
+      if (!runs?.length) { runsHost.replaceChildren(el('p', 'sheet-muted', '暂无历史记录')); return; }
+      runsHost.replaceChildren(...runs.slice(0, 10).map((r) => {
+        const row = el('div', 'tk-run-row');
+        const dur = r.durationMs ? `${Math.round(r.durationMs / 1000)}s` : '—';
+        const cost = r.costUsd ? ` · $${r.costUsd.toFixed(3)}` : '';
+        row.append(
+          el('span', `tk-st-${r.status}`, `${whenInZone(r.startedAt, tasks.timezone)} · ${STATUS_TEXT[r.status] || r.status} (${dur}${cost})`),
+          ...(r.conversationId ? [button('对话', 'link-btn', () => { closeDialogStack($('tasks-dialog')); h.openConversation(r.conversationId); })] : []),
+        );
+        return row;
+      }));
+    } catch (err) {
+      if (err.status !== 401) runsHost.replaceChildren(el('p', 'sheet-error', err.message));
+    }
+  };
 
   const actions = el('div', 'task-actions');
   actions.append(
     button('编辑', 'btn btn-ghost btn-sm', () => { tasks.view = 'form'; tasks.editing = t; renderTasks(); }, 'pencil'),
     button('立即运行', 'btn btn-ghost btn-sm', () => taskAction(() => h.api(`/api/tasks/${t.id}/run`, { method: 'POST', body: {} }), '已开始运行'), 'arrow-up'),
+    button('执行历史', 'btn btn-ghost btn-sm', toggleRuns, 'clock'),
     button('让助理修改', 'btn btn-ghost btn-sm', () => {
       closeDialogStack($('tasks-dialog')); // and the user center under it, if opened from there
       h.newChat();
@@ -192,7 +240,7 @@ function taskCard(t) {
       taskAction(() => h.api(`/api/tasks/${t.id}`, { method: 'DELETE' }), '已删除');
     }, 'trash'),
   );
-  li.append(head, sched, modelLine, prompt, meta, actions);
+  li.append(head, sched, modelLine, prompt, meta, actions, runsHost);
   return li;
 }
 
@@ -236,7 +284,9 @@ function field(label, control, id) {
 }
 
 function taskForm(t) {
-  const s = fromCron(t?.cron);
+  const s = t?.scheduleKind === 'once'
+    ? { mode: 'once', time: '09:00', days: ['1'], every: 30, unit: 'm', cron: '0 9 * * *', runAt: t.runAt ? t.runAt.slice(0, 16) : '' }
+    : { ...fromCron(t?.cron), runAt: '' };
   const form = el('form', 'task-form');
   form.noValidate = true;
 
@@ -261,6 +311,11 @@ function taskForm(t) {
   let previewTimer = null;
   const updatePreview = () => {
     clearTimeout(previewTimer);
+    if (s.mode === 'once') {
+      preview.className = s.runAt ? 'sched-preview' : 'sched-preview bad';
+      preview.textContent = s.runAt ? `单次触发：${whenInZone(new Date(s.runAt).toISOString(), tasks.timezone)}（触发后自动停用）` : '请选择触发日期与时间';
+      return;
+    }
     previewTimer = setTimeout(async () => {
       const cron = toCron(s);
       try {
@@ -317,6 +372,14 @@ function taskForm(t) {
       unit.addEventListener('change', () => { s.unit = unit.value; updatePreview(); });
       row.append(el('span', '', '每'), n, unit);
       detail.append(row);
+    }
+    if (s.mode === 'once') {
+      const dt = el('input');
+      dt.type = 'datetime-local';
+      dt.value = s.runAt || new Date(Date.now() + 3600000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      s.runAt = dt.value;
+      dt.addEventListener('input', () => { s.runAt = dt.value; updatePreview(); });
+      detail.append(field('触发时间', dt, 'task-runat'));
     }
     if (s.mode === 'cron') {
       const c = el('input', 'mono');
@@ -380,6 +443,25 @@ function taskForm(t) {
   runtime.addEventListener('change', () => { fillModels(model.value); fillEffort(effort.value); });
   model.addEventListener('change', () => fillEffort(effort.value));
 
+  const projSel = el('select');
+  projSel.append(Object.assign(el('option', '', '默认工作目录'), { value: '' }));
+  for (const p of h.projects?.() || []) projSel.append(Object.assign(el('option', '', p.name), { value: p.id }));
+  projSel.value = t?.projectId || '';
+
+  const permSel = el('select');
+  for (const [v, l] of PERM_OPTS) permSel.append(Object.assign(el('option', '', l), { value: v }));
+  permSel.value = t?.permissionMode || 'inherit';
+
+  const notifySel = el('select');
+  for (const [v, l] of NOTIFY_OPTS) notifySel.append(Object.assign(el('option', '', l), { value: v }));
+  notifySel.value = t?.notifyMode || 'on_error';
+
+  const timeoutIn = el('input');
+  timeoutIn.type = 'number';
+  timeoutIn.min = '30';
+  timeoutIn.max = '7200';
+  timeoutIn.value = String(t?.timeoutSec || 600);
+
   const target = el('fieldset', 'radios');
   target.append(el('legend', 'field-label', '结果发到'));
   for (const [v, l] of [['new', '每次新建一个对话'], ['same', '始终写入同一个对话']]) {
@@ -410,14 +492,28 @@ function taskForm(t) {
     el('h3', 'sheet-h', t ? '编辑定时任务' : '新建定时任务'),
     field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), sched,
     ...(runtimes.length > 1 ? [field('AI 服务与账号', runtime, 'task-runtime')] : []),
-    field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'), target, enabledLab, err, actions,
+    field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'),
+    field('所属项目', projSel, 'task-project'),
+    field('权限模式', permSel, 'task-perm'),
+    field('超时上限（秒）', timeoutIn, 'task-timeout'),
+    field('通知策略', notifySel, 'task-notify'),
+    target, enabledLab, err, actions,
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const isOnce = s.mode === 'once';
     const body = {
-      name: name.value, prompt: prompt.value, cron: toCron(s), enabled: enabled.checked,
+      name: name.value, prompt: prompt.value,
+      scheduleKind: isOnce ? 'once' : 'cron',
+      ...(isOnce ? { runAt: s.runAt ? new Date(s.runAt).toISOString() : '' } : { cron: toCron(s) }),
+      enabled: enabled.checked,
       ...(runtime.value ? { runtime: runtime.value } : {}),
-      model: model.value || null, effort: effort.value || null, target: form.querySelector('input[name="task-target"]:checked')?.value || 'new',
+      model: model.value || null, effort: effort.value || null,
+      projectId: projSel.value || null,
+      permissionMode: permSel.value || 'inherit',
+      timeoutSec: Number(timeoutIn.value) || 600,
+      notifyMode: notifySel.value || 'on_error',
+      target: form.querySelector('input[name="task-target"]:checked')?.value || 'new',
     };
     save.disabled = true;
     try {

@@ -274,6 +274,7 @@ export class GeminiRunner {
   hold(run, id, approval, resolve) {
     const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.manager.cfg.approvalTimeoutMs);
     run.approvals.set(id, { ...approval, resolve, timer });
+    this.manager.onApprovalChange?.(run, id, run.msg.parts[approval.index]);
   }
 
   resolveApproval(run, id, decision) {
@@ -284,6 +285,7 @@ export class GeminiRunner {
       run.msg.parts[a.index].state = 'expired';
       run.translator.updatePart(a.index);
       a.resolve({ outcome: { outcome: 'cancelled' } });
+      this.manager.onApprovalChange?.(run, id, run.msg.parts[a.index]);
       return true;
     }
     const allow = decision === 'allow' || decision === 'allow_run';
@@ -292,6 +294,7 @@ export class GeminiRunner {
     run.msg.parts[a.index].state = allow && option ? (decision === 'allow_run' ? 'allowed_run' : 'allowed') : 'denied';
     run.translator.updatePart(a.index);
     a.resolve({ outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } });
+    this.manager.onApprovalChange?.(run, id, run.msg.parts[a.index]);
     return true;
   }
 

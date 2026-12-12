@@ -119,26 +119,32 @@ export function attachmentsToComposerItems(attachments = [], makeKey = () => `${
   }));
 }
 
-export function syncStopButton(stopBtn, { live, stopping, steerMode, hasDraft, queuedCount }) {
-  stopBtn.classList.toggle('steer', steerMode);
-  const wantIcon = steerMode ? 'steer' : 'stop';
-  if (stopBtn.dataset.icon !== wantIcon) {
-    stopBtn.dataset.icon = wantIcon;
-    stopBtn.replaceChildren(icon(wantIcon));
-  }
-  if (steerMode && queuedCount > 1 && !hasDraft) {
-    stopBtn.append(el('span', 'steer-badge', String(queuedCount)));
-  } else {
-    stopBtn.querySelector('.steer-badge')?.remove();
+/**
+ * Decouples the red Stop button (ALWAYS emergency-stops without sending anything)
+ * from the explicit Steer button ("打断并发送", shown while live when draft or queued items exist).
+ */
+export function syncStopButton(stopBtn, steerBtn, { live, stopping, steerMode, hasDraft, queuedCount }) {
+  stopBtn.classList.remove('steer');
+  if (stopBtn.dataset.icon !== 'stop') {
+    stopBtn.dataset.icon = 'stop';
+    stopBtn.replaceChildren(icon('stop'));
   }
   stopBtn.disabled = !live || stopping;
-  const label = stopping
-    ? (steerMode ? '正在打断并发送…' : '正在停止')
-    : steerMode
-      ? (hasDraft ? '打断当前回复并立即发送输入内容（Ctrl/⌘+Enter）' : '打断当前回复，立即发送排队的补充消息')
-      : '停止生成';
-  stopBtn.setAttribute('aria-label', label);
-  stopBtn.title = label;
+  const stopLabel = stopping ? '正在停止…' : '停止生成（不发送草稿）';
+  stopBtn.setAttribute('aria-label', stopLabel);
+  stopBtn.title = stopLabel;
+
+  if (!steerBtn) return;
+  steerBtn.hidden = !steerMode;
+  if (!steerMode) return;
+  steerBtn.disabled = !live || stopping;
+  steerBtn.replaceChildren(
+    icon('steer', 14),
+    el('span', '', stopping ? '打断中…' : (hasDraft ? '打断并发送' : `立即发送${queuedCount > 1 ? ` (${queuedCount})` : ''}`)),
+  );
+  steerBtn.title = hasDraft
+    ? '打断当前回复并立即发送输入内容（⌘/Ctrl+Enter）'
+    : '打断当前回复，立即发送排队的补充消息';
 }
 
 export function createSteerController({
@@ -217,16 +223,9 @@ export function createSteerController({
     }
   }
 
-  async function stopOrSteer() {
+  async function stopOnly() {
     const conv = state.conv;
     if (!conv?.id || steering) return;
-    const asking = state.askMode === 'ask';
-    const queuedCount = (runMessage()?.queued || []).filter((q) => !q.sending).length;
-    const hasDraft = !asking && Boolean(ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready'));
-    if (!asking && (queuedCount > 0 || hasDraft)) {
-      await steerNow({ includeComposer: hasDraft });
-      return;
-    }
     ui.stop.disabled = true;
     try {
       await api(`/api/conversations/${conv.id}/stop`, { method: 'POST', body: {} });
@@ -234,6 +233,14 @@ export function createSteerController({
       if (err.status === 409) reloadCurrent();
       else if (err.status !== 401) setError(ui.composerError, err.message);
     }
+  }
+
+  async function steerFromButton() {
+    const conv = state.conv;
+    if (!conv?.id || steering) return;
+    const asking = state.askMode === 'ask';
+    const hasDraft = !asking && Boolean(ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready'));
+    await steerNow({ includeComposer: hasDraft });
   }
 
   async function withdrawFollowup(fid) {
@@ -261,5 +268,5 @@ export function createSteerController({
     putInComposer(found || { text: fallbackText, attachments: [] });
   }
 
-  return { steerNow, stopOrSteer, withdrawFollowup, refillFollowup };
+  return { steerNow, stopOnly, steerFromButton, stopOrSteer: stopOnly, withdrawFollowup, refillFollowup };
 }

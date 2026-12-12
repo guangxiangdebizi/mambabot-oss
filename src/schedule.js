@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { runtimeId } from './runtimes.js';
+import { PERMISSION_MODES, runtimeId } from './runtimes.js';
+import { TaskRunLog } from './task-runs.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
 import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
@@ -122,13 +123,23 @@ export class TaskScheduler {
     this.timer = null;
     this.firing = new Set();
     this.onChange = null;
+    this.runLog = new TaskRunLog(cfg.dataDir);
+    this.projectExists = null;
+    this.onTaskSettled = null;
   }
 
   async load() {
+    await this.runLog.load();
     const saved = await readJson(this.path, { tasks: [] });
     this.tasks = Array.isArray(saved.tasks) ? saved.tasks : [];
-    // Runs missed while the server was down are skipped, not replayed in a burst.
-    for (const t of this.tasks) t.nextRunAt = t.enabled ? nextRun(t.cron, this.now())?.toISOString() ?? null : null;
+    const now = this.now();
+    for (const t of this.tasks) {
+      if (t.scheduleKind === 'once') {
+        t.nextRunAt = t.enabled && t.runAt && Date.parse(t.runAt) > now.getTime() ? t.runAt : null;
+      } else {
+        try { t.nextRunAt = t.enabled ? nextRun(t.cron, now)?.toISOString() ?? null : null; } catch { t.nextRunAt = null; }
+      }
+    }
     await this.save();
   }
 
@@ -147,7 +158,15 @@ export class TaskScheduler {
   }
 
   list() {
-    return this.tasks.map((t) => ({ ...t, scheduleText: describeCron(t.cron) }));
+    return this.tasks.map((t) => ({
+      ...t,
+      scheduleText: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
+      stats: this.runLog.statsForTask(t.id),
+    }));
+  }
+
+  runsFor(id, limit = 20) {
+    return this.runLog.listForTask(id, limit);
   }
 
   get(id) {
@@ -165,10 +184,40 @@ export class TaskScheduler {
       out.prompt = clipStr(input.prompt, 8000);
       if (!out.prompt) throw new Error('要执行的指令不能为空');
     }
-    if (!existing || input.cron !== undefined) {
-      out.cron = String(input.cron ?? '').trim().replace(/\s+/g, ' ');
+    const kind = input.scheduleKind ?? existing?.scheduleKind ?? 'cron';
+    if (input.scheduleKind !== undefined) out.scheduleKind = kind === 'once' ? 'once' : 'cron';
+    if (kind === 'once') {
+      if (!existing || input.runAt !== undefined || input.scheduleKind === 'once') {
+        const ts = Date.parse(String(input.runAt || existing?.runAt || ''));
+        if (!Number.isFinite(ts)) throw new Error('一次性任务需要有效的执行时间');
+        out.runAt = new Date(ts).toISOString();
+      }
+      out.cron = '';
+    } else if (!existing || input.cron !== undefined || input.scheduleKind === 'cron') {
+      out.cron = String(input.cron ?? existing?.cron ?? '').trim().replace(/\s+/g, ' ');
       parseCron(out.cron);
       if (!nextRun(out.cron, this.now())) throw new Error('这个时间表达式永远不会触发');
+      if (input.scheduleKind === 'cron') out.runAt = null;
+    }
+    if (input.projectId !== undefined) {
+      const pid = input.projectId ? String(input.projectId).trim() : null;
+      if (pid && this.projectExists && !this.projectExists(pid)) throw new Error('指定的项目不存在');
+      out.projectId = pid;
+    }
+    if (input.permissionMode !== undefined) {
+      const pm = input.permissionMode ? String(input.permissionMode) : 'inherit';
+      if (pm !== 'inherit' && !PERMISSION_MODES.includes(pm)) throw new Error('不支持的任务权限模式');
+      out.permissionMode = pm;
+    }
+    if (input.timeoutSec !== undefined) {
+      const sec = Math.round(Number(input.timeoutSec));
+      if (!Number.isFinite(sec) || sec < 60 || sec > 3600) throw new Error('任务超时需在 60–3600 秒之间');
+      out.timeoutSec = sec;
+    }
+    if (input.notifyMode !== undefined) {
+      const nm = String(input.notifyMode);
+      if (!['always', 'on_error', 'never'].includes(nm)) throw new Error('不支持的通知策略');
+      out.notifyMode = nm;
     }
     if (input.enabled !== undefined) out.enabled = Boolean(input.enabled);
     // The task's own service and account (runtimes.js): kept when the owner switches defaults.
@@ -215,14 +264,17 @@ export class TaskScheduler {
     const fields = this.clean({ ...input, runtime: input.runtime ?? origin ?? this.defaultRuntime?.() ?? null });
     const now = this.now().toISOString();
     const task = {
-      id: randomUUID(), name: fields.name, prompt: fields.prompt, cron: fields.cron,
+      id: randomUUID(), name: fields.name, prompt: fields.prompt,
+      scheduleKind: fields.scheduleKind || 'cron', cron: fields.cron || '', runAt: fields.runAt || null,
       enabled: fields.enabled ?? true, provider: fields.provider ?? 'claude', account: fields.account ?? null,
       ...(fields.machine ? { machine: fields.machine } : {}),
       model: fields.model ?? null, effort: fields.effort ?? null,
+      projectId: fields.projectId ?? null, permissionMode: fields.permissionMode ?? 'inherit',
+      timeoutSec: fields.timeoutSec ?? 600, notifyMode: fields.notifyMode ?? 'on_error',
       target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
       lastRunAt: null, lastStatus: null, lastError: null, lastConversationId: null, nextRunAt: null,
     };
-    task.nextRunAt = task.enabled ? nextRun(task.cron, this.now()).toISOString() : null;
+    task.nextRunAt = !task.enabled ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
     this.tasks.push(task);
     await this.save();
     return task;
@@ -232,7 +284,7 @@ export class TaskScheduler {
     const task = this.get(id);
     if (!task) throw new Error('定时任务不存在');
     Object.assign(task, this.clean(input, task), { updatedAt: this.now().toISOString(), updatedBy: by });
-    task.nextRunAt = task.enabled ? nextRun(task.cron, this.now()).toISOString() : null;
+    task.nextRunAt = !task.enabled ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
     await this.save();
     return task;
   }
@@ -270,15 +322,45 @@ export class TaskScheduler {
     if (this.firing.has(task.id)) throw new Error('这个任务正在启动');
     this.firing.add(task.id);
     try {
-      const { conversationId } = await this.fire(task);
-      Object.assign(task, { lastRunAt: this.now().toISOString(), lastStatus: 'started', lastError: null, lastConversationId: conversationId });
-      if (task.target === 'same') task.conversationId = conversationId;
-      if (!manual) task.nextRunAt = nextRun(task.cron, this.now())?.toISOString() ?? null;
+      const started = await this.fire(task);
+      const nowIso = this.now().toISOString();
+      Object.assign(task, { lastRunAt: nowIso, lastStatus: 'running', lastError: null, lastConversationId: started.conversationId });
+      if (started.runId) {
+        this.runLog.recordStart({
+          runId: started.runId, taskId: task.id, trigger: manual ? 'manual' : 'cron',
+          startedAt: nowIso, conversationId: started.conversationId,
+        });
+      }
+      if (task.target === 'same') task.conversationId = started.conversationId;
+      if (!manual) {
+        if (task.scheduleKind === 'once') { task.enabled = false; task.nextRunAt = null; }
+        else task.nextRunAt = nextRun(task.cron, this.now())?.toISOString() ?? null;
+      }
       await this.save();
       return task;
+    } catch (err) {
+      if (manual) {
+        Object.assign(task, { lastRunAt: this.now().toISOString(), lastStatus: 'failed', lastError: err.message });
+        this.runLog.recordImmediateFailure({ taskId: task.id, trigger: 'manual', error: err.message });
+        await this.save();
+      }
+      throw err;
     } finally {
       this.firing.delete(task.id);
     }
+  }
+
+  /** Called when a scheduled task's CLI run settles so lastStatus reflects real outcome. */
+  async recordRunResult(taskId, runId, { status, error = null, costUsd = null, tokens = null } = {}) {
+    const rec = this.runLog.recordEnd(runId, { status, error, finishedAt: this.now().toISOString(), costUsd, tokens });
+    const task = this.get(taskId);
+    if (!task) return rec;
+    const mapped = status === 'done' ? 'done' : (status === 'stopped' ? 'stopped' : 'failed');
+    task.lastStatus = mapped;
+    task.lastError = mapped === 'done' ? null : (error || (status === 'timeout' ? '运行超时' : '执行未完成'));
+    await this.save();
+    this.onTaskSettled?.(task, rec || { status, error, conversationId: task.lastConversationId });
+    return rec;
   }
 
   /** Fires due tasks; a busy server delays a run, and gives up after 30 minutes. */
@@ -292,8 +374,11 @@ export class TaskScheduler {
       } catch (err) {
         if (now - Date.parse(task.nextRunAt) < LATE_GIVE_UP_MS && err.retry) continue;
         Object.assign(task, { lastRunAt: new Date(now).toISOString(), lastStatus: 'failed', lastError: err.message });
-        task.nextRunAt = nextRun(task.cron, this.now())?.toISOString() ?? null;
+        this.runLog.recordImmediateFailure({ taskId: task.id, trigger: 'cron', error: err.message });
+        if (task.scheduleKind === 'once') { task.enabled = false; task.nextRunAt = null; }
+        else task.nextRunAt = nextRun(task.cron, this.now())?.toISOString() ?? null;
         await this.save();
+        this.onTaskSettled?.(task, { status: 'error', error: err.message, conversationId: task.lastConversationId });
         this.log.warn(`定时任务失败 task=${task.id}: ${err.message}`);
       }
     }
@@ -351,12 +436,30 @@ const TOOLS = [
     description: '删除一个定时任务。',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
   },
+  {
+    name: 'run_scheduled_task',
+    description: '立即手动触发运行一个已有的定时任务。',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+  },
+  {
+    name: 'list_task_runs',
+    description: '查看指定定时任务的近期执行历史记录（开始/结束时间、耗时、成功/失败/超时状态、错误信息与关联对话 id）。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const view = (t) => ({
-  id: t.id, name: t.name, cron: t.cron, schedule: describeCron(t.cron), prompt: t.prompt, enabled: t.enabled,
+  id: t.id, name: t.name, scheduleKind: t.scheduleKind || 'cron', cron: t.cron, runAt: t.runAt || null,
+  schedule: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
+  prompt: t.prompt, enabled: t.enabled, projectId: t.projectId || null,
+  permissionMode: t.permissionMode || 'inherit', timeoutSec: t.timeoutSec || 600, notifyMode: t.notifyMode || 'on_error',
   runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
-  lastStatus: t.lastStatus, lastError: t.lastError,
+  lastStatus: t.lastStatus, lastError: t.lastError, stats: t.stats || null,
 });
 
 /** Minimal MCP (streamable HTTP, JSON responses) server exposing the task tools to one run. */
@@ -406,6 +509,8 @@ export class TaskMcp {
         return { updated: view(await s.update(String(id || ''), rest, 'claude')) };
       }
       case 'delete_scheduled_task': await s.remove(String(args.id || '')); return { deleted: args.id };
+      case 'run_scheduled_task': return { task: view(await s.runNow(String(args.id || ''))) };
+      case 'list_task_runs': return { taskId: String(args.id || ''), runs: s.runsFor(String(args.id || ''), Number(args.limit) || 20) };
       default:
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
         if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);

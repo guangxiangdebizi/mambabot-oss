@@ -51,6 +51,12 @@ import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
 } from './steer.js';
+import { buildDiffNode, buildToolOutputNode, extractDiff } from './tool-view.js';
+import { closeNotifyInbox, initNotifyInbox, onNotifyEvent } from './notify-ui.js';
+import { closeChatFind, handleMentionKey, initPalette, openChatFind, updateContextMeter } from './palette.js';
+import { createChatActions } from './chat-actions.js';
+import { galleryOf, initImageViewer, openViewer } from './reader-lightbox.js';
+import { onTasksEvent } from './tasks.js';
 
 const conversationReads = new LatestRequest();
 const historyReads = new LatestRequest();
@@ -67,7 +73,7 @@ const ui = {
   convMenuBtn: $('conv-menu-btn'), banner: $('banner'), scroller: $('scroller'), messages: $('messages'),
   jump: $('jump'), composer: $('composer'), attachList: $('attach-list'), input: $('input'),
   attachBtn: $('attach-btn'), fileInput: $('file-input'), composerModel: $('composer-model'), send: $('send'),
-  stop: $('stop'), composerError: $('composer-error'), composerHint: $('composer-hint'), modelPop: $('model-pop'), modelList: $('model-list'),
+  stop: $('stop'), steerBtn: $('steer-btn'), composerError: $('composer-error'), composerHint: $('composer-hint'), modelPop: $('model-pop'), modelList: $('model-list'),
   runtimeBox: $('runtime-box'), runtimeList: $('runtime-list'), runtimeNote: $('runtime-note'),
   modelMore: $('model-more'), modelListMore: $('model-list-more'), modelRefresh: $('model-refresh'),
   effortSeg: $('effort-seg'), effortHint: $('effort-hint'), modelTiming: $('model-timing'), menuPop: $('menu-pop'),
@@ -142,8 +148,8 @@ const state = {
   askMode: 'add', // while a reply runs: 'add' joins the running turn, 'ask' is a side question (/btw)
 };
 const MSG_PAGE = 30;
-// Each chat has its own composer: unsent text, attachments and 补充/提问 mode stay with it.
-const drafts = new Drafts('aw.drafts');
+// Each chat has its own composer: unsent text, uploaded attachments and 补充/提问 mode stay with it.
+const drafts = new Drafts('aw.drafts', { onExternalChange: () => { if (authed) { loadComposer(); updateChrome(); } } });
 
 const store = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -331,6 +337,7 @@ function positionPop(pop, anchor) {
 function closePops(restoreFocus = false) {
   for (const pop of [ui.modelPop, ui.menuPop]) pop.hidden = true;
   closeAccountMenu();
+  closeNotifyInbox();
   ui.popScrim.hidden = true;
   if (popAnchor) {
     popAnchor.setAttribute('aria-expanded', 'false');
@@ -435,8 +442,11 @@ function convMenu(anchor, id) {
   openMenu(anchor, [
     { icon: 'share', label: '分享', run: () => openShare(id) },
     { icon: 'gauge', label: '上下文与花费', run: () => openStatus(id) },
+    { icon: 'git-branch', label: '从此分叉为新对话', run: () => chatActions.forkConversation(id) },
     { icon: 'file', label: '导出 Markdown', run: () => exportMarkdown(id) },
     { icon: 'pin', label: c?.pinned ? '取消置顶' : '置顶', run: () => setChatPinned(id, !c?.pinned) },
+    { icon: 'folder', label: '移入 / 移出项目…', run: () => chatActions.moveConversationProject(anchor, id, c?.projectId || null) },
+    { icon: 'archive', label: c?.archived ? '取消归档' : '归档', run: () => chatActions.archiveConversation(id, !c?.archived) },
     { icon: 'pencil', label: '重命名', run: () => renameConversation(id, c?.title || '') },
     { icon: 'trash', label: '删除', danger: true, run: () => removeConversation(id, c?.title || '新对话') },
   ]);
@@ -535,6 +545,8 @@ function canBranchFrom(parentId) {
 function startDraft(projectId = null) {
   conversationReads.cancel();
   historyReads.cancel();
+  closeChatFind();
+  updateContextMeter(null);
   state.loading = false;
   state.loadingEarlier = false;
   closeStream();
@@ -553,9 +565,10 @@ function startDraft(projectId = null) {
   if (!coarse.matches) ui.input.focus();
 }
 
-async function openConversation(id) {
+async function openConversation(id, { around = null } = {}) {
   const request = conversationReads.begin();
   historyReads.cancel();
+  closeChatFind();
   state.loadingEarlier = false;
   const started = performance.now();
   state.historyFailed = false;
@@ -571,13 +584,15 @@ async function openConversation(id) {
   loadComposer();
   render();
   try {
-    const { conversation } = await api(`/api/conversations/${id}?view=window`, { signal: request.signal });
+    const qs = around ? `?view=window&around=${encodeURIComponent(around)}` : '?view=window';
+    const { conversation } = await api(`/api/conversations/${id}${qs}`, { signal: request.signal });
     if (!request.current() || state.conv?.id !== id) return;
     state.conv = conversation;
     state.renderCount = conversation.window?.count || MSG_PAGE;
     console.debug('conversation-load', { downloadAndParseMs: Math.round(performance.now() - started) });
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
     history.replaceState(null, '', `#${id}`);
+    chatActions.markCurrentRead(id);
     if (!$('term-panel').hidden) loadCommandIndex().catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
     if (conversation.projectId && !state.openProjects.has(conversation.projectId)) {
       state.openProjects.add(conversation.projectId);
@@ -590,7 +605,7 @@ async function openConversation(id) {
     if (err.status === 401) return;
     if (isConnectionError(err)) {
       reportLost();
-      whenOnline().then(() => { if (request.current()) openConversation(id); });
+      whenOnline().then(() => { if (request.current()) openConversation(id, { around }); });
       return;
     }
     saveComposer();
@@ -602,9 +617,11 @@ async function openConversation(id) {
     if (!request.current()) return;
     state.loading = false;
     const rendering = performance.now();
-    render(true);
+    render(!around);
     renderList();
     updateModelChrome();
+    chatActions.syncMeter();
+    if (around) chatActions.jumpToMessage(around);
     console.debug('conversation-load', { renderMs: Math.round(performance.now() - rendering), totalMs: Math.round(performance.now() - started) });
   }
 }
@@ -680,6 +697,8 @@ async function reloadCurrent() {
     const { conversation } = await api(`/api/conversations/${previous.id}?view=window`, { signal: request.signal });
     if (!request.current() || state.conv?.id !== conversation.id) return;
     state.conv = mergeWindow(state.conv, conversation);
+    state.conv.contextMeter = conversation.contextMeter || null;
+    chatActions.syncMeter();
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
     hideBanner();
     if (conversation.run) openStream(conversation.run.id, conversation.run.seq);
@@ -838,7 +857,7 @@ function updateChrome() {
   }
   ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? '排队补充到当前任务' : '发送'));
   const stopping = runMessage()?.status === 'stopping';
-  syncStopButton(ui.stop, { live, stopping, steerMode, hasDraft: hasContent, queuedCount });
+  syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, queuedCount });
   ui.send.disabled = state.sending || state.loading || uploading || !hasContent
     || state.attachments.some((a) => a.status === 'error') || !modelsOf().length;
   ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? '排队补充（不打断当前工作）' : '发送'));
@@ -1188,38 +1207,6 @@ function shownFile(part) {
   return fig;
 }
 
-/** Full-screen image viewer; `list` ({ src, name }) adds previous/next (buttons, ←/→, swipe). */
-const gallery = { list: [], index: 0 };
-function openViewer(src, name, list = null, index = 0) {
-  gallery.list = list && list.length > 1 ? list : [{ src, name }];
-  gallery.index = list && list.length > 1 ? Math.max(0, index) : 0;
-  showViewerImage();
-  const dlg = $('image-viewer');
-  if (!dlg.open) dlg.showModal();
-}
-function showViewerImage() {
-  const { src, name } = gallery.list[gallery.index];
-  $('viewer-img').src = src;
-  $('viewer-img').alt = name || '';
-  $('viewer-name').textContent = name || '';
-  $('viewer-open').href = src;
-  const many = gallery.list.length > 1;
-  $('viewer-prev').hidden = !many;
-  $('viewer-next').hidden = !many;
-  $('viewer-count').hidden = !many;
-  $('viewer-count').textContent = `${gallery.index + 1} / ${gallery.list.length}`;
-}
-function stepViewer(d) {
-  if (gallery.list.length < 2) return;
-  gallery.index = (gallery.index + d + gallery.list.length) % gallery.list.length;
-  showViewerImage();
-}
-/** Every zoomable image in a container, for the viewer's previous/next. */
-function galleryOf(root, link) {
-  const all = [...root.querySelectorAll('a[data-view]')].filter((a) => a.querySelector('img'));
-  return { list: all.map((a) => ({ src: a.href, name: a.dataset.view })), index: Math.max(0, all.indexOf(link)) };
-}
-
 function branchNav(msg) {
   const sibs = childrenOf(msg.parentId);
   if (sibs.length < 2) return null;
@@ -1271,6 +1258,12 @@ function fillUser(node, msg) {
     edit.dataset.id = msg.id;
     edit.dataset.focusKey = `${msg.id}-edit`;
     actions.append(edit);
+  }
+  if (!isLive()) {
+    const del = iconButton('trash', '删除消息及后续分支');
+    del.dataset.action = 'del-msg';
+    del.dataset.id = msg.id;
+    actions.append(del);
   }
   const nav = branchNav(msg);
   if (nav) actions.append(nav);
@@ -1437,11 +1430,23 @@ function fillAssistant(node, msg) {
   actions.append(copy);
   const parent = byId().get(msg.parentId);
   if (parent && canBranchFrom(parent.parentId) && !isLive()) {
-    const regen = iconButton('refresh', '重新生成');
+    const regen = iconButton('refresh', '重新生成（右键或点旁侧可换模型）');
     regen.dataset.action = 'regenerate';
     regen.dataset.id = msg.id;
     regen.dataset.focusKey = `${msg.id}-regen`;
-    actions.append(regen);
+    const swap = iconButton('sparkles', '换用其他模型重新生成');
+    swap.dataset.action = 'regen-menu';
+    swap.dataset.id = msg.id;
+    actions.append(regen, swap);
+  }
+  if (!isLive()) {
+    const fk = iconButton('git-branch', '从此分叉为独立新对话');
+    fk.dataset.action = 'fork-msg';
+    fk.dataset.id = msg.id;
+    const del = iconButton('trash', '删除此回复及后续分支');
+    del.dataset.action = 'del-msg';
+    del.dataset.id = msg.id;
+    actions.append(fk, del);
   }
   const nav = branchNav(msg);
   if (nav) actions.append(nav);
@@ -1536,9 +1541,11 @@ function activityBlock(tools, running, messageId) {
       try {
         const part = t.deferredDetail ? await loadToolDetail(messageId, t.id) : t;
         content.replaceChildren();
-        if (part.detail) content.append(el('pre', 'tool-detail', part.detail));
-        if (part.output) content.append(el('pre', 'tool-output', part.output.length > 2000 ? `${part.output.slice(0, 2000)}\n…` : part.output));
-        if (!part.detail && !part.output) content.append(el('p', '', '没有更多详情'));
+        const diff = extractDiff(part);
+        if (diff) content.append(buildDiffNode(diff));
+        else if (part.detail) content.append(el('pre', 'tool-detail', part.detail));
+        if (part.output) content.append(buildToolOutputNode(part.output, { toast }));
+        if (!diff && !part.detail && !part.output) content.append(el('p', '', '没有更多详情'));
         loaded = true;
       } catch (err) {
         content.textContent = err.name === 'AbortError' ? '加载已取消' : '加载失败';
@@ -1578,7 +1585,8 @@ function renderApproval(part, msg) {
   box.append(head);
   if (part.summary) box.append(el('p', 'approval-summary', part.summary));
   if (part.reason) box.append(el('p', 'approval-reason', `${part.safetyCheck ? 'Claude Code 安全检查（任何权限模式下都会询问）' : '原因'}：${part.reason}`));
-  box.append(el('pre', 'approval-detail', part.detail || ''));
+  const diff = extractDiff(part);
+  box.append(diff ? buildDiffNode(diff) : el('pre', 'approval-detail', part.detail || ''));
   if (part.state === 'pending' && msg.status === 'running') {
     const actions = el('div', 'approval-actions');
     const choices = [['allow', '允许', 'btn-primary']];
@@ -1870,6 +1878,11 @@ const steerCtrl = createSteerController({
   state, ui, api, toast, setError, localId, runMessage, selBody, afterStart,
   closeStream, reloadCurrent, restoreComposer, renderAttachments, autosize, updateChrome, drafts, draftKey,
 });
+const chatActions = createChatActions({
+  state, ui, api, toast, confirmDialog, openMenu, deliver, afterStart,
+  openConversation, reloadCurrent, refreshList, renderList, render,
+  byId, isLive, addFiles: (f) => addFiles(f), updateContextMeter,
+});
 
 async function decide(button) {
   const { approval, decision } = button.dataset;
@@ -1972,6 +1985,7 @@ ui.input.addEventListener('input', () => {
 });
 window.addEventListener('pagehide', () => { if (authed) saveComposer(); });
 ui.input.addEventListener('keydown', (e) => {
+  if (handleMentionKey(e)) return;
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse.matches) return;
   if ((e.metaKey || e.ctrlKey) && isLive() && state.askMode !== 'ask') {
     e.preventDefault();
@@ -1981,12 +1995,7 @@ ui.input.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (!ui.send.disabled) send();
 });
-ui.input.addEventListener('paste', (e) => {
-  const files = [...(e.clipboardData?.files || [])];
-  if (!files.length) return;
-  e.preventDefault();
-  addFiles(files);
-});
+ui.input.addEventListener('paste', (e) => chatActions.handleLongPaste(e));
 ui.composer.addEventListener('dragover', (e) => {
   if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
   e.preventDefault();
@@ -2053,7 +2062,8 @@ initCenter({
 initMemory({ api, toast, confirm: confirmDialog, askAi: askAiPrompt, refreshCenter });
 initResizers();
 initFiles({
-  api, toast, openViewer, mdImage: readerImage, machines, closeOthers: () => { closeBrowser({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },
+  api, toast, confirm: confirmDialog, askName, openMenu, quoteToChat: appendToComposer,
+  openViewer, mdImage: readerImage, machines, closeOthers: () => { closeBrowser({ focus: false }); closeTerminal({ focus: false }); closeSide({ focus: false }); },
 });
 initMachines({ api, toast, confirm: (title, text) => confirmDialog(title, text, '删除', true) });
 initMonitor({
@@ -2089,6 +2099,22 @@ initUiPrefs({
   openPanel: PANELS, openCustomizer: () => openSettings('appearance'), openWorkbench: () => openCenter(), askAi: askAiPrompt,
   onWorkspacePick: noteWorkspacePick, onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
+  onNotifyEvent, onConvEvent: chatActions.onConvEvent, onTasksEvent,
+});
+initNotifyInbox({
+  api, toast, showBanner, openSettings, currentConvId: () => state.conv?.id || null,
+  openConversation: (id) => { if (narrow.matches) setDrawer(false); openConversation(id); },
+  closeOtherPopovers: () => closePops(),
+});
+initPalette({
+  api, toast, input: () => ui.input, currentConvId: () => state.conv?.id || null,
+  currentProjectKey: () => currentProject()?.id || 'default',
+  newChat: () => newChat(currentProject()?.id || null),
+  forkCurrent: () => chatActions.forkConversation(),
+  sendCommand, openStatus, exportCurrent: () => state.conv?.id && exportMarkdown(state.conv.id),
+  openFiles, openTerminal, openSide, openCenter, openMemory, openTasks, openUsage, openSettings, openModelPop,
+  openConversation: (id, opts) => { if (narrow.matches) setDrawer(false); openConversation(id, opts); },
+  jumpToMessage: (mid) => chatActions.jumpToMessage(mid),
 });
 initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt });
 const rerenderEmpty = () => { updateChrome(); if (!state.conv || visiblePath().length === 0) renderMessages(); };
@@ -2098,7 +2124,8 @@ onBehaviorInsightsChange(rerenderEmpty);
 installCodeCopyHandler(toast);
 initExtras({
   api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openSide, pickFiles, setComposer, sendCommand,
-  askAi: askAiPrompt, openMemory,
+  askAi: askAiPrompt, openMemory, forkCurrent: () => chatActions.forkConversation(), openChatFind,
+  projects: () => state.projects,
   input: () => ui.input,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, live: isLive() } : null),
   models: () => modelsOf(),
@@ -2115,7 +2142,8 @@ ui.fileInput.addEventListener('change', () => {
   addFiles([...ui.fileInput.files]);
   ui.fileInput.value = '';
 });
-ui.stop.addEventListener('click', () => steerCtrl.stopOrSteer());
+ui.stop.addEventListener('click', () => steerCtrl.stopOnly());
+ui.steerBtn?.addEventListener('click', () => steerCtrl.steerFromButton());
 // The new chat buttons stay in the current project, as in its sidebar section.
 for (const b of [ui.newChat, ui.topNew]) b.addEventListener('click', () => newChat(b === ui.newChat ? null : currentProject()?.id || null));
 ui.sbCollapse.addEventListener('click', toggleSidebar);
@@ -2192,6 +2220,9 @@ ui.messages.addEventListener('click', (e) => {
   }
   else if (action === 'edit') { state.editing = id; render(); }
   else if (action === 'regenerate') regenerate(id);
+  else if (action === 'regen-menu') chatActions.openRegenerateMenu(btn, id, regenerate);
+  else if (action === 'fork-msg') chatActions.forkConversation(state.conv?.id, id);
+  else if (action === 'del-msg') chatActions.deleteMessage(id);
   else if (action === 'branch') switchBranch(id, Number(btn.dataset.dir));
   else if (action === 'open-browser') openBrowser();
   else if (action === 'steer-now') steerCtrl.steerNow({ includeComposer: false });
@@ -2203,7 +2234,10 @@ ui.messages.addEventListener('keydown', (e) => {
   if (pathLink) { e.preventDefault(); openReplyPath(pathLink.dataset.path, pathLink); }
 });
 // Quoting: select text in a message, then 引用 adds it to the composer as a Markdown quote.
-initQuote({ messages: ui.messages, scroller: ui.scroller, composer: ui.composer, append: appendToComposer });
+initQuote({
+  messages: ui.messages, scroller: ui.scroller, composer: ui.composer, jump: ui.jump,
+  append: appendToComposer, askSide, canSide: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
+});
 // 补充 / 提问 while a reply runs.
 ui.askMode.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-mode]');
@@ -2231,22 +2265,7 @@ document.addEventListener('click', (e) => {
   revealed.add(b.dataset.url);
   b.replaceWith(mdImage({ url: b.dataset.url, alt: b.dataset.alt, block: b.dataset.block === '1', remote: true, src: b.dataset.alt }));
 });
-$('viewer-prev').addEventListener('click', () => stepViewer(-1));
-$('viewer-next').addEventListener('click', () => stepViewer(1));
-$('image-viewer').addEventListener('keydown', (e) => {
-  if (e.key === 'ArrowLeft') { e.preventDefault(); stepViewer(-1); } else if (e.key === 'ArrowRight') { e.preventDefault(); stepViewer(1); }
-});
-{
-  let x0 = null;
-  const stage = $('image-viewer');
-  stage.addEventListener('touchstart', (e) => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
-  stage.addEventListener('touchend', (e) => {
-    if (x0 === null || gallery.list.length < 2) return;
-    const dx = e.changedTouches[0].clientX - x0;
-    x0 = null;
-    if (Math.abs(dx) > 50) { stepViewer(dx < 0 ? 1 : -1); e.preventDefault(); }
-  });
-}
+initImageViewer();
 ui.projChip.addEventListener('click', () => openFiles());
 ui.projectForm.addEventListener('submit', (e) => { e.preventDefault(); createProject(); });
 ui.projectLoc.addEventListener('change', projectLocation);

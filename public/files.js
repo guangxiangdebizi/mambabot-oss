@@ -7,8 +7,11 @@ import { icon } from './icons.js';
 import {
   fmtSize, hasSourceToggle, hostSource, projectSource, remoteSource, renderPreview, uploadSource,
 } from './reader.js';
-import { el } from './dom.js';
+import { el, iconButton } from './dom.js';
 import { asDownload } from './download.js';
+import {
+  closeFileEditor, deleteProjectItem, initFileEditor, openFileEditor, renameProjectItem,
+} from './file-editor.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -16,6 +19,7 @@ const ui = {
   rootName: $('fp-root-name'), rootDir: $('fp-root-dir'), tree: $('fp-tree'), view: $('fp-view'), up: $('fp-up'),
   path: $('fp-path'), source: $('fp-source'), download: $('fp-download'), body: $('fp-body'), wide: $('fp-wide'),
   src: $('fp-src'), toc: $('fp-toc'), tocList: $('fp-toc-list'),
+  edit: $('fp-edit'), quote: $('fp-quote'), toolsRow: $('fp-tools-row'), searchResults: $('fp-search-results'),
 };
 const narrow = window.matchMedia('(max-width: 767px)');
 
@@ -168,6 +172,7 @@ export async function openSource(src) {
 }
 
 function closeView() {
+  closeFileEditor();
   st.view?.handle?.destroy();
   st.view = null;
   renderView();
@@ -307,6 +312,11 @@ function branch(path, depth) {
       b.append(spacer, icon(kindIcon(e.name), 16), el('span', 'fp-name', e.name), el('span', 'fp-size', fmtSize(e.size)));
       li.append(b);
     }
+    if (!st.remote) {
+      const more = iconButton('more', `“${e.name}”的操作`, 'icon-btn fp-item-more');
+      more.dataset.itemPath = rel;
+      b.append(more);
+    }
     ul.append(li);
   }
   if (data.truncated) ul.append(el('li', 'fp-note', '文件太多，只显示前 1000 个'));
@@ -323,12 +333,17 @@ function displayPath(v) {
 }
 
 function renderView() {
+  closeFileEditor();
   const v = st.view;
-  ui.tree.hidden = Boolean(v);
+  if (ui.toolsRow) ui.toolsRow.hidden = Boolean(v);
+  if (ui.searchResults && v) ui.searchResults.hidden = true;
+  ui.tree.hidden = Boolean(v) || Boolean(ui.searchResults && !ui.searchResults.hidden);
   ui.view.hidden = !v;
   renderTree();
   setToc(false);
   ui.toc.hidden = true;
+  if (ui.edit) ui.edit.hidden = true;
+  if (ui.quote) ui.quote.hidden = true;
   if (!v) return;
   const shown = displayPath(v);
   ui.path.textContent = `‎${shown}‎`;
@@ -336,6 +351,9 @@ function renderView() {
   asDownload(ui.download, v.src.raw({ download: 1 }), { name: v.file?.name || v.src.name || String(v.src.path || '').split(/[\/]/).pop(), size: v.file?.size });
   ui.source.hidden = !hasSourceToggle(v.file);
   ui.source.textContent = v.showSource ? '预览' : '源码';
+  const canEdit = v.src.type === 'project' && v.file && !v.file.truncated && typeof v.file.text === 'string';
+  if (ui.edit) ui.edit.hidden = !canEdit;
+  if (ui.quote) ui.quote.hidden = !v.file;
   ui.body.replaceChildren();
   ui.body.dataset.kind = v.file?.kind || '';
   if (v.error) { ui.body.append(el('p', 'fp-note', v.error)); return; }
@@ -407,6 +425,17 @@ export function initFiles(h) {
     renderView();
   });
   ui.tree.addEventListener('click', async (e) => {
+    const more = e.target.closest('.fp-item-more');
+    if (more) {
+      e.stopPropagation();
+      const rel = more.dataset.itemPath;
+      hooks.openMenu?.(more, [
+        { icon: 'quote', label: '引用路径到输入框', run: () => hooks.quoteToChat?.(`\`${rel}\``) },
+        { icon: 'pencil', label: '重命名 / 移动', run: () => renameProjectItem(rel) },
+        { icon: 'trash', label: '移入回收站', danger: true, run: () => deleteProjectItem(rel) },
+      ]);
+      return;
+    }
     const b = e.target.closest('.fp-item');
     if (!b) return;
     const { path, type } = b.dataset;
@@ -444,6 +473,31 @@ export function initFiles(h) {
     e.preventDefault();
     const all = [...ui.body.querySelectorAll('a[data-view]')];
     hooks.openViewer?.(link.href, link.dataset.view, all.map((a) => ({ src: a.href, name: a.dataset.view })), all.indexOf(link));
+  });
+  ui.edit?.addEventListener('click', () => {
+    const v = st.view;
+    if (!v || v.src.type !== 'project' || typeof v.file?.text !== 'string') return;
+    openFileEditor({ key: st.key, path: v.src.path, text: v.file.text, mtimeMs: v.file.mtimeMs ?? null });
+  });
+  ui.quote?.addEventListener('click', () => {
+    const v = st.view;
+    if (!v?.file) return;
+    hooks.quoteToChat?.(`参考文件 \`${displayPath(v)}\`：`);
+  });
+  initFileEditor({
+    api: hooks.api, toast: hooks.toast, confirm: hooks.confirm,
+    askName: (title, _ph, current) => new Promise((resolve) => {
+      if (!hooks.askName) { resolve(window.prompt(title, current || '') || ''); return; }
+      let resolved = false;
+      hooks.askName(title, current || '', 160, (val) => { resolved = true; resolve(val); }, { allowSame: false });
+      const dlg = document.getElementById('rename-dialog');
+      const prev = dlg?.onclose;
+      if (dlg) dlg.onclose = async () => { await prev?.(); if (!resolved) resolve(''); };
+    }),
+    getState: () => st,
+    openFilePath: (p) => loadView(treeSource(p)),
+    reloadTree: () => load({ force: true }),
+    reloadCurrentFile: () => (st.view ? loadView(st.view.src) : Promise.resolve()),
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !isFilesOpen() || document.querySelector('dialog[open]')) return;

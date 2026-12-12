@@ -148,11 +148,12 @@ test('the scheduler fires due tasks on its tick', async () => {
   const live = ctx.app.scheduler.get(task.id);
   live.nextRunAt = new Date(Date.now() - 1000).toISOString();
   await ctx.app.scheduler.tick();
-  assert.equal(live.lastStatus, 'started');
+  assert.ok(['running', 'done'].includes(live.lastStatus));
   assert.ok(live.lastConversationId);
   assert.ok(Date.parse(live.nextRunAt) > Date.now(), 'rescheduled');
   const conv = (await api('GET', `/api/conversations/${live.lastConversationId}`)).json.conversation;
   if (conv.run) await readEvents(ctx.port, `/api/conversations/${conv.id}/events?run=${conv.run.id}&after=0`, cookie);
+  assert.equal(live.lastStatus, 'done');
   await api('DELETE', `/api/tasks/${task.id}`);
 });
 
@@ -168,6 +169,7 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
   const list = await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, token);
   assert.deepEqual(list.json.result.tools.map((t) => t.name), [
     'list_scheduled_tasks', 'create_scheduled_task', 'update_scheduled_task', 'delete_scheduled_task',
+    'run_scheduled_task', 'list_task_runs',
     'list_todos', 'add_todo', 'update_todo', 'delete_todo',
     'get_platform_capabilities', 'get_ui_config', 'update_ui_config', 'reset_ui_config',
     'get_behavior_insights', 'acknowledge_behavior_suggestion', 'clear_behavior_data',

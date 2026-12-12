@@ -155,7 +155,7 @@ export async function buildPreview(path, { display = basename(path), name = base
   if (st.isDirectory()) return { path: display, kind: 'dir' };
   if (!st.isFile()) throw new PreviewError(400, '这不是普通文件');
   const ext = extname(name).toLowerCase();
-  const base = { path: display, name, size: st.size, mtime: st.mtime.toISOString(), type: typeOf(name) };
+  const base = { path: display, name, size: st.size, mtime: st.mtime.toISOString(), mtimeMs: st.mtimeMs, type: typeOf(name) };
   let kind = kindOf(name);
   if (['image', 'pdf', 'video', 'audio'].includes(kind)) return { ...base, kind };
   if (kind === 'legacy') {

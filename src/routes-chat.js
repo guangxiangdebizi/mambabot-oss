@@ -22,7 +22,7 @@ const COMPACT_RE = /^\/compact(?:\s|$)/;
 
 export function createChatRoutes({
   cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
-  contextProbe, side, shares, runTools, linkStats,
+  contextProbe, side, shares, runTools, linkStats, events,
   getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
   dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null,
@@ -196,8 +196,12 @@ export function createChatRoutes({
     return { text, files };
   }
 
-  async function startTurn(conv, { parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false, clientId = null }) {
+  async function startTurn(conv, {
+    parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false,
+    clientId = null, permissionModeOverride = null, timeoutSec = 0, scheduledTaskId = null,
+  }) {
     const prefs = getPrefs();
+    const effPerm = permissionModeOverride && permissionModeOverride !== 'inherit' ? permissionModeOverride : prefs.permissionMode;
     const selectedProvider = sel.provider || provider();
     if (selectedProvider === 'claude' && carry) {
       const history = historyText(conv, parentId);
@@ -209,7 +213,7 @@ export function createChatRoutes({
     const now = new Date().toISOString();
     const assistantMessage = {
       id: crypto.randomUUID(), role: 'assistant', parentId: userMessage.id, createdAt: now, status: 'running',
-      requested: sel, parts: [], ...(clientId ? { clientId } : {}),
+      requested: sel, parts: [], ...(clientId ? { clientId } : {}), ...(scheduledTaskId ? { scheduledTaskId } : {}),
     };
     conv.messages.push(assistantMessage);
     conv.leafId = assistantMessage.id;
@@ -220,22 +224,23 @@ export function createChatRoutes({
     if (sel.machine) {
       const remote = remoteRunFor(sel, conv, project);
       const run = runs.start(conv, assistantMessage, content, {
-        model: sel.model, effort: sel.effort, resume, runId, permissionMode: prefs.permissionMode,
+        model: sel.model, effort: sel.effort, resume, runId, permissionMode: effPerm, timeoutSec,
         cwd: cwdOf(conv), project: project && { name: project.name, remote: project.remote ? { sameMachine: remote.sameMachine } : null },
         provider: selectedProvider, compact, remote,
       });
+      if (scheduledTaskId) run.scheduledTaskId = scheduledTaskId;
       return { assistantMessage, run };
     }
     const mcpFile = await runTools.issue(runId, conv.id);
     const extraArgs = [
       '--mcp-config', mcpFile, '--allowedTools',
-      `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${TASK_SERVER}__list_todos,mcp__${TASK_SERVER}__get_platform_capabilities,mcp__${TASK_SERVER}__get_ui_config,mcp__${TASK_SERVER}__get_behavior_insights,mcp__${TASK_SERVER}__memory_list,mcp__${TASK_SERVER}__memory_read,mcp__${TASK_SERVER}__memory_search,mcp__${TASK_SERVER}__memory_distill_status,mcp__${MEDIA_SERVER}__show_file`,
+      `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${TASK_SERVER}__list_task_runs,mcp__${TASK_SERVER}__list_todos,mcp__${TASK_SERVER}__get_platform_capabilities,mcp__${TASK_SERVER}__get_ui_config,mcp__${TASK_SERVER}__get_behavior_insights,mcp__${TASK_SERVER}__memory_list,mcp__${TASK_SERVER}__memory_read,mcp__${TASK_SERVER}__memory_search,mcp__${TASK_SERVER}__memory_distill_status,mcp__${MEDIA_SERVER}__show_file`,
     ];
     const mcpServers = selectedProvider !== 'claude' ? Object.entries((await readJson(mcpFile, {})).mcpServers || {}).map(([name, s]) => ({
       name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
     })) : [];
     const run = runs.start(conv, assistantMessage, content, {
-      model: sel.model, effort: sel.effort, resume, runId, extraArgs, permissionMode: prefs.permissionMode,
+      model: sel.model, effort: sel.effort, resume, runId, extraArgs, permissionMode: effPerm, timeoutSec,
       cwd: cwdOf(conv), project: project && { name: project.name, remote: remoteInfo(project, offline) },
       mcpServers, provider: selectedProvider, account: sel.account ?? null,
       claudeDir: selectedProvider === 'claude' ? dirOf(sel.account ?? null) : undefined,
@@ -243,6 +248,7 @@ export function createChatRoutes({
       geminiService: selectedProvider === 'gemini' ? serviceOf(catalogKey(sel)) : undefined,
       compact,
     });
+    if (scheduledTaskId) run.scheduledTaskId = scheduledTaskId;
     return { assistantMessage, run };
   }
 
@@ -408,18 +414,6 @@ export function createChatRoutes({
     }));
   }
 
-  async function orderPinned(req, res) {
-    const { ids } = await readBody(req);
-    if (!Array.isArray(ids)) throw new HttpError(400, '缺少对话顺序');
-    const rank = new Map(ids.map((id, i) => [String(id), i]));
-    const pinned = store.list().filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
-    const sorted = pinned.map((c, i) => [c, rank.has(c.id) ? rank.get(c.id) : ids.length + i]).sort((a, b) => a[1] - b[1]);
-    for (const [i, [c]] of sorted.entries()) {
-      if (c.pin !== i) { c.pin = i; await store.saveNow(c); }
-    }
-    return sendJson(res, 200, { conversations: sorted.map(([c]) => summary(c, runs)) });
-  }
-
   async function patchConversation(req, res, conv) {
     const body = await readBody(req);
     if (typeof body.title === 'string') {
@@ -445,10 +439,24 @@ export function createChatRoutes({
       if (body.pinned) {
         const pins = store.list().map((c) => c.pin).filter(Number.isFinite);
         if (!Number.isFinite(conv.pin)) conv.pin = pins.length ? Math.min(...pins) - 1 : 0;
+        delete conv.archived;
       } else delete conv.pin;
     }
-    if (Object.keys(body).some((k) => k !== 'pinned')) store.touch(conv);
+    if (typeof body.archived === 'boolean') {
+      if (body.archived) { conv.archived = true; delete conv.pin; }
+      else delete conv.archived;
+    }
+    if (body.projectId !== undefined) {
+      if (body.projectId === null || body.projectId === '') delete conv.projectId;
+      else {
+        const p = projects.get(String(body.projectId));
+        if (!p) throw new HttpError(400, '项目不存在');
+        conv.projectId = p.id;
+      }
+    }
+    if (Object.keys(body).some((k) => !['pinned', 'archived', 'projectId'].includes(k))) store.touch(conv);
     await store.saveNow(conv);
+    events?.emit('conv', { action: 'upsert', conversation: summary(conv, runs) });
     return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId });
   }
 
@@ -493,6 +501,7 @@ export function createChatRoutes({
       for (const b of conv.btw || []) side.cancel(b.id);
       await shares.removeForConv(conv.id);
       await store.delete(conv.id);
+      events?.emit('conv', { action: 'delete', id: conv.id });
       return sendJson(res, 200, { ok: true });
     }
     if (action === 'share') {
@@ -554,7 +563,11 @@ export function createChatRoutes({
       plan = leaf?.role === 'assistant' ? turnPlan(conv, leaf.id, sel) : null;
       if (!plan?.ok) { conv = null; plan = null; }
     }
-    if (!conv) conv = await store.create({ provider: runtime.provider, account: runtime.account, ...machineField(runtime) });
+    if (!conv) {
+      conv = await store.create({ provider: runtime.provider, account: runtime.account, ...machineField(runtime) });
+      const proj = task.projectId ? projects.get(task.projectId) : null;
+      if (proj) Object.assign(conv, { projectId: proj.id, cwd: proj.dir });
+    }
     const parentId = plan ? conv.leafId : null;
     if (!plan) sel = selection(body, conv);
     const userMessage = {
@@ -563,13 +576,16 @@ export function createChatRoutes({
     };
     conv.messages.push(userMessage);
     if (!conv.title) conv.title = makeTitle(`定时：${task.name}`);
-    await startTurn(conv, { parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null });
+    const { run } = await startTurn(conv, {
+      parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
+      permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec || 600, scheduledTaskId: task.id,
+    });
     await store.saveNow(conv);
-    return { conversationId: conv.id };
+    return { conversationId: conv.id, runId: run.id };
   }
 
   /** For a reply that outlived a restart: the computer it runs on. */
   const remoteOf = (conv, msg) => remoteRunFor(msg.requested, conv, conv.projectId ? projects.get(conv.projectId) : null);
 
-  return { listConversations, createConversation, orderPinned, handleConversation, fireScheduledTask, remoteOf };
+  return { listConversations, createConversation, handleConversation, fireScheduledTask, remoteOf };
 }

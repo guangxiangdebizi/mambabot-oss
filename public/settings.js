@@ -13,6 +13,7 @@ import {
   providersSection, remoteImagesSection, sharesSection,
 } from './settings-sections.js';
 import { versionSettingsSection } from './version.js';
+import { pushChannelsSection } from './notify-ui.js';
 import { trackEvent } from './behavior.js';
 
 const $ = (id) => document.getElementById(id);
@@ -58,8 +59,8 @@ const TABS = [
     id: 'connections',
     title: '连接与通知',
     icon: 'monitor',
-    summary: () => '系统通知、远程机器与多站点',
-    build: (sec, h) => [notifySection(sec, h), machinesSection(sec), accountLinksSection(sec, h)],
+    summary: () => '系统通知、外推通道、远程机器与多站点',
+    build: (sec, h) => [notifySection(sec, h), pushChannelsSection(sec, h), machinesSection(sec), accountLinksSection(sec, h)],
   },
   {
     id: 'about',

@@ -4,6 +4,7 @@ import { pathTo, resumePlan } from './store.js';
 import { codexContext, codexThreadPlan } from './codex.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { sessionCost } from './context.js';
+import { computeContextMeter, matchConversation } from './search.js';
 
 const compress = promisify(gzip);
 const PAGE_BYTES = 64 * 1024;
@@ -36,29 +37,53 @@ export function conversationWindow(conv, params) {
     throw Object.assign(new Error('Unknown branch'), { status: 400 });
   }
   const path = pathTo(conv, leafId);
+  const around = params.get('around');
   const before = params.get('before');
-  const end = before ? path.findIndex((m) => m.id === before) : path.length;
-  if (end < 0) throw Object.assign(new Error('Invalid history cursor'), { status: 400 });
   const limit = Math.min(30, Math.max(1, Number(params.get('limit')) || 30));
   const selected = new Map();
   let bytes = 0;
-  // A single message may exceed the target; it is never silently dropped.
-  for (let i = end - 1; i >= 0 && selected.size < limit; i--) {
-    const view = messageView(path[i]);
-    const size = Buffer.byteLength(JSON.stringify(view));
-    if (selected.size && bytes + size > PAGE_BYTES) break;
-    selected.set(view.id, view);
-    bytes += size;
+  let firstIdx = path.length;
+
+  if (around) {
+    const hit = path.findIndex((m) => m.id === around);
+    if (hit < 0) throw Object.assign(new Error('Invalid around cursor'), { status: 400 });
+    const start = Math.max(0, hit - Math.floor(limit / 2));
+    const end = Math.min(path.length, start + limit);
+    firstIdx = start;
+    for (let i = start; i < end; i++) {
+      const view = messageView(path[i]);
+      const size = Buffer.byteLength(JSON.stringify(view));
+      if (selected.size && i > hit && bytes + size > PAGE_BYTES) break;
+      selected.set(view.id, view);
+      bytes += size;
+    }
+  } else {
+    const end = before ? path.findIndex((m) => m.id === before) : path.length;
+    if (end < 0) throw Object.assign(new Error('Invalid history cursor'), { status: 400 });
+    for (let i = end - 1; i >= 0 && selected.size < limit; i--) {
+      const view = messageView(path[i]);
+      const size = Buffer.byteLength(JSON.stringify(view));
+      if (selected.size && bytes + size > PAGE_BYTES) break;
+      selected.set(view.id, view);
+      bytes += size;
+    }
+    firstIdx = end - selected.size;
   }
+
   const messages = conv.messages.map((m) => selected.get(m.id) || {
     id: m.id, parentId: m.parentId, role: m.role, createdAt: m.createdAt,
     status: m.status, sessionId: m.sessionId, tailUuid: m.tailUuid, tipKey: m.tipKey,
     parts: [], deferred: true,
   });
-  return { messages, leafId, tips: conv.tips || {}, window: {
-    firstId: path[end - selected.size]?.id || null,
-    hasMore: end > selected.size, count: selected.size, bodyBytes: bytes,
-  } };
+  return {
+    messages, leafId, tips: conv.tips || {},
+    contextMeter: computeContextMeter(conv, leafId),
+    window: {
+      firstId: path[firstIdx]?.id || null,
+      hasMore: firstIdx > 0, count: selected.size, bodyBytes: bytes,
+      ...(around ? { around } : {}),
+    },
+  };
 }
 
 export async function sendConversationJson(req, res, body) {
@@ -84,11 +109,19 @@ export async function sendConversationJson(req, res, body) {
   res.end(data);
 }
 
-export const conversationSummary = (conv, runs) => ({
-  id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running: runs.isRunning(conv.id),
-  settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,
-  pinned: Number.isFinite(conv.pin),
-});
+export function conversationSummary(conv, runs) {
+  const running = runs.isRunning(conv.id);
+  const approvals = running ? (runs.pendingApprovals?.(conv.id) || 0) : 0;
+  const leaf = conv.leafId ? conv.messages?.find((m) => m.id === conv.leafId) : null;
+  const activityState = approvals > 0 ? 'approval' : running ? 'running' : (leaf?.status === 'error' ? 'error' : 'idle');
+  const unread = Boolean(!running && conv.lastReplyAt && (!conv.lastReadAt || conv.lastReplyAt > conv.lastReadAt));
+  return {
+    id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running, activityState, approvals, unread,
+    archived: Boolean(conv.archived),
+    settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,
+    pinned: Number.isFinite(conv.pin),
+  };
+}
 
 /** About 60 characters of message text around the first match of `q` (lowercase), or null. */
 export function messageExcerpt(conv, q) {
@@ -111,24 +144,44 @@ export function makeTitle(text) {
 }
 
 export function filterConversations(all, params, runs) {
-  const q = (params.get('q') || '').trim().toLowerCase();
+  const q = (params.get('q') || '').trim();
   let list = all.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+  const archived = params.get('archived') || '0';
+  if (archived === '0') list = list.filter((c) => !c.archived);
+  else if (archived === '1') list = list.filter((c) => Boolean(c.archived));
   const project = params.get('project');
   if (project === 'none') list = list.filter((c) => !c.projectId);
   else if (project) list = list.filter((c) => c.projectId === project);
   const pinned = params.get('pinned');
   if (pinned === '1') list = list.filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
   else if (pinned === '0') list = list.filter((c) => !Number.isFinite(c.pin));
-  const snippets = new Map();
+  const stateFilter = params.get('state');
+  if (stateFilter) {
+    list = list.filter((c) => {
+      const s = conversationSummary(c, runs);
+      if (stateFilter === 'unread') return s.unread;
+      return s.activityState === stateFilter;
+    });
+  }
+  const matches = new Map();
   if (q) {
     list = list.filter((c) => {
-      if ((c.title || '新对话').toLowerCase().includes(q)) return true;
-      const hit = messageExcerpt(c, q);
-      if (hit) snippets.set(c.id, hit);
+      const hit = matchConversation(c, q);
+      if (hit) matches.set(c.id, hit);
       return Boolean(hit);
     });
   }
-  const view = (c) => (snippets.has(c.id) ? { ...conversationSummary(c, runs), snippet: snippets.get(c.id) } : conversationSummary(c, runs));
+  const view = (c) => {
+    const base = conversationSummary(c, runs);
+    const m = matches.get(c.id);
+    if (!m) return base;
+    return {
+      ...base,
+      ...(m.snippet ? { snippet: m.snippet } : {}),
+      ...(m.matchedMessageId ? { matchedMessageId: m.matchedMessageId } : {}),
+      matchCount: m.matchCount,
+    };
+  };
   if (!params.has('limit')) return { conversations: list.map(view) };
   const limit = Math.min(200, Math.max(1, Number(params.get('limit')) || 40));
   const before = params.get('before');

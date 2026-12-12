@@ -515,13 +515,16 @@ export class CodexRunner {
   hold(run, id, approval, resolve) {
     const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.manager.cfg.approvalTimeoutMs);
     run.approvals.set(id, { ...approval, resolve, result: approvalOf(approval.method, approval.params).result, timer });
+    this.manager.onApprovalChange?.(run, id, run.msg.parts[approval.index]);
   }
   resolveApproval(run, id, decision) {
     const approval = run.approvals.get(id); if (!approval) return false;
     run.approvals.delete(id); clearTimeout(approval.timer);
     const allow = decision === 'allow' || decision === 'allow_run';
     run.msg.parts[approval.index].state = decision === 'expired' ? 'expired' : allow ? 'allowed' : 'denied';
-    run.translator.updatePart(approval.index); approval.resolve(approval.result(allow)); return true;
+    run.translator.updatePart(approval.index); approval.resolve(approval.result(allow));
+    this.manager.onApprovalChange?.(run, id, run.msg.parts[approval.index]);
+    return true;
   }
   followup(run, entry, content) {
     if (run.finished || run.stopRequested || run.terminated || run.steering) return false;

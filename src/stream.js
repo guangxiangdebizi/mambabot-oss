@@ -57,6 +57,22 @@ export function toolDetail(name, input = {}) {
   return full.length > 1500 ? `${full.slice(0, 1500)}\n…（已截断）` : full;
 }
 
+/** Structured diff metadata for Edit/Write/MultiEdit tools so the UI renders line-level diffs. */
+export function toolDiff(name, input = {}) {
+  const cap = (s) => (typeof s === 'string' ? s.slice(0, 8000) : '');
+  if (name === 'Edit' && (input.old_string !== undefined || input.new_string !== undefined)) {
+    return { filePath: String(input.file_path || ''), oldText: cap(input.old_string || ''), newText: cap(input.new_string || '') };
+  }
+  if (name === 'Write' && typeof input.content === 'string') {
+    return { filePath: String(input.file_path || ''), oldText: '', newText: cap(input.content) };
+  }
+  if (name === 'MultiEdit' && Array.isArray(input.edits) && input.edits.length) {
+    const first = input.edits[0];
+    return { filePath: String(input.file_path || ''), oldText: cap(first?.old_string || ''), newText: cap(first?.new_string || '') };
+  }
+  return null;
+}
+
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
 
 /**
@@ -220,9 +236,10 @@ export class StreamTranslator {
       if (block.type === 'text' && !this.streamed.has(message.id)) {
         this.appendText(block.text, message.id);
       } else if (block.type === 'tool_use' && !this.toolIndex.has(block.id)) {
+        const diff = toolDiff(block.name, block.input);
         const index = this.pushPart({
           type: 'tool', id: block.id, name: block.name, summary: summarizeTool(block.name, block.input), state: 'running',
-          detail: toolDetail(block.name, block.input), at: new Date().toISOString(),
+          detail: toolDetail(block.name, block.input), ...(diff ? { diff } : {}), at: new Date().toISOString(),
         });
         this.toolIndex.set(block.id, index);
       }

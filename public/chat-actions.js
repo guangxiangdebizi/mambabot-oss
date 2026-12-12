@@ -1,0 +1,211 @@
+// Cohesive Wave 1 conversation action helpers (kept out of app.js to preserve the 2400-line cap):
+// - Fork conversation from any message into an independent chat
+// - Prune/delete a single message turn & descendants
+// - Archive/unarchive & move conversation between projects
+// - One-off switch-model Regenerate menu (compare models without mutating chat default)
+// - Jump to any historical message via ?around= + highlight flash
+// - Long-paste auto-attachment (> 18000 chars -> pasted-.txt)
+// - Live multi-tab / multi-device SSE conversation list & active state sync
+
+const LONG_PASTE_LIMIT = 18000;
+
+export function createChatActions({
+  state, ui, api, toast, confirmDialog, openMenu, deliver, afterStart,
+  openConversation, reloadCurrent, refreshList, renderList, render,
+  byId, isLive, addFiles, updateContextMeter,
+}) {
+  async function forkConversation(convId = state.conv?.id, messageId = null) {
+    if (!convId) { toast('当前还没有打开对话'); return; }
+    try {
+      const res = await api(`/api/conversations/${encodeURIComponent(convId)}/fork`, {
+        method: 'POST', body: messageId ? { messageId } : {},
+      });
+      await refreshList();
+      await openConversation(res.conversation.id);
+      toast('已分叉为独立新对话');
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  }
+
+  async function deleteMessage(msgId) {
+    const conv = state.conv;
+    if (!conv?.id || !msgId) return;
+    if (isLive()) { toast('回复进行中，请先停止再删除消息'); return; }
+    if (!(await confirmDialog('删除这条消息？', '此消息及其后续分支回复会一并移除，删除后无法恢复。', '删除', true))) return;
+    try {
+      await api(`/api/conversations/${encodeURIComponent(conv.id)}/messages/${encodeURIComponent(msgId)}`, { method: 'DELETE' });
+      await reloadCurrent();
+      toast('已删除消息');
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  }
+
+  async function archiveConversation(id, archived) {
+    try {
+      await api(`/api/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: { archived } });
+      if (state.conv?.id === id) state.conv.archived = archived;
+      await refreshList();
+      toast(archived ? '已归档' : '已取消归档');
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  }
+
+  function moveConversationProject(anchor, convId, currentProjectId = null) {
+    const items = [
+      ...(currentProjectId ? [{
+        icon: 'x', label: '移出项目（放入普通对话）',
+        run: () => patchProject(convId, null),
+      }] : []),
+      ...(state.projects || []).filter((p) => p.id !== currentProjectId).map((p) => ({
+        icon: p.remote ? 'monitor' : 'folder',
+        label: `移入「${p.name}」`,
+        run: () => patchProject(convId, p.id),
+      })),
+    ];
+    if (!items.length) { toast('还没有可移入的其他项目'); return; }
+    openMenu(anchor, items);
+  }
+
+  async function patchProject(convId, projectId) {
+    try {
+      await api(`/api/conversations/${encodeURIComponent(convId)}`, { method: 'PATCH', body: { projectId } });
+      if (state.conv?.id === convId) state.conv.projectId = projectId;
+      await refreshList();
+      toast(projectId ? '已移入项目' : '已移出项目');
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  }
+
+  /** One-off regenerate menu: retry with current model OR pick another model/runtime for comparison. */
+  function openRegenerateMenu(anchor, assistantId, regenerateCurrent) {
+    if (isLive()) return;
+    const msg = byId().get(assistantId);
+    if (!msg) return;
+    const items = [
+      { icon: 'refresh', label: '用当前模型重新生成', run: () => regenerateCurrent(assistantId) },
+    ];
+    for (const rt of (state.runtimes || []).filter((r) => r.available)) {
+      const top = (rt.models || []).slice(0, 3);
+      for (const m of top) {
+        const label = state.runtimes.length > 1 ? `换用 ${rt.short || rt.name} · ${m.displayName}` : `换用 ${m.displayName}`;
+        items.push({
+          icon: 'sparkles',
+          label,
+          run: () => regenerateWith(msg.parentId, { runtime: rt.id, model: m.value, effort: m.defaultEffort || undefined }),
+        });
+      }
+    }
+    openMenu(anchor, items.slice(0, 10));
+  }
+
+  async function regenerateWith(userMessageId, sel) {
+    if (isLive() || !state.conv?.id) return;
+    try {
+      const res = await deliver(`/api/conversations/${state.conv.id}/regenerate`, { userMessageId, ...sel });
+      state.conv.messages.push(res.assistantMessage);
+      afterStart(res);
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  }
+
+  /** Jumps to any message in the current chat, loading `?around=` from the server if deferred. */
+  async function jumpToMessage(msgId) {
+    const conv = state.conv;
+    if (!conv?.id || !msgId) return;
+    const existing = conv.messages.find((m) => m.id === msgId);
+    if (!existing || existing.deferred) {
+      await openConversation(conv.id, { around: msgId });
+      return;
+    }
+    // Ensure the message is inside the rendered slice
+    const node = ui.messages.querySelector(`article.msg[data-id="${CSS.escape(msgId)}"]`);
+    if (!node) {
+      state.renderCount = conv.messages.length;
+      render();
+    }
+    requestAnimationFrame(() => {
+      const elNode = ui.messages.querySelector(`article.msg[data-id="${CSS.escape(msgId)}"]`);
+      if (!elNode) return;
+      state.stick = false;
+      elNode.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      elNode.classList.remove('msg-hit-flash');
+      void elNode.offsetWidth;
+      elNode.classList.add('msg-hit-flash');
+    });
+  }
+
+  /** Packages oversized pasted text (>18KB) into a clean `.txt` upload so the composer stays snappy. */
+  function handleLongPaste(e) {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files);
+      return true;
+    }
+    const text = e.clipboardData?.getData('text/plain') || '';
+    if (text.length > LONG_PASTE_LIMIT) {
+      e.preventDefault();
+      const stamp = new Date().toISOString().replace(/[:.T]/g, '-').slice(0, 19);
+      const file = new File([text], `pasted-${stamp}.txt`, { type: 'text/plain' });
+      addFiles([file]);
+      toast(`超长文本（${text.length.toLocaleString()} 字）已自动转为附件上传`);
+      return true;
+    }
+    return false;
+  }
+
+  let listSyncTimer = null;
+  function scheduleListSync() {
+    clearTimeout(listSyncTimer);
+    listSyncTimer = setTimeout(() => refreshList(), 350);
+  }
+
+  /** Live multi-tab / multi-device SSE sync for conversation creations, titles, states & deletes. */
+  function onConvEvent(ev) {
+    if (!ev) return;
+    if (ev.action === 'delete' && ev.id) {
+      state.conversations = state.conversations.filter((c) => c.id !== ev.id);
+      state.pinnedConvs = (state.pinnedConvs || []).filter((c) => c.id !== ev.id);
+      renderList();
+      return;
+    }
+    const c = ev.conversation;
+    if (!c?.id) return;
+    const patchIn = (arr) => {
+      if (!Array.isArray(arr)) return false;
+      const idx = arr.findIndex((x) => x.id === c.id);
+      if (idx >= 0) { arr[idx] = { ...arr[idx], ...c }; return true; }
+      return false;
+    };
+    const hit = patchIn(state.conversations) || patchIn(state.pinnedConvs)
+      || [...(state.projectConvs?.values() || [])].some((arr) => patchIn(arr));
+    if (hit) renderList();
+    else scheduleListSync();
+
+    if (state.conv?.id === c.id) {
+      if (c.title && c.title !== state.conv.title) state.conv.title = c.title;
+      // Another tab started or settled a run on this open chat -> catch up seamlessly.
+      if (c.running && !isLive()) reloadCurrent();
+      else if (!c.running && isLive()) reloadCurrent();
+    }
+  }
+
+  function markCurrentRead(convId) {
+    if (!convId) return;
+    api(`/api/conversations/${encodeURIComponent(convId)}/read`, { method: 'POST', body: {} }).catch(() => {});
+  }
+
+  function syncMeter() {
+    updateContextMeter(state.conv?.contextMeter || null);
+  }
+
+  return {
+    forkConversation, deleteMessage, archiveConversation, moveConversationProject,
+    openRegenerateMenu, jumpToMessage, handleLongPaste, onConvEvent, markCurrentRead, syncMeter,
+  };
+}

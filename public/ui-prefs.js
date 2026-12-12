@@ -355,6 +355,9 @@ export function startAppEvents() {
       version: on((p) => { if (p?.version) hooks.onVersionEvent?.(p.version); }),
       behavior: on((p) => { if (p?.insights) hooks.onBehaviorEvent?.(p.insights); }),
       memory: on((p) => { if (p) hooks.onMemoryEvent?.(p); }),
+      notify: on((p) => { if (p) hooks.onNotifyEvent?.(p); }),
+      conv: on((p) => { if (p) hooks.onConvEvent?.(p); }),
+      tasks: on((p) => { if (p) hooks.onTasksEvent?.(p); }),
     },
     wanted: () => hooks.isAuthed?.(),
   });

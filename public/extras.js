@@ -9,6 +9,7 @@ import { initTasks, openTasks, stopTasksPoll, whenInZone as when } from './tasks
 import { isModuleEnabled } from './ui-prefs.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
+import { showSystemNotification } from './notify-ui.js';
 
 export { openSettings, openTasks, openUsage };
 
@@ -36,18 +37,8 @@ const runtimeOf = (id) => h.runtimes().find((r) => r.id === id) || null;
 
 /* ================= notifications ================= */
 
-const NOTIFY_KEY = 'aw.notify';
-const notifySupported = () => typeof Notification !== 'undefined';
-const notifyEnabled = () => { try { return localStorage.getItem(NOTIFY_KEY) === '1'; } catch { return false; } };
-
-export function notify(text) {
-  if (document.visibilityState === 'visible') return;
-  if (!document.title.startsWith('● ')) document.title = `● ${document.title}`;
-  if (!notifyEnabled() || !notifySupported() || Notification.permission !== 'granted') return;
-  try {
-    const n = new Notification('MambaBot', { body: text, tag: 'assistant-web', icon: '/icon.svg' });
-    n.onclick = () => { window.focus(); n.close(); };
-  } catch { /* e.g. Android Chrome without a service worker */ }
+export function notify(text, opts = {}) {
+  showSystemNotification('MambaBot', text, opts);
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -297,6 +288,8 @@ const WEB_COMMANDS = [
   { name: 'tasks', description: '查看和管理定时任务', mod: 'tasks', run: () => openTasks() },
   { name: 'monitor', description: '打开设备监控', mod: 'monitor', run: () => openMonitor() },
   { name: 'rename', description: '重命名当前对话', run: () => h.renameCurrent() },
+  { name: 'fork', description: '将当前对话分叉为独立新对话', run: () => h.forkCurrent?.() },
+  { name: 'find', description: '在当前对话内搜索历史消息 (⌘/Ctrl+F)', run: () => h.openChatFind?.() },
   { name: 'browser', description: '打开云端浏览器面板', mod: 'browser', run: () => h.openBrowser() },
   { name: 'upload', description: '上传文件或图片', run: () => h.pickFiles() },
 ];

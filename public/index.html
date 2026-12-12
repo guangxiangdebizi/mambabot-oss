@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/usage.css">
   <link rel="stylesheet" href="/memory.css">
   <link rel="stylesheet" href="/transfer.css">
+  <link rel="stylesheet" href="/palette.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -55,6 +56,12 @@
   <link rel="modulepreload" href="/settings.js">
   <link rel="modulepreload" href="/ui-customizer.js">
   <link rel="modulepreload" href="/model-picker.js">
+  <link rel="modulepreload" href="/tool-view.js">
+  <link rel="modulepreload" href="/notify-ui.js">
+  <link rel="modulepreload" href="/palette.js">
+  <link rel="modulepreload" href="/file-editor.js">
+  <link rel="modulepreload" href="/chat-actions.js">
+  <link rel="modulepreload" href="/reader-lightbox.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -82,8 +89,9 @@
         <div class="sb-search">
           <span class="sb-search-icon" data-icon="search" aria-hidden="true"></span>
           <label for="search" class="sr-only">搜索对话</label>
-          <input id="search" type="search" placeholder="搜索标题和内容" autocomplete="off" spellcheck="false">
+          <input id="search" type="search" placeholder="搜索标题、内容或命令 (⌘K)" autocomplete="off" spellcheck="false">
         </div>
+        <div id="sb-filters" class="sb-filters" role="group" aria-label="对话状态筛选" hidden></div>
         <button id="open-center" type="button" class="sb-row wb-entry" aria-haspopup="dialog" aria-controls="center-dialog">
           <span id="wb-entry-icon" class="wb-entry-ico" data-icon="layers" aria-hidden="true"></span>
           <span id="wb-entry-title" class="wb-entry-title">工作台</span>
@@ -91,6 +99,7 @@
         </button>
       </div>
       <nav class="conv-nav" aria-label="历史对话">
+        <div id="sb-batch" class="sb-batch" hidden></div>
         <p id="conv-empty" class="conv-empty" hidden>还没有对话</p>
         <div id="conv-groups"></div>
       </nav>
@@ -131,6 +140,9 @@
             <span data-icon="globe" aria-hidden="true"></span><span class="top-chip-text">浏览器</span><span id="browser-dot" class="dot" hidden></span>
           </button>
         </div>
+        <button id="notify-btn" type="button" class="icon-btn ws-trigger" aria-label="通知中心" aria-haspopup="dialog" aria-controls="notify-pop" aria-expanded="false" data-tip="通知中心" data-tip-pos="bottom" data-tip-align="end" data-icon="bell">
+          <span id="notify-dot" class="ws-dot warn" hidden></span>
+        </button>
         <button id="workspace-btn" type="button" class="icon-btn ws-trigger" aria-label="工具面板" aria-haspopup="menu" aria-expanded="false" data-tip="工具面板" data-tip-pos="bottom" data-tip-align="end" data-icon="panels">
           <span id="workspace-dot" class="ws-dot" hidden></span>
         </button>
@@ -138,6 +150,13 @@
       </header>
 
       <div id="banner" class="banner" role="status" hidden></div>
+      <div id="chat-find" class="chat-find" role="search" aria-label="对话内搜索" hidden>
+        <input id="chat-find-input" type="search" placeholder="在当前对话中查找…" autocomplete="off" spellcheck="false">
+        <span id="chat-find-count" class="chat-find-count"></span>
+        <button id="chat-find-prev" type="button" class="icon-btn" aria-label="上一条命中" data-icon="chevron-up"></button>
+        <button id="chat-find-next" type="button" class="icon-btn" aria-label="下一条命中" data-icon="chevron-down"></button>
+        <button id="chat-find-close" type="button" class="icon-btn" aria-label="关闭查找" data-icon="x"></button>
+      </div>
 
       <div id="scroller" class="scroller">
         <div id="messages" class="messages"></div>
@@ -146,6 +165,7 @@
       <div class="composer-wrap">
         <button id="jump" type="button" class="jump" aria-label="跳到最新消息" data-icon="arrow-down" hidden></button>
         <div id="slash-pop" class="slash-pop" role="listbox" aria-label="指令" hidden></div>
+        <div id="mention-pop" class="mention-pop" role="listbox" aria-label="文件与记忆引用" hidden></div>
         <form id="composer" class="composer" novalidate>
           <div id="attach-list" class="attach-list" hidden></div>
           <label for="input" class="sr-only">消息</label>
@@ -159,7 +179,9 @@
               <button type="button" role="radio" data-mode="add" aria-checked="true" title="补充要求：AI 完成当前步骤后看到，进入主任务">补充</button>
               <button type="button" role="radio" data-mode="ask" aria-checked="false" title="提问：在右侧“提问”面板马上回答，不打断主任务，也不进入上下文（同 /btw）">提问</button>
             </div>
+            <div id="ctx-meter" class="ctx-meter" hidden></div>
             <div class="composer-spacer"></div>
+            <button id="steer-btn" type="button" class="steer-now-btn" aria-label="打断并发送" hidden></button>
             <button id="send" type="submit" class="send-btn" aria-label="发送" data-icon="arrow-up" disabled></button>
             <button id="stop" type="button" class="send-btn stop" aria-label="停止生成" data-icon="stop" hidden></button>
           </div>
@@ -229,18 +251,28 @@
         <span data-icon="folder" aria-hidden="true"></span>
         <span class="fp-root-text"><span id="fp-root-name" class="fp-root-name"></span><label for="fp-src" class="sr-only">文件来源</label><select id="fp-src" class="fp-src" hidden></select><span id="fp-root-dir" class="fp-root-dir"></span></span>
       </div>
+      <div id="fp-tools-row" class="fp-tools-row">
+        <input id="fp-search" type="search" placeholder="搜索项目文件…" autocomplete="off" spellcheck="false" aria-label="搜索项目文件或内容">
+        <button id="fp-search-mode" type="button" class="btn btn-ghost btn-sm" aria-pressed="false" title="切换文件名搜索与内容全文搜索">文件名</button>
+        <button id="fp-new-file" type="button" class="icon-btn" aria-label="新建文件" title="新建文件" data-icon="file-plus"></button>
+        <button id="fp-new-dir" type="button" class="icon-btn" aria-label="新建文件夹" title="新建文件夹" data-icon="folder-plus"></button>
+      </div>
+      <div id="fp-search-results" class="fp-tree" hidden></div>
       <div id="fp-tree" class="fp-tree" role="tree" aria-labelledby="fp-heading"></div>
       <div id="fp-view" class="fp-view" hidden>
         <div class="fp-view-bar">
           <button id="fp-up" type="button" class="icon-btn" aria-label="返回目录" title="返回目录" data-icon="back"></button>
           <span id="fp-path" class="fp-path"></span>
           <button id="fp-toc" type="button" class="btn btn-ghost btn-sm" aria-expanded="false" aria-controls="fp-toc-list" hidden>目录</button>
+          <button id="fp-edit" type="button" class="btn btn-ghost btn-sm" hidden>编辑</button>
+          <button id="fp-quote" type="button" class="btn btn-ghost btn-sm" title="引用此文件到输入框" hidden>引用</button>
           <button id="fp-source" type="button" class="btn btn-ghost btn-sm" hidden>源码</button>
           <button id="fp-wide" type="button" class="icon-btn fp-wide-btn" aria-pressed="false" aria-label="全屏阅读" title="全屏阅读"></button>
           <a id="fp-download" class="icon-btn" aria-label="下载" title="下载" data-icon="download"></a>
         </div>
         <nav id="fp-toc-list" class="fp-toc" aria-label="文档目录" hidden></nav>
         <div id="fp-body" class="fp-body"></div>
+        <div id="fp-editor" class="fp-editor" hidden></div>
       </div>
     </aside>
     <aside id="term-panel" class="bpanel tpanel" aria-labelledby="tm-heading" hidden>
@@ -322,7 +354,17 @@
 
   <div id="menu-pop" class="popover menu-pop" role="menu" hidden></div>
   <div id="account-pop" class="popover acct-pop" role="menu" aria-label="账户与个人中心" hidden></div>
+  <div id="notify-pop" class="ni-pop" role="dialog" aria-label="通知中心" hidden></div>
   <div id="pop-scrim" class="pop-scrim" hidden></div>
+
+  <dialog id="palette-dialog" class="pal-dialog" aria-label="命令面板与全局搜索">
+    <div class="pal-head">
+      <span data-icon="search" aria-hidden="true"></span>
+      <input id="pal-input" type="search" placeholder="输入命令或搜索所有对话…" autocomplete="off" spellcheck="false">
+      <span class="pal-kbd">ESC</span>
+    </div>
+    <div id="pal-list" class="pal-list"></div>
+  </dialog>
 
   <dialog id="rename-dialog" class="dialog">
     <form method="dialog" id="rename-form">

@@ -1,95 +1,146 @@
 import { el } from './dom.js';
 import { icon } from './icons.js';
 
-// Quoting a selection of the chat: select text in a message and an 引用 button appears, which
-// puts it into the composer as a Markdown quote.
+// Generalized selection floating bar across Messages, File Reader (#fp-body), and Terminal (#tm-feed):
+// offers both [引用] (quote into composer, keeping code/filename fence) and [旁路提问] (/btw).
 
 const coarse = window.matchMedia('(pointer: coarse)');
-let ui = {}; // { messages, scroller, composer, append(text) }
+let ui = {}; // { messages, scroller, composer, jump, append(text), askSide?(text), canSide?() }
 
 export const quoteLines = (text) => text.split('\n').map((l) => (l.trim() ? `> ${l}` : '>')).join('\n');
 
-const quoteBtn = el('button', 'quote-btn');
+const bar = el('div', 'quote-bar');
+bar.hidden = true;
+bar.setAttribute('role', 'toolbar');
+bar.setAttribute('aria-label', '选中文本操作');
+
+const quoteBtn = el('button', '');
 quoteBtn.type = 'button';
-quoteBtn.hidden = true;
-quoteBtn.append(icon('quote', 16), el('span', '', '引用'));
+quoteBtn.append(icon('quote', 14), el('span', '', '引用'));
 quoteBtn.setAttribute('aria-label', '引用选中的内容到输入框');
+
+const btwBtn = el('button', '');
+btwBtn.type = 'button';
+btwBtn.append(icon('question', 14), el('span', '', '旁路提问'));
+btwBtn.setAttribute('aria-label', '对选中内容发起旁路提问');
+
+bar.append(quoteBtn, btwBtn);
+
 let pendingQuote = null;
+let pendingRaw = null;
 let quoteHide = null;
 let selecting = false;
 
-/** The selected text in the chat as a Markdown quote (code stays a code block), or null. */
+function fenceCode(body, lang = '') {
+  const clean = body.replace(/^\n+|\s+$/g, '');
+  const fence = clean.includes('```') ? '````' : '```';
+  return `${fence}${lang && lang !== '代码' ? lang : ''}\n${clean}\n${fence}`;
+}
+
+/** Extracts formatted quote from a selection in #messages, #fp-body, or #tm-feed. */
 function selectionQuote() {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const range = sel.getRangeAt(0);
   const node = range.commonAncestorContainer;
   const anc = node.nodeType === 1 ? node : node.parentElement;
-  if (!anc || !ui.messages.contains(anc) || anc.closest('.edit-box, textarea, button')) return null;
-  const raw = sel.toString().replace(/[​‎‏]/g, '');
+  if (!anc || anc.closest('.edit-box, textarea, input, button')) return null;
+
+  const inMessages = ui.messages?.contains(anc);
+  const fpBody = document.getElementById('fp-body');
+  const inReader = fpBody && !fpBody.hidden && fpBody.contains(anc);
+  const tmFeed = document.getElementById('tm-feed');
+  const inTerminal = tmFeed && tmFeed.contains(anc);
+  if (!inMessages && !inReader && !inTerminal) return null;
+
+  const raw = sel.toString().replace(/[\u200b\u200e\u200f]/g, '');
   if (!raw.trim()) return null;
-  const pre = anc.closest('pre');
+
   let text;
-  if (pre) {
-    const lang = pre.closest('.code-block')?.querySelector('.code-lang')?.textContent || '';
-    const body = raw.replace(/^\n+|\s+$/g, '');
-    const fence = body.includes('```') ? '````' : '```';
-    text = `${fence}${lang && lang !== '代码' ? lang : ''}\n${body}\n${fence}`;
+  if (inReader) {
+    const filePath = document.getElementById('fp-path')?.textContent?.replace(/[\u200e\u200f]/g, '').trim() || '';
+    const ext = filePath.split('.').pop()?.toLowerCase() || '';
+    const lang = /^[a-z0-9]{1,8}$/.test(ext) && !['md', 'txt'].includes(ext) ? ext : '';
+    const header = filePath ? `摘自 \`${filePath}\`：\n` : '';
+    text = anc.closest('pre, code') || lang ? `${header}${fenceCode(raw, lang)}` : `${header}${quoteLines(raw.trim().replace(/\n{3,}/g, '\n\n'))}`;
+  } else if (inTerminal) {
+    text = `终端输出片段：\n${fenceCode(raw, 'text')}`;
   } else {
-    text = quoteLines(raw.trim().replace(/\n{3,}/g, '\n\n'));
+    const pre = anc.closest('pre');
+    if (pre) {
+      const lang = pre.closest('.code-block')?.querySelector('.code-lang')?.textContent || '';
+      text = fenceCode(raw, lang);
+    } else {
+      text = quoteLines(raw.trim().replace(/\n{3,}/g, '\n\n'));
+    }
   }
-  return { text, rect: range.getBoundingClientRect() };
+  return { text, raw: raw.trim(), rect: range.getBoundingClientRect() };
+}
+
+function hideBar() {
+  bar.hidden = true;
+  pendingQuote = null;
+  pendingRaw = null;
 }
 
 function placeQuoteBtn() {
   clearTimeout(quoteHide);
   const q = selecting ? null : selectionQuote();
   if (!q) {
-    // A short grace period: on phones tapping the button can clear the selection first.
-    quoteHide = setTimeout(() => { quoteBtn.hidden = true; pendingQuote = null; }, 300);
+    quoteHide = setTimeout(hideBar, 280);
     return;
   }
   pendingQuote = q.text;
-  quoteBtn.hidden = false;
-  const w = quoteBtn.offsetWidth;
-  const hgt = quoteBtn.offsetHeight;
+  pendingRaw = q.raw;
+  btwBtn.hidden = !(ui.askSide && (ui.canSide ? ui.canSide() : true));
+  bar.hidden = false;
+  const w = bar.offsetWidth;
+  const hgt = bar.offsetHeight;
   let left;
   let top;
   if (coarse.matches) {
-    // Above the composer, away from the system's copy / select-all menu.
     const r = ui.composer.getBoundingClientRect();
+    const jumpRect = ui.jump && !ui.jump.hidden ? ui.jump.getBoundingClientRect() : null;
     left = r.left + (r.width - w) / 2;
-    top = r.top - hgt - 10;
+    top = jumpRect ? Math.min(r.top, jumpRect.top) - hgt - 10 : r.top - hgt - 10;
   } else {
     const r = q.rect;
     left = r.left + (r.width - w) / 2;
     top = r.top - hgt - 8;
     if (top < 8) top = r.bottom + 8;
   }
-  quoteBtn.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, left))}px`;
-  quoteBtn.style.top = `${Math.max(8, top)}px`;
+  bar.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, left))}px`;
+  bar.style.top = `${Math.max(8, top)}px`;
 }
 
-/** @param h  the chat's elements, and append(block), which adds to the composer */
+/** @param h  { messages, scroller, composer, jump, append(block), askSide?(text), canSide?() } */
 export function initQuote(h) {
   ui = h;
-  document.body.append(quoteBtn);
-  quoteBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+  document.body.append(bar);
+  bar.addEventListener('pointerdown', (e) => e.preventDefault());
   quoteBtn.addEventListener('click', () => {
     if (!pendingQuote) return;
     ui.append(pendingQuote);
     document.getSelection()?.removeAllRanges();
-    quoteBtn.hidden = true;
-    pendingQuote = null;
+    hideBar();
   });
+  btwBtn.addEventListener('click', () => {
+    if (!pendingRaw) return;
+    const snippet = pendingRaw.length > 600 ? `${pendingRaw.slice(0, 600)}…` : pendingRaw;
+    ui.askSide?.(`解释一下这段内容：\n${pendingQuote || quoteLines(snippet)}`);
+    document.getSelection()?.removeAllRanges();
+    hideBar();
+  });
+
   let quoteRaf = null;
-  const schedulePlaceQuote = () => {
+  const schedule = () => {
     if (quoteRaf) return;
     quoteRaf = requestAnimationFrame(() => { quoteRaf = null; placeQuoteBtn(); });
   };
-  document.addEventListener('selectionchange', schedulePlaceQuote);
-  // With a mouse the button appears once the drag ends.
-  ui.messages.addEventListener('mousedown', (e) => { if (e.button === 0) { selecting = true; quoteBtn.hidden = true; } });
-  document.addEventListener('mouseup', () => { if (selecting) { selecting = false; schedulePlaceQuote(); } });
-  ui.scroller.addEventListener('scroll', () => { if (!quoteBtn.hidden) schedulePlaceQuote(); }, { passive: true });
+  document.addEventListener('selectionchange', schedule);
+  for (const elRoot of [ui.messages, document.getElementById('fp-body'), document.getElementById('tm-feed')]) {
+    elRoot?.addEventListener('mousedown', (e) => { if (e.button === 0) { selecting = true; bar.hidden = true; } });
+  }
+  document.addEventListener('mouseup', () => { if (selecting) { selecting = false; schedule(); } });
+  ui.scroller.addEventListener('scroll', () => { if (!bar.hidden) schedule(); }, { passive: true });
 }

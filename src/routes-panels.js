@@ -51,8 +51,11 @@ export function createPanelRoutes({
         return sendJson(res, 200, { text: describeCron(cron), next });
       });
     }
-    const tm = path.match(/^\/api\/tasks\/([^/]+)(?:\/(run))?$/);
+    const tm = path.match(/^\/api\/tasks\/([^/]+)(?:\/(run|runs))?$/);
     if (!tm || !ID_RE.test(tm[1])) throw new HttpError(404, '接口不存在');
+    if (tm[2] === 'runs' && method === 'GET') {
+      return sendJson(res, 200, { taskId: tm[1], runs: scheduler.runsFor(tm[1], 30) });
+    }
     if (!tm[2] && method === 'PATCH') {
       const body = await readBody(req);
       return wrap(async () => { await scheduler.update(tm[1], body, 'owner'); return sendJson(res, 200, tasksPayload()); });

@@ -9,7 +9,15 @@ import { checkMachine } from './machines.js';
 import { makeSortable } from './sortable.js';
 
 const $ = (id) => document.getElementById(id);
-const ui = { groups: $('conv-groups'), convEmpty: $('conv-empty'), search: $('search') };
+const ui = {
+  groups: $('conv-groups'), convEmpty: $('conv-empty'), search: $('search'),
+  filters: $('sb-filters'), batch: $('sb-batch'),
+};
+const FILTERS = [
+  ['', '全部'], ['running', '运行中'], ['approval', '待审批'], ['unread', '未读'], ['archived', '已归档'],
+];
+let batchMode = false;
+const selectedIds = new Set();
 
 // Set by initSidebar.
 let state;
@@ -23,11 +31,14 @@ let sorter = null;
 let renderLater = false; // a re-render asked for during a drag, done when it ends
 
 const LIST_PAGE = 40;
-// Without a search the main list holds the ungrouped chats; projects list their own.
+// Without a search or filter the main list holds ungrouped active chats; projects list their own.
 const listQuery = (extra) => {
   const p = new URLSearchParams({ limit: String(extra.limit || LIST_PAGE) });
+  const f = state.listFilter || '';
+  if (f === 'archived') p.set('archived', '1');
+  else if (f) p.set('state', f);
   if (state.query.trim()) p.set('q', state.query.trim());
-  else { p.set('project', 'none'); p.set('pinned', '0'); }
+  else if (!f) { p.set('project', 'none'); p.set('pinned', '0'); }
   if (extra.before) p.set('before', extra.before);
   return `/api/conversations?${p}`;
 };
@@ -144,21 +155,42 @@ function pinnedSection() {
 
 function convRow(c) {
   const li = el('li', `conv-li${state.conv?.id === c.id ? ' current' : ''}`);
+  if (batchMode) {
+    const chk = el('input', 'conv-chk');
+    chk.type = 'checkbox';
+    chk.checked = selectedIds.has(c.id);
+    chk.dataset.batchId = c.id;
+    chk.setAttribute('aria-label', `选择“${c.title || '新对话'}”`);
+    li.append(chk);
+  }
   const btn = el('button', 'conv-item');
   btn.type = 'button';
   btn.dataset.id = c.id;
+  if (c.matchedMessageId) btn.dataset.around = c.matchedMessageId;
   if (state.conv?.id === c.id) btn.setAttribute('aria-current', 'page');
   const label = el('span', 'conv-text');
   label.append(el('span', 'conv-title', c.title || '新对话'));
-  // Searching, or in the pinned section, a chat names its project.
-  const project = (state.query.trim() || c.pinned) && findProject(c.projectId);
+  // Searching, filtered, or in the pinned section, a chat names its project.
+  const project = (state.query.trim() || state.listFilter || c.pinned) && findProject(c.projectId);
   if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
   btn.append(label);
   if (c.pinned) btn.append(pinBadge());
-  if (c.running) {
+  if (c.activityState === 'approval') {
+    const dot = el('span', 'conv-dot-approval');
+    dot.title = `有 ${c.approvals || 1} 项等待授权`;
+    btn.append(dot, el('span', 'sr-only', '等待授权'));
+  } else if (c.running) {
     const dot = el('span', 'conv-running');
     dot.title = '回复中';
     btn.append(dot, el('span', 'sr-only', '回复中'));
+  } else if (c.activityState === 'error') {
+    const dot = el('span', 'conv-dot-error');
+    dot.title = '最近一条回复出错';
+    btn.append(dot, el('span', 'sr-only', '回复出错'));
+  } else if (c.unread) {
+    const dot = el('span', 'conv-dot-unread');
+    dot.title = '有新回复未读';
+    btn.append(dot, el('span', 'sr-only', '未读'));
   }
   const more = iconButton('more', `“${c.title || '新对话'}”的选项`, 'icon-btn conv-more');
   more.dataset.id = c.id;
@@ -233,16 +265,76 @@ function projectSection() {
   return box;
 }
 
+function renderFilterBar() {
+  if (!ui.filters) return;
+  const f = state.listFilter || '';
+  const all = [...state.conversations, ...(state.pinnedConvs || []), ...[...state.projectConvs.values()].flat()];
+  const hasAny = all.length > 0 || Boolean(f) || batchMode;
+  ui.filters.hidden = !hasAny;
+  if (!hasAny) return;
+  ui.filters.replaceChildren();
+  for (const [id, label] of FILTERS) {
+    const b = el('button', 'sb-pill', label);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(f === id));
+    b.addEventListener('click', () => {
+      if (state.listFilter === id) return;
+      state.listFilter = id;
+      state.conversations = [];
+      state.listCursor = null;
+      refreshList();
+    });
+    ui.filters.append(b);
+  }
+  const bm = el('button', 'sb-pill', batchMode ? '完成多选' : '多选');
+  bm.type = 'button';
+  bm.setAttribute('aria-pressed', String(batchMode));
+  bm.addEventListener('click', () => { batchMode = !batchMode; selectedIds.clear(); renderList(); });
+  ui.filters.append(bm);
+}
+
+function renderBatchBar() {
+  if (!ui.batch) return;
+  ui.batch.hidden = !batchMode;
+  if (!batchMode) return;
+  const n = selectedIds.size;
+  const runBatch = async (action) => {
+    if (!n) return;
+    if (action === 'delete' && !(await hooks.confirmDialog('批量删除对话？', `将永久删除已选的 ${n} 个对话（运行中的会自动跳过）。`))) return;
+    try {
+      const res = await api('/api/conversations/batch', { method: 'POST', body: { ids: [...selectedIds], action } });
+      selectedIds.clear();
+      batchMode = false;
+      await refreshList();
+      toast(`已处理 ${res.affected.length} 个对话${res.skipped?.length ? `（跳过 ${res.skipped.length} 个运行中）` : ''}`);
+    } catch (err) { if (err.status !== 401) toast(err.message); }
+  };
+  ui.batch.replaceChildren(
+    el('span', 'sb-batch-count', `已选 ${n}`),
+    ...(state.listFilter === 'archived'
+      ? [Object.assign(el('button', 'link-btn', '取消归档'), { type: 'button', disabled: !n, onclick: () => runBatch('unarchive') })]
+      : [Object.assign(el('button', 'link-btn', '归档'), { type: 'button', disabled: !n, onclick: () => runBatch('archive') })]),
+    Object.assign(el('button', 'link-btn danger-text', '删除'), { type: 'button', disabled: !n, onclick: () => runBatch('delete') }),
+  );
+}
+
 export function renderList() {
   if (sorter?.active()) { renderLater = true; return; }
   renderLater = false;
+  renderFilterBar();
+  renderBatchBar();
   const q = state.query.trim();
+  const f = state.listFilter || '';
+  const flat = Boolean(q || f);
   const list = state.conversations;
   listObserver.disconnect();
   ui.groups.replaceChildren();
   ui.convEmpty.hidden = true;
-  if (!q) ui.groups.append(projectSection(), ...pinnedSection());
-  if (!list.length) ui.groups.append(el('p', 'conv-empty', q ? '没有匹配的对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话')));
+  if (!flat) ui.groups.append(projectSection(), ...pinnedSection());
+  if (!list.length) {
+    const msg = q ? '没有匹配的对话' : f === 'archived' ? '没有已归档对话' : f ? '当前筛选下没有对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话');
+    ui.groups.append(el('p', 'conv-empty', msg));
+  }
   let group = null;
   let ul = null;
   for (const c of list) {
@@ -251,12 +343,12 @@ export function renderList() {
       group = g;
       ui.groups.append(el('h2', 'conv-group-title', g));
       ul = el('ul', 'conv-list');
-      // Any chat can be dragged up into 置顶对话 (search results stay as found).
-      if (!q) ul.dataset.sortGroup = 'chats';
+      // Any chat can be dragged up into 置顶对话 (search/filter results stay as found).
+      if (!flat) ul.dataset.sortGroup = 'chats';
       ui.groups.append(ul);
     }
     const row = convRow(c);
-    if (!q) row.dataset.sortId = c.id;
+    if (!flat) row.dataset.sortId = c.id;
     ul.append(row);
   }
   if (state.listCursor) {
@@ -403,6 +495,13 @@ export function initSidebar(h) {
     onEnd: (list, ids, drop) => (list.dataset.sortGroup ? dropChat(list, ids, drop) : saveOrder(list, ids)),
   });
   ui.groups.addEventListener('click', (e) => {
+    const chk = e.target.closest('.conv-chk');
+    if (chk) {
+      const cid = chk.dataset.batchId;
+      if (chk.checked) selectedIds.add(cid); else selectedIds.delete(cid);
+      renderBatchBar();
+      return;
+    }
     if (e.target.closest('[data-action="new-project"]')) { hooks.newProject(); return; }
     const pmore = e.target.closest('.proj-more');
     if (pmore) { projectMenu(pmore, pmore.dataset.project); return; }
@@ -414,8 +513,15 @@ export function initSidebar(h) {
     if (more) { hooks.convMenu(more, more.dataset.id); return; }
     const btn = e.target.closest('.conv-item');
     if (!btn) return;
+    if (batchMode) {
+      const cid = btn.dataset.id;
+      if (selectedIds.has(cid)) selectedIds.delete(cid); else selectedIds.add(cid);
+      renderList();
+      return;
+    }
     hooks.closeDrawer();
-    if (btn.dataset.id !== state.conv?.id) hooks.openConversation(btn.dataset.id);
+    const around = btn.dataset.around || null;
+    if (btn.dataset.id !== state.conv?.id || around) hooks.openConversation(btn.dataset.id, around ? { around } : {});
   });
   let searchTimer = null;
   ui.search.addEventListener('input', () => {

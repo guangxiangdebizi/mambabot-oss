@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-12 - v0.18.0: Notification & Push Hub, Scheduled Task Observability, Full-Text Search & Cmd+K, Unified Diff, Writable Project Files & Multi-Tab Sync
+
+- **统一通知中心与多通道服务端主动外推 (`src/notify.js`, `src/routes-notify.js`, `public/notify-ui.js`, `public/sw.js`)**:
+  - Added Service Worker (`public/sw.js`) notification delivery with click deep-linking (`/#<convId>`) and App Badge support, fixing broken OS notifications on Android Chrome.
+  - Built a persistent Notification Inbox (`#notify-btn` / `#notify-pop`) and server-side outbound push channels (**Bark / ntfy / Telegram / 飞书 / 钉钉 / 企业微信 / Webhook**) with severity routing (`urgent` approvals & browser human-help bypass quiet hours), secret masking, and 1-click test push in Settings › 连接与通知.
+- **定时任务闭环可观测与单次调度 (`src/task-runs.js`, `src/schedule.js`, `public/tasks.js`)**:
+  - Replaced fire-and-forget `ok` status with real settled execution tracking (`running` → `done` / `error` / `timeout` / `stopped`) persisted in `task-runs.jsonl` (duration, cost, tokens, success rate) and viewable in-sheet via `GET /api/tasks/:id/runs` + real-time SSE refresh.
+  - Added one-shot scheduled tasks (`scheduleKind: 'once'` with `runAt`, auto-disabling after firing), per-task `projectId`, `permissionMode`, `timeoutSec` hard kill guard, `notifyMode`, and `run_scheduled_task` / `list_task_runs` MCP tools.
+- **对话全栈升级：Cmd+K 全局命令面板、对话内搜索、消息级分叉/修剪、实时多端同步 (`src/search.js`, `src/routes-chat-extra.js`, `public/palette.js`, `public/chat-actions.js`, `public/sidebar.js`)**:
+  - Upgraded search to multi-term AND across titles, messages, tool inputs/outputs, attachments, and `/btw` (eliminating title short-circuit), with deep-jump `?around=<messageId>` history window loading and in-chat `Cmd/Ctrl+F` search bar.
+  - Added zero-cost live Context Meter pill in the composer with 1-click `/compact` at ≥75%, `@file` / `#memory` inline autocomplete, oversized paste (>18KB) auto-upload as `.txt`, one-off switch-model Regenerate menu, message-level Fork to standalone conversation, turn Delete, Archive / Move Project, batch selection actions, and distinct sidebar status indicators (`待审批 / 运行中 / 出错 / 未读`).
+  - Decoupled emergency red Stop (always stops without sending draft) from the explicit Steer (`打断并发送`) button; added cross-tab draft & uploaded-attachment persistence (`public/drafts.js`) and generalized selection bar (`[引用]` + `[旁路提问]`) across messages, file reader, and terminal (`public/quote.js`).
+  - Wired real-time `conv` SSE events so multiple tabs/devices stay synchronized on titles, creations, deletions, running status, and approvals.
+- **工具 Diff 渲染与可读写项目文件工作区 (`public/tool-view.js`, `src/file-ops.js`, `src/file-search.js`, `src/routes-fileops.js`, `public/file-editor.js`)**:
+  - Added structured LCS red/green Unified Diff cards for `Edit` / `Write` / `MultiEdit` tool calls and approval cards, plus expandable, line-searchable, copyable tool outputs (removing the dead-end 2000-char slice).
+  - Upgraded the File Panel to a writable workspace with inline text/code editing (`Ctrl+S` + `expectedMtimeMs` 409 conflict lock), create file/folder, rename/move, soft-delete to `.mambabot-trash/`, drag-and-drop folder upload, and project filename fuzzy search + `rg`/streaming content grep.
+
 ## 2026-12-12 - v0.17.0: Lifecycle-fading UX, split Usage & categorized Settings, traditional Account menu, Version system & core bug fixes
 
 - **时间周期 / 成熟度渐进退隐 × 用户水平层级 (`src/lifecycle.js`, `public/ui-prefs.js`, `public/ui-customizer.js`)**: tracks zero-PII dual-source usage maturity (`onboarding` → `familiar` → `veteran`, monotonic so upgrading veterans are never misclassified as newbies). Composer shortcut hint (using `(hover: hover) and (pointer: fine)` capability detection instead of viewport width), blank-screen subtitle, and consumable onboarding starters automatically fade out as familiarity grows to eliminate visual fatigue, with full user override (`自动退隐 / 始终显示 / 极简静默`) in Settings.

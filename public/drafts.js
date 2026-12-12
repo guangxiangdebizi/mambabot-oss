@@ -1,30 +1,74 @@
-// Unsent text per conversation: every chat (and the new-chat page of each project) keeps its own
-// composer. Text is remembered on this device; extras such as attachments only while the page is open.
+// Unsent text + uploaded attachment metadata per conversation, with cross-tab storage sync.
+// Already-uploaded attachments (status === 'ready') survive mobile reloads because their upload
+// IDs remain on the server; in-flight uploads stay in memory only.
 
 const MAX_SAVED = 100;
 
+function serializeReady(attachments) {
+  if (!Array.isArray(attachments) || !attachments.length) return [];
+  return attachments
+    .filter((a) => a && a.status === 'ready' && a.id)
+    .map((a) => ({ id: a.id, name: a.name || '附件', type: a.type || 'application/octet-stream', size: a.size || 0, image: Boolean(a.image) }));
+}
+
+function hydrateAttachments(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  return list.filter((a) => a && a.id).map((a, i) => ({
+    key: `restored-${a.id}-${i}`,
+    id: a.id,
+    name: a.name || '附件',
+    type: a.type || 'application/octet-stream',
+    size: a.size || 0,
+    image: Boolean(a.image),
+    status: 'ready',
+    url: a.image ? `/api/uploads/${encodeURIComponent(a.id)}` : null,
+  }));
+}
+
 export class Drafts {
-  constructor(storageKey) {
+  constructor(storageKey, { onExternalChange = null } = {}) {
     this.storageKey = storageKey;
-    this.extras = new Map(); // key -> { attachments, askMode, ... } (not persisted)
-    try { this.saved = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; } catch { this.saved = {}; }
+    this.onExternalChange = onExternalChange;
+    this.extras = new Map(); // key -> { attachments, askMode, ... }
+    this.saved = this.readStorage();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (e) => {
+        if (e.key !== this.storageKey) return;
+        this.saved = this.readStorage();
+        this.onExternalChange?.();
+      });
+    }
   }
 
-  /** The draft under `key`: `{ text, ...extras }`, or null when there is none. */
+  readStorage() {
+    try { return JSON.parse(localStorage.getItem(this.storageKey) || '{}') || {}; }
+    catch { return {}; }
+  }
+
+  /** The draft under `key`: `{ text, attachments?, askMode? }`, or null when empty. */
   get(key) {
-    const text = this.saved[key]?.text || '';
+    const rec = this.saved[key];
+    const text = rec?.text || '';
     const extra = this.extras.get(key);
-    return text || extra ? { text, ...extra } : null;
+    if (extra) return text || extra ? { text, ...extra } : null;
+    const savedAtts = hydrateAttachments(rec?.attachments);
+    return text || savedAtts.length ? { text, ...(savedAtts.length ? { attachments: savedAtts } : {}) } : null;
   }
 
   /** Stores (or, when everything is empty, drops) the draft under `key`. */
   set(key, text, extra = null) {
     if (!key) return;
     if (extra) this.extras.set(key, extra); else this.extras.delete(key);
-    const before = this.saved[key]?.text || '';
-    if (text.trim()) this.saved[key] = { text, at: Date.now() };
+    const readyAtts = serializeReady(extra?.attachments);
+    const prev = this.saved[key];
+    const has = Boolean(String(text || '').trim() || readyAtts.length);
+    const next = has ? { text: String(text || ''), ...(readyAtts.length ? { attachments: readyAtts } : {}), at: Date.now() } : null;
+    const same = Boolean(prev) === Boolean(next)
+      && (prev?.text || '') === (next?.text || '')
+      && JSON.stringify(prev?.attachments || []) === JSON.stringify(next?.attachments || []);
+    if (next) this.saved[key] = next;
     else delete this.saved[key];
-    if (before !== (this.saved[key]?.text || '')) this.persist();
+    if (!same) this.persist();
   }
 
   delete(key) {

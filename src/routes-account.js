@@ -10,7 +10,7 @@ export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|vers
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
-  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, cliVersions = () => [],
+  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [],
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -143,6 +143,7 @@ export function createAccountRoutes({
     if (path === '/api/events' && method === 'GET') {
       const init = { ui: { uiConfig: ui.get(), lifecycle: ui.lifecycle() } };
       if (versionService) init.version = { version: versionService.summary() };
+      if (notifications) init.notify = { unread: notifications.unreadCount() };
       events.subscribe(res, init);
       return undefined;
     }
