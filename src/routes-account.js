@@ -141,19 +141,44 @@ export function createAccountRoutes({
   async function uiApi(req, res, path, method) {
     if (path === '/api/capabilities' && method === 'GET') return sendJson(res, 200, ui.capabilities());
     if (path === '/api/events' && method === 'GET') {
-      const init = { ui: { uiConfig: ui.get(), lifecycle: ui.lifecycle() } };
+      const init = { ui: { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), init: true, mutation: null } };
       if (versionService) init.version = { version: versionService.summary() };
       if (notifications) init.notify = { unread: notifications.unreadCount() };
       events.subscribe(res, init);
       return undefined;
     }
     if (path === '/api/ui-config') {
-      if (method === 'GET') return sendJson(res, 200, { uiConfig: ui.get(), lifecycle: ui.lifecycle(), presets: Object.values(PRESET_META) });
-      if (method === 'PUT') return sendJson(res, 200, { uiConfig: await ui.update(await readBody(req)), lifecycle: ui.lifecycle() });
+      if (method === 'GET') return sendJson(res, 200, { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), presets: Object.values(PRESET_META) });
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        const { _clientMutationId: clientMutationId = null, _reason: reason = '', _expectedRev: expectedRev, ...patch } = body && typeof body === 'object' ? body : {};
+        return sendJson(res, 200, { uiConfig: await ui.update(patch, { actor: 'owner', reason, expectedRev, clientMutationId }), ...ui.meta(), lifecycle: ui.lifecycle() });
+      }
     }
-    if (path === '/api/ui-config/reset' && method === 'POST') return sendJson(res, 200, { uiConfig: await ui.reset(), lifecycle: ui.lifecycle() });
+    if (path === '/api/ui-config/layout' && method === 'POST') {
+      const body = await readBody(req);
+      const { clientMutationId = null, ...params } = body && typeof body === 'object' ? body : {};
+      const out = await ui.editLayout(params, { actor: 'owner', clientMutationId });
+      return sendJson(res, 200, { ...out, lifecycle: ui.lifecycle() });
+    }
+    if (path === '/api/ui-config/undo' && method === 'POST') {
+      const body = await readBody(req);
+      const { clientMutationId = null, ...params } = body && typeof body === 'object' ? body : {};
+      const out = await ui.undo(params, { actor: 'owner', clientMutationId });
+      return sendJson(res, 200, { ...out, lifecycle: ui.lifecycle() });
+    }
+    if (path === '/api/ui-config/history' && method === 'GET') {
+      return sendJson(res, 200, { ...ui.meta(), history: ui.history(30) });
+    }
+    if (path === '/api/ui-config/reset' && method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
+      const { clientMutationId = null, ...params } = body && typeof body === 'object' ? body : {};
+      const resReset = await ui.reset(params, { actor: 'owner', clientMutationId });
+      const uiConfig = resReset?.uiConfig || resReset;
+      return sendJson(res, 200, { uiConfig, ...ui.meta(), lifecycle: ui.lifecycle() });
+    }
     if (path === '/api/ui-config/guidance/reset' && method === 'POST') {
-      return sendJson(res, 200, { uiConfig: await ui.resetGuidance(), lifecycle: ui.lifecycle() });
+      return sendJson(res, 200, { uiConfig: await ui.resetGuidance(), ...ui.meta(), lifecycle: ui.lifecycle() });
     }
     if (path === '/api/version/changelog' && method === 'GET' && versionService) {
       const entries = await versionService.readChangelog();

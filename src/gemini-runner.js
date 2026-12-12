@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AcpClient } from './acp-client.js';
+import { buildContextMeter, createMeterEmitter, extractGeminiContext } from './context-meter.js';
+import { pathTo } from './store.js';
 import {
   VERIFICATION_ERROR, VERIFICATION_REQUIRED, acpContent, acpToolOutput, clipStr, geminiSessionPlan,
   historyText, normalizeAcpTool, resolveGeminiMode, resolveGeminiSelection, safeAcpJson,
@@ -102,9 +104,10 @@ export class GeminiRunner {
   async executeCompact(run, currentUser, geminiDir, opts) {
     const history = historyText(run.conv, currentUser?.parentId);
     if (!history.trim()) throw new Error('这个对话还没有可压缩的上下文');
-    run.compact = { summary: '', index: null };
+    const prevGc = extractGeminiContext(pathTo(run.conv, currentUser?.parentId).filter((m) => m.role === 'assistant').at(-1)?.geminiContext);
+    run.compact = { summary: '', index: null, preTokens: prevGc?.totalTokens ?? null, maxTokens: prevGc?.maxTokens ?? null };
     const client = this.connect(run, { geminiDir });
-    run.compact.index = run.translator.pushPart({ type: 'compact', state: 'running', trigger: 'manual', preTokens: null, postTokens: null });
+    run.compact.index = run.translator.pushPart({ type: 'compact', state: 'running', trigger: 'manual', preTokens: run.compact.preTokens, postTokens: null });
     const session = await client.open();
     if (run.stopRequested || run.terminated) return this.manager.finish(run, 0);
     run.sessionId = session.sessionId;
@@ -153,9 +156,20 @@ export class GeminiRunner {
       turn = client.prompt(run.sessionId, prompt);
     }
     if (run.compact) {
-      Object.assign(run.msg.parts[run.compact.index], { state: 'done', summary: run.compact.summary.trim() || '（上下文已压缩）' });
+      const summary = run.compact.summary.trim() || '（上下文已压缩）';
+      const postTokens = Math.max(100, Math.round(summary.length / 2.2));
+      Object.assign(run.msg.parts[run.compact.index], {
+        state: 'done', summary, preTokens: run.compact.preTokens ?? null, postTokens,
+      });
       run.translator.updatePart(run.compact.index);
       run.msg.geminiPersistent = false;
+      const maxTokens = run.compact.maxTokens || 1048576;
+      run.msg.geminiContext = { totalTokens: postTokens, maxTokens, compacted: true };
+      run.emitMeter ||= createMeterEmitter((ev) => m.emit(run, ev));
+      run.emitMeter(buildContextMeter({
+        state: 'compacted', provider: 'gemini', model: run.msg.modelUsed || run.msg.requested?.model || null,
+        usedTokens: postTokens, maxTokens, canCompact: true, live: false, precision: 'estimate',
+      }), true);
     }
     run.translator.result = { subtype: 'success', is_error: false };
     return m.finish(run, 0);
@@ -211,13 +225,24 @@ export class GeminiRunner {
 
   update(run, u) {
     if (run.finished) return;
-    if (u.sessionUpdate === 'usage_update' && Number.isFinite(u.size) && u.size > 0) {
-      run.msg.geminiContext = { totalTokens: Number(u.used) || 0, maxTokens: Number(u.size) };
-    }
     const text = u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text' ? u.content.text : '';
     if (run.compact) {
+      if (u.sessionUpdate === 'usage_update' && Number.isFinite(u.size) && u.size > 0) {
+        if (run.compact.preTokens === null && Number.isFinite(u.used) && u.used > 0) run.compact.preTokens = Math.round(u.used);
+        run.compact.maxTokens ||= Math.round(u.size);
+      }
       run.compact.summary += text;
       return;
+    }
+    if (u.sessionUpdate === 'usage_update' && Number.isFinite(u.size) && u.size > 0) {
+      const totalTokens = Math.round(Number(u.used) || 0);
+      const maxTokens = Math.round(Number(u.size));
+      run.msg.geminiContext = { totalTokens, maxTokens };
+      run.emitMeter ||= createMeterEmitter((ev) => this.manager.emit(run, ev));
+      run.emitMeter(buildContextMeter({
+        state: 'ready', provider: 'gemini', model: run.msg.modelUsed || run.msg.requested?.model || null,
+        usedTokens: totalTokens, maxTokens, canCompact: false, live: true, precision: 'stream',
+      }));
     }
     if (text) run.translator.appendText(text);
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') this.updateTool(run, u);

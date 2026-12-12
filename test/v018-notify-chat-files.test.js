@@ -83,6 +83,7 @@ test('v0.18 search & context meter: multi-term AND across tools/btw/attachments 
         id: 'm2', parentId: 'm1', role: 'assistant', status: 'done', createdAt: '2026-12-12T01:00:10Z',
         provider: 'claude',
         usage: { inputTokens: 120000, outputTokens: 8000, cacheReadTokens: 32000 },
+        claudeContext: { totalTokens: 160000, maxTokens: 200000, source: 'stream' },
         parts: [
           { type: 'tool', id: 't1', name: 'Bash', summary: 'tail -n 20 /var/log/nginx/error.log', output: 'upstream prematurely closed connection' },
           { type: 'text', text: '已定位原因是上游 worker OOM。' },

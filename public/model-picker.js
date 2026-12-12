@@ -7,6 +7,8 @@ import { isConnectionError, reportLost, whenOnline } from './live.js';
 import { setLifecycle, setServerFeatures, setUiConfig } from './ui-prefs.js';
 import { setVersionState } from './version.js';
 import { renderAccountTrigger } from './account-menu.js';
+import { PERM_LABEL, PERM_SHORT, setWidgetState } from './widget-registry.js';
+import { setContextMeter } from './context-meter.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -17,7 +19,7 @@ const EFFORT_HINT = {
   max: '最充分的推理，最慢', ultra: '更高推理预算，可能自动委派子任务',
 };
 const PRIMARY = new Set(['default', 'opus', 'sonnet', 'fable', 'haiku']);
-export const PERM_LABEL = { manual: '逐条确认', acceptEdits: '自动改文件', auto: '自动判断', bypassPermissions: '完全放行' };
+export { PERM_LABEL };
 
 let h = null;
 let prefsBound = false;
@@ -128,7 +130,7 @@ export function applyModels(data) {
   state.defaultRuntime = data.defaultRuntime || state.runtimes[0]?.id || null;
   if (data.serverFeatures) { state.serverFeatures = data.serverFeatures; setServerFeatures(data.serverFeatures); }
   if (data.lifecycle) setLifecycle(data.lifecycle);
-  if (data.uiConfig) setUiConfig(data.uiConfig, { source: 'boot', quiet: true, lifecycle: data.lifecycle || null });
+  if (data.uiConfig) setUiConfig(data.uiConfig, { source: 'boot', quiet: true, lifecycle: data.lifecycle || null, meta: data.uiMeta || null });
   if (data.version) setVersionState(data.version);
   renderAccountTrigger();
 }
@@ -146,14 +148,14 @@ export async function loadModels() {
 }
 
 export function updatePermChip() {
-  const chip = $('perm-chip');
-  if (!chip) return;
   const mode = h.state.prefs?.permissionMode || 'auto';
-  chip.textContent = PERM_LABEL[mode] || mode;
-  chip.classList.toggle('danger', mode === 'bypassPermissions');
-  chip.setAttribute('aria-label', `权限：${PERM_LABEL[mode] || mode}。点击修改`);
-  chip.title = '权限模式（点击修改）';
-  chip.hidden = false;
+  setWidgetState('perm', {
+    badge: PERM_LABEL[mode] || mode,
+    shortBadge: PERM_SHORT[mode] || mode,
+    badgeTone: mode === 'bypassPermissions' ? 'danger' : '',
+    dot: mode === 'bypassPermissions' ? 'danger' : 'none',
+    tip: `权限模式：${PERM_LABEL[mode] || mode}（点击切换）`,
+  });
 }
 
 export function updateModelChrome() {
@@ -164,7 +166,12 @@ export function updateModelChrome() {
   ui.modelBtnName.textContent = name;
   ui.modelBtnEffort.textContent = sel.effort ? EFFORT_LABEL[sel.effort] : '';
   ui.modelBtn.setAttribute('aria-label', `模型：${name}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort]}` : ''}。点击更换`);
-  ui.composerModel.textContent = sel.info ? `${state.runtimes.length > 1 ? `${runtimeShort(sel.runtime)} · ` : ''}${sel.info.value === 'default' ? '默认模型' : sel.info.displayName} · ${effortText(sel) || '—'}` : '';
+  const shortModel = sel.info ? (sel.info.value === 'default' ? '默认' : sel.info.displayName) : '模型';
+  setWidgetState('model', {
+    badge: sel.info ? `${name}${effortText(sel) ? ` · ${effortText(sel)}` : ''}` : '模型不可用',
+    shortBadge: shortModel,
+    tip: `切换模型：${name}`,
+  });
   if (!ui.modelPop.hidden) renderModelPop();
   updatePermChip();
 }
@@ -301,7 +308,11 @@ export async function setSelection(model, effort, runtime = currentRuntime()) {
   updateModelChrome();
   try {
     if (state.conv) {
-      await h.api(`/api/conversations/${state.conv.id}`, { method: 'PATCH', body: { settings: sel } });
+      const res = await h.api(`/api/conversations/${state.conv.id}`, { method: 'PATCH', body: { settings: sel } });
+      if (res?.contextMeter !== undefined) {
+        state.conv.contextMeter = res.contextMeter;
+        setContextMeter(res.contextMeter);
+      }
     } else {
       await h.api('/api/prefs', { method: 'PUT', body: sel });
       renderAccountTrigger();

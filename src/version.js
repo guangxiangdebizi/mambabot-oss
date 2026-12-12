@@ -70,7 +70,7 @@ export function compareSemver(a, b) {
 
 function parseBullet(raw) {
   const text = raw.trim();
-  const m = text.match(/^\*\*(.+?)\*\*\s*[:：]\s*([\s\S]+)$/);
+  const m = text.match(/^\*\*(.+?)\*\*\s*[:：]\s*([\s\S]*)$/);
   if (!m) return { title: '', files: [], detail: text, subItems: [] };
   let title = m[1].trim();
   const files = [];

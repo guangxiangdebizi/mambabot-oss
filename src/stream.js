@@ -2,6 +2,8 @@
 // assistant message. Only user-facing content is kept: text, a one-line note per tool
 // call, and its outcome. Thinking, raw tool output and protocol noise are dropped.
 
+import { buildContextMeter, createMeterEmitter, extractClaudeStepTokens } from './context-meter.js';
+
 const clip = (s, n) => {
   const str = String(s ?? '').replace(/\s+/g, ' ').trim();
   return str.length > n ? `${str.slice(0, n - 1)}…` : str;
@@ -79,15 +81,19 @@ const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
  * Cost and tokens of one CLI process (one reply), from its `result`. The CLI prices usage at
  * API list rates; on a subscription login this is an estimate, not a charge.
  */
-export function runUsage(result) {
+export function runUsage(result, preferredModel = null) {
   const t = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  let contextWindow = null;
-  for (const u of Object.values(result?.modelUsage || {})) {
+  const byModel = result?.modelUsage || {};
+  let contextWindow = preferredModel && byModel[preferredModel] ? num(byModel[preferredModel].contextWindow) : null;
+  for (const [k, u] of Object.entries(byModel)) {
     t.inputTokens += num(u.inputTokens) || 0;
     t.outputTokens += num(u.outputTokens) || 0;
     t.cacheReadTokens += num(u.cacheReadInputTokens) || 0;
     t.cacheWriteTokens += num(u.cacheCreationInputTokens) || 0;
-    contextWindow = Math.max(contextWindow ?? 0, num(u.contextWindow) ?? 0) || null;
+    if (!contextWindow && preferredModel && k.startsWith(preferredModel)) contextWindow = num(u.contextWindow);
+  }
+  if (!contextWindow) {
+    for (const u of Object.values(byModel)) contextWindow = Math.max(contextWindow ?? 0, num(u.contextWindow) ?? 0) || null;
   }
   return { costUsd: num(result?.total_cost_usd), ...t, contextWindow, durationMs: num(result?.duration_ms) };
 }
@@ -97,7 +103,7 @@ export class StreamTranslator {
    * @param {object} message assistant message whose `parts` array is mutated in place
    * @param {(event: object) => void} emit receives `part` / `text` events
    */
-  constructor(message, emit) {
+  constructor(message, emit, { initialContextWindow = null, onContextWindow = null } = {}) {
     this.msg = message;
     this.emit = emit;
     this.apiMessageId = null;
@@ -108,6 +114,11 @@ export class StreamTranslator {
     this.tailUuid = null;
     this.model = null;
     this.compactIndex = null;
+    this.contextWindow = num(initialContextWindow);
+    this.lastStepMsgId = null;
+    this.lastStepContext = null;
+    this.onContextWindow = onContextWindow;
+    this.emitMeter = createMeterEmitter(emit);
   }
 
   /** Everything besides the message itself that the next event depends on, as plain JSON. */
@@ -117,6 +128,7 @@ export class StreamTranslator {
       apiMessageId: this.apiMessageId, textMessageId: this.textMessageId || null,
       streamed: [...this.streamed].slice(-20), toolIndex: [...this.toolIndex],
       sessionId: this.sessionId, tailUuid: this.tailUuid, model: this.model, compactIndex: this.compactIndex,
+      contextWindow: this.contextWindow, lastStepMsgId: this.lastStepMsgId, lastStepContext: this.lastStepContext,
       result: r && {
         subtype: r.subtype, is_error: r.is_error, result: String(r.result ?? '').slice(0, 2000),
         permission_denials: (r.permission_denials || []).map((d) => ({ tool_name: d.tool_name })),
@@ -126,6 +138,35 @@ export class StreamTranslator {
 
   restore({ streamed = [], toolIndex = [], ...rest } = {}) {
     Object.assign(this, rest, { streamed: new Set(streamed), toolIndex: new Map(toolIndex) });
+  }
+
+  recordStepUsage(usage, msgId = null, source = 'stream') {
+    const totalTokens = extractClaudeStepTokens(usage);
+    if (!totalTokens) return;
+    if (msgId && msgId === this.lastStepMsgId && this.lastStepContext && totalTokens <= this.lastStepContext.totalTokens) return;
+    this.lastStepMsgId = msgId || this.lastStepMsgId;
+    this.lastStepContext = {
+      totalTokens, maxTokens: this.contextWindow || null, source,
+      inputTokens: num(usage.input_tokens) || 0,
+      cacheReadTokens: num(usage.cache_read_input_tokens) || 0,
+      cacheWriteTokens: num(usage.cache_creation_input_tokens) || 0,
+      outputTokens: num(usage.output_tokens) || 0,
+    };
+    this.syncClaudeContext(true);
+  }
+
+  syncClaudeContext(live, force = false) {
+    if (!this.lastStepContext) return;
+    const max = this.contextWindow || this.lastStepContext.maxTokens || null;
+    this.lastStepContext.maxTokens = max;
+    this.msg.claudeContext = { ...this.lastStepContext };
+    if (max > 0 && !this.msg.machine) {
+      this.emitMeter(buildContextMeter({
+        state: this.lastStepContext.source === 'compact_boundary' ? 'compacted' : 'ready',
+        provider: 'claude', machine: this.msg.machine || null, model: this.model || this.msg.modelUsed || null,
+        usedTokens: this.lastStepContext.totalTokens, maxTokens: max, canCompact: !live, live, precision: 'stream',
+      }), force);
+    }
   }
 
   /** The model the runtime reports, which may differ from the one requested. */
@@ -186,7 +227,12 @@ export class StreamTranslator {
         if (m.session_id) this.sessionId = m.session_id;
         // Local commands (e.g. /compact) report their outcome only here.
         if (m.local_command && m.result && !this.msg.parts.some((x) => x.type === 'text')) this.appendText(String(m.result));
-        this.msg.usage = runUsage(m);
+        this.msg.usage = runUsage(m, this.model);
+        if (this.msg.usage.contextWindow) {
+          this.contextWindow = this.msg.usage.contextWindow;
+          this.onContextWindow?.(this.model, this.contextWindow);
+        }
+        this.syncClaudeContext(false, true);
         this.emit({ type: 'meta', usage: this.msg.usage });
         if (this.compactIndex !== null && this.msg.parts[this.compactIndex].state === 'running') {
           this.msg.parts[this.compactIndex].state = m.is_error ? 'failed' : 'done';
@@ -215,6 +261,12 @@ export class StreamTranslator {
         preTokens: num(meta.pre_tokens), postTokens: num(meta.post_tokens), durationMs: num(meta.duration_ms),
       });
       if (m.uuid) this.tailUuid = m.uuid;
+      const post = num(meta.post_tokens);
+      if (post && post > 0) {
+        this.lastStepMsgId = null;
+        this.lastStepContext = { totalTokens: post, maxTokens: this.contextWindow || null, source: 'compact_boundary' };
+        this.syncClaudeContext(true, true);
+      }
     } else if (m.compact_result && m.compact_result !== 'success') {
       part.state = 'failed';
     } else {
@@ -224,7 +276,18 @@ export class StreamTranslator {
   }
 
   onStreamEvent(e) {
-    if (e.type === 'message_start') this.apiMessageId = e.message?.id || null;
+    if (e.type === 'message_start') {
+      this.apiMessageId = e.message?.id || null;
+      if (e.message?.model !== '<synthetic>' && e.message?.usage) this.recordStepUsage(e.message.usage, this.apiMessageId);
+    }
+    if (e.type === 'message_delta' && e.usage && this.lastStepContext && num(e.usage.output_tokens) !== null) {
+      const out = num(e.usage.output_tokens);
+      if (out > (this.lastStepContext.outputTokens || 0)) {
+        this.lastStepContext.totalTokens += out - (this.lastStepContext.outputTokens || 0);
+        this.lastStepContext.outputTokens = out;
+        this.syncClaudeContext(true);
+      }
+    }
     if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') {
       if (this.apiMessageId) this.streamed.add(this.apiMessageId);
       this.appendText(e.delta.text, this.apiMessageId);
@@ -232,6 +295,7 @@ export class StreamTranslator {
   }
 
   onAssistant(message) {
+    if (message.model !== '<synthetic>' && message.usage) this.recordStepUsage(message.usage, message.id);
     for (const block of message.content || []) {
       if (block.type === 'text' && !this.streamed.has(message.id)) {
         this.appendText(block.text, message.id);

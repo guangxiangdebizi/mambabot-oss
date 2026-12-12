@@ -12,10 +12,11 @@ import { asDownload } from './download.js';
 import {
   closeFileEditor, deleteProjectItem, initFileEditor, openFileEditor, renameProjectItem,
 } from './file-editor.js';
+import { focusWidget, setWidgetState } from './widget-registry.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  panel: $('files-panel'), chip: $('files-btn'), back: $('fp-back'), close: $('fp-close'), refresh: $('fp-refresh'),
+  panel: $('files-panel'), back: $('fp-back'), close: $('fp-close'), refresh: $('fp-refresh'),
   rootName: $('fp-root-name'), rootDir: $('fp-root-dir'), tree: $('fp-tree'), view: $('fp-view'), up: $('fp-up'),
   path: $('fp-path'), source: $('fp-source'), download: $('fp-download'), body: $('fp-body'), wide: $('fp-wide'),
   src: $('fp-src'), toc: $('fp-toc'), tocList: $('fp-toc-list'),
@@ -107,7 +108,7 @@ export function openFiles() {
   hooks.closeOthers?.();
   ui.panel.hidden = false;
   document.body.classList.add('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'true');
+  setWidgetState('files', { active: true });
   load();
   if (narrow.matches) ui.back.focus();
 }
@@ -117,8 +118,8 @@ export function closeFiles({ focus = true } = {}) {
   ui.panel.hidden = true;
   document.body.classList.remove('bp-open');
   setWide(false);
-  ui.chip.setAttribute('aria-expanded', 'false');
-  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
+  setWidgetState('files', { active: false });
+  if (focus) focusWidget('files');
 }
 
 async function fetchDir(path, { force = false } = {}) {
@@ -257,9 +258,8 @@ function renderRoot() {
   }
   ui.rootDir.textContent = st.dir ? `‎${st.dir}‎` : '';
   ui.rootDir.title = st.dir;
-  const label = st.key && st.key !== 'default' ? `文件：${st.name}` : '文件';
-  ui.chip.dataset.tip = label;
-  ui.chip.setAttribute('aria-label', `${label}（打开文件面板）`);
+  const label = st.key && st.key !== 'default' ? `文件：${st.name}` : '文件与阅读器';
+  setWidgetState('files', { tip: label });
 }
 
 function renderTree() {
@@ -412,7 +412,6 @@ export function initFiles(h) {
   hooks = h;
   renderRoot();
   setWide(false);
-  ui.chip.addEventListener('click', () => (isFilesOpen() ? closeFiles() : openFiles()));
   ui.close.addEventListener('click', () => closeFiles());
   ui.back.addEventListener('click', () => closeFiles());
   ui.refresh.addEventListener('click', () => load({ force: true }));

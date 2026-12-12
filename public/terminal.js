@@ -5,10 +5,11 @@ import { openLive } from './live.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { initPtyTerminal, onPtyPanelClosed, onPtyRootChanged } from './term-pty.js';
+import { focusWidget, setWidgetState } from './widget-registry.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  panel: $('term-panel'), chip: $('term-btn'), dot: $('term-dot'), back: $('tm-back'), close: $('tm-close'),
+  panel: $('term-panel'), back: $('tm-back'), close: $('tm-close'),
   clear: $('tm-clear'), filter: $('tm-filter'), root: $('tm-root'), feed: $('tm-feed'), form: $('tm-form'),
   prompt: $('tm-prompt'), input: $('tm-input'), run: $('tm-run'), stop: $('tm-stop'),
 };
@@ -55,7 +56,7 @@ export function openTerminal() {
   hooks.closeOthers?.();
   ui.panel.hidden = false;
   document.body.classList.add('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'true');
+  setWidgetState('terminal', { active: true });
   connect();
   renderFeed(true);
   hooks.loadCommandIndex?.().catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) hooks.toast(err.message); });
@@ -67,12 +68,12 @@ export function closeTerminal({ focus = true } = {}) {
   if (ui.panel.hidden) return;
   ui.panel.hidden = true;
   document.body.classList.remove('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'false');
+  setWidgetState('terminal', { active: false });
   // Keep streaming only while someone looks; a running command continues on the server.
   st.es?.close();
   st.es = null;
   onPtyPanelClosed();
-  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
+  if (focus) focusWidget('terminal');
 }
 
 /** Opens the panel at one of Claude's commands (a Bash call in a reply). */
@@ -179,7 +180,7 @@ function renderControls() {
   ui.stop.hidden = !r;
   ui.run.textContent = r ? '发送' : '运行';
   ui.input.placeholder = r ? '命令运行中：输入内容回车发送给它' : '输入命令，回车运行';
-  ui.dot.hidden = !r;
+  setWidgetState('terminal', { dot: r ? 'info' : 'none', pulse: r, badge: r ? '运行中' : '' });
 }
 
 const mine = (e) => ({
@@ -322,7 +323,6 @@ export function initTerminal(h) {
   initPtyTerminal({ api: h.api, toast: h.toast, getRootKey: () => st.key || 'default' });
   try { st.history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { st.history = []; }
   renderBar();
-  ui.chip.addEventListener('click', () => (isTerminalOpen() ? closeTerminal() : openTerminal()));
   ui.close.addEventListener('click', () => closeTerminal());
   ui.back.addEventListener('click', () => closeTerminal());
   ui.clear.addEventListener('click', clearMine);

@@ -6,11 +6,11 @@ import { openMonitor } from './monitor.js';
 import { openCenter } from './center.js';
 import { el } from './dom.js';
 import { initTasks, openTasks, stopTasksPoll, whenInZone as when } from './tasks.js';
-import { isModuleEnabled } from './ui-prefs.js';
+import { isModuleAvailable } from './ui-prefs.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { showSystemNotification } from './notify-ui.js';
-import { getContextMeter } from './palette.js';
+import { setContextMeter } from './context-meter.js';
 
 export { openSettings, openTasks, openUsage };
 
@@ -213,7 +213,10 @@ async function loadStatus() {
   renderStatusSheet();
   try {
     const data = await h.api(`/api/conversations/${id}/status`);
-    if (status.convId === id) status.data = data;
+    if (status.convId === id) {
+      status.data = data;
+      if (data?.contextMeter && h.currentConv()?.id === id) setContextMeter(data.contextMeter);
+    }
   } catch (err) {
     if (err.status === 401) return;
     if (status.convId === id) status.error = err.message;
@@ -242,9 +245,14 @@ function renderStatusSheet() {
   if (data && !ctx) ctxSec.append(el('p', 'sheet-muted', data.contextError || '暂无上下文数据'));
   if (ctx) {
     const pct = ctx.percentage ?? (ctx.maxTokens ? Math.round((ctx.totalTokens / ctx.maxTokens) * 100) : 0);
+    const isCodex = data?.provider === 'codex';
+    const rem = Math.max(0, 100 - pct);
     const row = el('div', 'usage-row');
     const top = el('div', 'usage-top');
-    top.append(el('span', 'usage-name', `${tokens(ctx.totalTokens)} / ${tokens(ctx.maxTokens)} tokens`), el('span', 'usage-pct', `已用 ${pct}%`));
+    top.append(
+      el('span', 'usage-name', `${tokens(ctx.totalTokens)} / ${tokens(ctx.maxTokens)} ${isCodex ? '有效窗口' : 'tokens'}`),
+      el('span', 'usage-pct', isCodex ? `剩 ${rem}%（已用 ${pct}%）` : `已用 ${pct}%`),
+    );
     const bar = el('div', 'usage-bar');
     bar.setAttribute('role', 'progressbar');
     bar.setAttribute('aria-label', '上下文占用');
@@ -259,14 +267,14 @@ function renderStatusSheet() {
     const dl = el('dl', 'kv');
     const model = data.model.resolvedModel || ctx.model;
     dl.append(el('dt', '', '模型'), el('dd', '', `${data.model.displayName}${model && model !== data.model.displayName ? `（${model}）` : ''}`));
-    dl.append(el('dt', '', '最大上下文'), el('dd', '', `${(ctx.maxTokens ?? 0).toLocaleString()} tokens`));
+    dl.append(el('dt', '', isCodex ? '有效上下文窗口' : '最大上下文'), el('dd', '', `${(ctx.maxTokens ?? 0).toLocaleString()} tokens`));
     for (const c of ctx.categories || []) {
       if (c.kind === 'deferred' || (!c.tokens && c.kind !== 'free')) continue;
       dl.append(el('dt', '', CATEGORY_LABEL[c.id] || c.name), el('dd', '', `${tokens(c.tokens)}`));
     }
     ctxSec.append(dl);
   }
-  if (data?.running) ctxSec.append(el('p', 'sheet-muted', '回复进行中：显示的是这条回复开始之前的上下文。'));
+  if (data?.running) ctxSec.append(el('p', 'sheet-muted', '回复进行中：上下文占用随本轮工具步骤实时更新。'));
   if (data?.lastCompact) ctxSec.append(el('p', 'sheet-muted', `当前分支已压缩 ${data.compactions} 次，最近一次在${when(data.lastCompact.at)}。`));
   if (data?.injectedMemory?.injectedCards?.length) {
     const im = data.injectedMemory;
@@ -275,16 +283,20 @@ function renderStatusSheet() {
   }
   const cur = h.currentConv();
   const rtFeatures = (data?.runtime && runtimeOf(data.runtime)?.features) || h.currentRuntime()?.features;
-  const canCompact = data?.hasSession && cur?.id === status.convId && !cur.live && !data.running && rtFeatures?.compact !== false;
+  const meterCanCompact = data?.contextMeter ? data.contextMeter.canCompact : data?.hasSession;
+  const canCompact = Boolean(meterCanCompact) && cur?.id === status.convId && !cur.live && !data?.running && rtFeatures?.compact !== false;
+  const isSummaryHandoff = data?.contextMeter?.compactKind === 'summary_handoff' || data?.provider === 'gemini';
   const compactRow = el('div', 'status-actions');
-  const compact = button('压缩上下文', 'btn btn-ghost btn-sm', () => {
+  const compact = button(isSummaryHandoff ? '摘要压缩并续接' : '压缩上下文', 'btn btn-ghost btn-sm', () => {
     $('status-dialog').close();
     h.sendCommand('/compact');
   }, 'collapse');
   compact.disabled = !canCompact;
   compactRow.append(compact, el('span', 'sheet-muted', rtFeatures?.compact === false
     ? '当前服务由 CLI 自动管理会话上下文。'
-    : '把较早的对话总结成摘要，释放上下文空间。也可直接发送 /compact。'));
+    : isSummaryHandoff
+      ? '将前序对话整理为高密度摘要并无缝开启新会话。也可直接发送 /compact。'
+      : '把较早的对话总结成摘要，释放上下文空间。也可直接发送 /compact。'));
   ctxSec.append(compactRow);
   body.append(ctxSec);
 
@@ -331,16 +343,23 @@ const WEB_COMMANDS = [
   { name: 'usage', description: '打开「额度与用量」查看各服务实时配额与重置倒计时', run: () => openUsage() },
   { name: 'settings', description: '打开系统设置（外观、AI、权限、连接、版本）', run: () => openSettings() },
   { name: 'ui', description: '打开「外观与布局」定制预设、引导退隐与模块开关', run: () => openSettings('appearance') },
-  { name: 'changelog', description: '查看 MambaBot 版本更新日志与检查更新', run: () => openSettings('about') },
-  { name: 'doctor', description: '打开环境健康体检（诊断引擎、密钥与连接状态）', run: () => openSettings('about') },
+  { name: 'layout', description: '打开可视化界面控件与插槽布局编辑器', run: () => openSettings('layout-editor') },
+  { name: 'perm', description: '切换执行权限模式与安全策略', run: () => openSettings('security') },
+  { name: 'changelog', description: '查看 MambaBot 版本更新日志与检查更新', run: () => openSettings('changelog') },
+  { name: 'doctor', description: '打开环境健康体检（诊断引擎、密钥与连接状态）', run: () => openSettings('doctor') },
   { name: 'export-json', description: '导出当前对话完整 JSON 备份', run: () => h.currentConv()?.id && exportJson(h.currentConv().id) },
   { name: 'insights', description: '让 AI 结合本机使用习惯复盘并优化界面布局', run: () => h.askAi?.('请读取我最近的本机使用习惯洞察（get_behavior_insights），结合数据逐条跟我说说哪些界面或功能值得开启、调整或精简') },
-  { name: 'help', description: '向 AI 询问 MambaBot 全部功能与定制方式', run: () => h.askAi?.('介绍一下 MambaBot 当前有哪些功能，以及怎么帮你定制界面布局') },
+  { name: 'help', description: '向 AI 询问 MambaBot 全部功能与定制方式', run: () => h.askAi?.('介绍一下 MambaBot 当前有哪些功能，以及怎么帮你实时定制界面布局') },
+  { name: 'center', description: '打开效率工作台（每日/待办/记忆/定时/监控）', run: () => openCenter() },
   { name: 'today', description: '打开每日任务（工作台）', mod: 'daily', run: () => openCenter('daily') },
   { name: 'todo', description: '打开待办清单（工作台）', mod: 'todos', run: () => openCenter('todos') },
   { name: 'memory', description: '打开共享协作记忆中心', mod: 'memory', run: () => h.openMemory?.() },
   { name: 'tasks', description: '查看和管理定时任务', mod: 'tasks', run: () => openTasks() },
   { name: 'monitor', description: '打开设备监控', mod: 'monitor', run: () => openMonitor() },
+  { name: 'files', description: '打开文件与阅读器面板', mod: 'files', run: () => h.openFiles?.() },
+  { name: 'terminal', description: '打开交互式终端面板', mod: 'terminal', run: () => h.openTerminal?.() },
+  { name: 'git', description: '打开 Git 变更与文件快照面板', run: () => h.openGitPanel?.({ tab: 'git' }) },
+  { name: 'checkpoints', description: '查看对话 Turn 级文件快照与回滚', run: () => h.openGitPanel?.({ tab: 'checkpoints' }) },
   { name: 'rename', description: '重命名当前对话', run: () => h.renameCurrent() },
   { name: 'fork', description: '将当前对话分叉为独立新对话', run: () => h.forkCurrent?.() },
   { name: 'find', description: '在当前对话内搜索历史消息 (⌘/Ctrl+F)', run: () => h.openChatFind?.() },
@@ -371,7 +390,9 @@ async function loadCommands() {
 
 function allCommands() {
   const features = h.currentRuntime()?.features;
-  const webCommands = WEB_COMMANDS.filter((c) => (!c.needs || !features || features[c.needs]) && (!c.mod || isModuleEnabled(c.mod)));
+  // Never hide "/" commands just because a widget was moved out of a visual slot;
+  // only filter by real server/runtime capabilities so every tool stays 100% reachable.
+  const webCommands = WEB_COMMANDS.filter((c) => (!c.needs || !features || features[c.needs]) && (!c.mod || isModuleAvailable(c.mod)));
   const web = new Set(WEB_COMMANDS.map((c) => c.name));
   const cli = (palette.cli || []).filter((c) => !HIDDEN.has(c.name) && !web.has(c.name));
   return [...webCommands.map((c) => ({ ...c, web: true })), ...cli];
@@ -446,58 +467,6 @@ function onKeydown(e) {
   } else return;
   e.preventDefault();
   e.stopPropagation();
-}
-
-/* ================= "+" menu (focused message-context actions) ================= */
-
-const PERM_CHOICES = [
-  ['manual', '逐条确认'],
-  ['acceptEdits', '自动改文件'],
-  ['auto', '自动判断'],
-  ['bypassPermissions', '完全放行'],
-];
-const PERM_TEXT = Object.fromEntries(PERM_CHOICES);
-
-function openPermSubmenu(anchor) {
-  const cur = h.prefs?.()?.permissionMode || 'auto';
-  const items = PERM_CHOICES.map(([value, label]) => ({
-    icon: value === cur ? 'check' : 'shield',
-    label: value === cur ? `${label}（当前）` : label,
-    danger: value === 'bypassPermissions',
-    run: async () => {
-      if (value === cur) return;
-      try {
-        const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: { permissionMode: value } });
-        window.dispatchEvent(new CustomEvent('mambabot:prefs', { detail: prefs }));
-        h.toast?.(`已切换为「${label}」，下一条回复生效`);
-      } catch (err) {
-        if (err.status !== 401) h.toast?.(err.message);
-      }
-    },
-  }));
-  // Re-open after closePops() tick so the submenu stays anchored cleanly on the "+" button.
-  setTimeout(() => h.openMenu(anchor, items), 0);
-}
-
-export function openPlusMenu(anchor) {
-  const curMode = h.prefs?.()?.permissionMode || 'auto';
-  const meter = getContextMeter();
-  const pct = meter ? Math.max(0, Math.min(100, Math.round(meter.pct || 0))) : null;
-  const curConv = h.currentConv?.();
-  const canCompact = Boolean(curConv?.id && !curConv.live && h.currentRuntime?.()?.features?.compact !== false);
-  const items = [
-    { icon: 'file', label: '上传文件或图片', run: () => h.pickFiles() },
-    { icon: 'slash', label: '插入指令 (/)', run: () => h.setComposer('/') },
-    { icon: 'shield', label: `权限模式：${PERM_TEXT[curMode] || curMode} ›`, run: () => openPermSubmenu(anchor) },
-    { icon: 'question', label: '旁路提问 (/btw)', mod: 'side', run: () => h.openSide() },
-    { icon: 'collapse', label: pct !== null ? `上下文与花费（已用 ${pct}%）` : '上下文与花费', run: () => openStatus() },
-    ...(pct !== null && pct >= 75 && canCompact
-      ? [{ icon: 'layers', label: `压缩上下文 (/compact · ${pct}%)`, run: () => h.sendCommand('/compact') }]
-      : []),
-    { icon: 'gauge', label: '额度与用量', run: () => openUsage() },
-    { icon: 'settings', label: '设置', run: () => openSettings() },
-  ].filter((x) => !x.mod || isModuleEnabled(x.mod));
-  h.openMenu(anchor, items);
 }
 
 /* ================= wiring ================= */

@@ -19,9 +19,17 @@
   <link rel="stylesheet" href="/transfer.css">
   <link rel="stylesheet" href="/palette.css">
   <link rel="stylesheet" href="/wave2.css">
+  <link rel="stylesheet" href="/slots.css">
+  <link rel="stylesheet" href="/context-meter.css">
+  <link rel="stylesheet" href="/drilldown.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
+  <link rel="modulepreload" href="/widget-registry.js">
+  <link rel="modulepreload" href="/popover-ui.js">
+  <link rel="modulepreload" href="/context-meter.js">
+  <link rel="modulepreload" href="/slot-renderer.js">
+  <link rel="modulepreload" href="/drilldown.js">
   <link rel="modulepreload" href="/time.js">
   <link rel="modulepreload" href="/steer.js">
   <link rel="modulepreload" href="/markdown.js">
@@ -36,6 +44,7 @@
   <link rel="modulepreload" href="/browser.js">
   <link rel="modulepreload" href="/terminal.js">
   <link rel="modulepreload" href="/tasks.js">
+  <link rel="modulepreload" href="/task-form.js">
   <link rel="modulepreload" href="/extras.js">
   <link rel="modulepreload" href="/resize.js">
   <link rel="modulepreload" href="/conversation-load.js">
@@ -51,6 +60,8 @@
   <link rel="modulepreload" href="/ui-prefs.js">
   <link rel="modulepreload" href="/behavior.js">
   <link rel="modulepreload" href="/memory.js">
+  <link rel="modulepreload" href="/memory-detail.js">
+  <link rel="modulepreload" href="/layout-editor.js">
   <link rel="modulepreload" href="/version.js">
   <link rel="modulepreload" href="/usage.js">
   <link rel="modulepreload" href="/account-menu.js">
@@ -99,7 +110,7 @@
         <div class="sb-search">
           <span class="sb-search-icon" data-icon="search" aria-hidden="true"></span>
           <label for="search" class="sr-only">搜索对话</label>
-          <input id="search" type="search" placeholder="搜索标题、内容或命令 (⌘K)" autocomplete="off" spellcheck="false">
+          <input id="search" type="search" placeholder="搜索对话或内容" autocomplete="off" spellcheck="false">
         </div>
         <div id="sb-filters" class="sb-filters" role="group" aria-label="对话状态筛选" hidden></div>
         <button id="open-center" type="button" class="sb-row wb-entry" aria-haspopup="dialog" aria-controls="center-dialog">
@@ -136,23 +147,7 @@
         <button id="proj-chip" type="button" class="proj-chip" hidden><span data-icon="folder" aria-hidden="true"></span><span id="proj-chip-name" class="proj-chip-name"></span></button>
         <h1 id="chat-title" class="chat-title sr-only">新对话</h1>
         <div class="topbar-spacer"></div>
-        <div id="topbar-tools" class="topbar-tools">
-          <button id="side-btn" type="button" class="top-chip" data-tool="side" data-tip="旁路提问" data-tip-pos="bottom" aria-label="旁路提问" aria-controls="side-panel" aria-expanded="false" hidden>
-            <span data-icon="question" aria-hidden="true"></span><span class="top-chip-text">提问</span><span id="side-dot" class="dot" hidden></span>
-          </button>
-          <button id="files-btn" type="button" class="top-chip" data-tool="files" data-tip="文件与阅读器" data-tip-pos="bottom" aria-label="文件与阅读器" aria-controls="files-panel" aria-expanded="false">
-            <span data-icon="folder" aria-hidden="true"></span><span id="files-btn-text" class="top-chip-text">文件</span>
-          </button>
-          <button id="term-btn" type="button" class="top-chip" data-tool="terminal" data-tip="终端" data-tip-pos="bottom" aria-label="终端" aria-controls="term-panel" aria-expanded="false">
-            <span data-icon="terminal" aria-hidden="true"></span><span class="top-chip-text">终端</span><span id="term-dot" class="dot" hidden></span>
-          </button>
-          <button id="browser-btn" type="button" class="top-chip" data-tool="browser" data-tip="云端浏览器" data-tip-pos="bottom" aria-label="云端浏览器" aria-controls="browser-panel" aria-expanded="false">
-            <span data-icon="globe" aria-hidden="true"></span><span class="top-chip-text">浏览器</span><span id="browser-dot" class="dot" hidden></span>
-          </button>
-        </div>
-        <button id="notify-btn" type="button" class="icon-btn ws-trigger" aria-label="通知中心" aria-haspopup="dialog" aria-controls="notify-pop" aria-expanded="false" data-tip="通知中心" data-tip-pos="bottom" data-tip-align="end" data-icon="bell">
-          <span id="notify-dot" class="ws-dot warn" hidden></span>
-        </button>
+        <div id="topbar-tools" class="topbar-tools" data-slot="topbar_tools"></div>
         <button id="workspace-btn" type="button" class="icon-btn ws-trigger" aria-label="工具面板" aria-haspopup="menu" aria-expanded="false" data-tip="工具面板" data-tip-pos="bottom" data-tip-align="end" data-icon="panels">
           <span id="workspace-dot" class="ws-dot" hidden></span>
         </button>
@@ -183,17 +178,17 @@
           <div class="composer-bar">
             <button id="attach-btn" type="button" class="icon-btn round" aria-label="更多功能" aria-haspopup="menu" aria-expanded="false" data-tip="附件与工具" data-tip-align="start" data-icon="plus"></button>
             <input id="file-input" type="file" multiple hidden>
-            <button id="composer-model" type="button" class="composer-model" aria-haspopup="dialog" aria-controls="model-pop" title="点击切换模型与推理强度"></button>
-            <button id="perm-chip" type="button" class="perm-chip" hidden></button>
+            <div id="composer-slot" class="slot-composer" data-slot="composer_bar" hidden></div>
             <div id="ask-mode" class="ask-mode" role="radiogroup" aria-label="回复进行中发送的消息" hidden>
               <button type="button" role="radio" data-mode="add" aria-checked="true" title="补充要求：AI 完成当前步骤后看到，进入主任务">补充</button>
               <button type="button" role="radio" data-mode="ask" aria-checked="false" title="提问：在右侧“提问”面板马上回答，不打断主任务，也不进入上下文（同 /btw）">提问</button>
             </div>
-            <div id="ctx-meter" class="ctx-meter" hidden></div>
             <div class="composer-spacer"></div>
-            <button id="steer-btn" type="button" class="steer-now-btn" aria-label="打断并发送" hidden></button>
-            <button id="send" type="submit" class="send-btn" aria-label="发送" data-icon="arrow-up" disabled></button>
-            <button id="stop" type="button" class="send-btn stop" aria-label="停止生成" data-icon="stop" hidden></button>
+            <div class="composer-end">
+              <button id="steer-btn" type="button" class="steer-now-btn" aria-label="打断并发送" hidden></button>
+              <button id="send" type="submit" class="send-btn" aria-label="发送" data-icon="arrow-up" disabled></button>
+              <button id="stop" type="button" class="send-btn stop" aria-label="停止生成" data-icon="stop" hidden></button>
+            </div>
           </div>
         </form>
         <p id="composer-error" class="composer-error" role="alert" hidden></p>
@@ -441,16 +436,19 @@
       <nav id="uc-nav" class="uc-nav" aria-label="工作台导航" hidden></nav>
       <div class="uc-main">
         <div class="sheet-head uc-head">
+          <button id="center-back" type="button" class="nav-back dd-back" aria-label="返回工作台" hidden><span data-icon="chevron-left" aria-hidden="true"></span><span>工作台</span></button>
           <h2 id="center-title" class="dialog-title">工作台</h2>
           <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
         </div>
-        <div id="uc-tabs" class="uc-tabs" role="tablist" aria-label="工作台"></div>
+        <div id="uc-tabs" class="uc-tabs" role="tablist" aria-label="工作台" hidden></div>
         <p id="uc-flash" class="uc-flash" role="alert" hidden></p>
-        <div class="sheet-body uc-body">
-          <section id="uc-daily" class="uc-panel" role="tabpanel"></section>
+        <div id="uc-body" class="sheet-body uc-body">
+          <section id="uc-dir" class="uc-panel" hidden></section>
+          <section id="uc-daily" class="uc-panel" role="tabpanel" hidden></section>
           <section id="uc-todos" class="uc-panel" role="tabpanel" hidden></section>
+          <section id="uc-detail" class="uc-panel" hidden></section>
         </div>
-        <div id="uc-tools" class="uc-tools" role="group" aria-label="AI 与运维"></div>
+        <div id="uc-tools" class="uc-tools" role="group" aria-label="AI 与运维" hidden></div>
         <div id="uc-foot" class="uc-foot" hidden></div>
       </div>
     </div>
@@ -479,6 +477,7 @@
   </dialog>
   <dialog id="monitor-dialog" class="dialog sheet" aria-labelledby="monitor-title">
     <div class="sheet-head">
+      <button id="monitor-back" type="button" class="nav-back dd-back" aria-label="返回设备监控" hidden><span data-icon="chevron-left" aria-hidden="true"></span><span>设备监控</span></button>
       <h2 id="monitor-title" class="dialog-title">设备监控</h2>
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
@@ -486,6 +485,7 @@
   </dialog>
   <dialog id="tasks-dialog" class="dialog sheet" aria-labelledby="tasks-title">
     <div class="sheet-head">
+      <button id="tasks-back" type="button" class="nav-back dd-back" aria-label="返回定时任务" hidden><span data-icon="chevron-left" aria-hidden="true"></span><span>定时任务</span></button>
       <h2 id="tasks-title" class="dialog-title">定时任务</h2>
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
@@ -493,6 +493,7 @@
   </dialog>
   <dialog id="memory-dialog" class="dialog sheet" aria-labelledby="memory-title">
     <div class="sheet-head">
+      <button id="memory-back" type="button" class="nav-back dd-back" aria-label="返回共享记忆" hidden><span data-icon="chevron-left" aria-hidden="true"></span><span>共享记忆</span></button>
       <h2 id="memory-title" class="dialog-title">共享协作记忆中心</h2>
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
@@ -543,7 +544,8 @@
     <h2 id="share-title" class="dialog-title">分享对话</h2>
     <div id="share-body"></div>
   </dialog>
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="ctx-pop" class="popover ctx-pop" role="dialog" aria-label="上下文占用" hidden></div>
+  <div id="toast" class="toast" role="status" popover="manual" hidden></div>
   <div id="live" class="sr-only" aria-live="polite"></div>
 </body>
 </html>

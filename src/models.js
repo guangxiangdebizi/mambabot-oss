@@ -38,6 +38,7 @@ export class ModelCatalog {
     this.remote = null;
     this.path = join(cfg.dataDir, 'models.json');
     this.models = [];
+    this.contextWindows = {};
     this.fetchedAt = null;
     this.probing = null;
   }
@@ -48,9 +49,26 @@ export class ModelCatalog {
       this.models = saved.models;
       this.fetchedAt = saved.fetchedAt;
     }
+    if (saved?.contextWindows && typeof saved.contextWindows === 'object') this.contextWindows = saved.contextWindows;
     if (!this.models.length || Date.now() - Date.parse(this.fetchedAt || 0) > REFRESH_MS) {
       this.refresh().catch((err) => this.log.warn('读取模型列表失败', err.message));
     }
+  }
+
+  noteContextWindow(resolvedModel, contextWindow) {
+    const win = Number(contextWindow);
+    if (!resolvedModel || !Number.isFinite(win) || win <= 0) return;
+    if (this.contextWindows[resolvedModel] === win) return;
+    this.contextWindows[resolvedModel] = Math.round(win);
+    writeJsonAtomic(this.path, { models: this.models, contextWindows: this.contextWindows, fetchedAt: this.fetchedAt }).catch(() => {});
+  }
+
+  contextWindowOf(model, provider = 'claude') {
+    if (!model) return null;
+    if (this.contextWindows[model]) return this.contextWindows[model];
+    const found = this.find(model, provider);
+    if (found?.resolvedModel && this.contextWindows[found.resolvedModel]) return this.contextWindows[found.resolvedModel];
+    return null;
   }
 
   /** Called with every run's initialize response, so the list stays current for free. */
@@ -63,7 +81,7 @@ export class ModelCatalog {
     if (changed || !this.savedRecently) {
       this.savedRecently = true;
       setTimeout(() => { this.savedRecently = false; }, 60000).unref?.();
-      writeJsonAtomic(this.path, { models, fetchedAt: this.fetchedAt }).catch(() => {});
+      writeJsonAtomic(this.path, { models, contextWindows: this.contextWindows, fetchedAt: this.fetchedAt }).catch(() => {});
     }
   }
 

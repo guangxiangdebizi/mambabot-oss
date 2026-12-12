@@ -4,7 +4,8 @@ import { pathTo, resumePlan } from './store.js';
 import { codexContext, codexThreadPlan } from './codex.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { sessionCost } from './context.js';
-import { computeContextMeter, matchConversation } from './search.js';
+import { computeContextMeter, meterFromStatusContext } from './context-meter.js';
+import { matchConversation } from './search.js';
 
 const compress = promisify(gzip);
 const PAGE_BYTES = 64 * 1024;
@@ -14,7 +15,7 @@ export function messageView(message, { fullText = false } = {}) {
   let remaining = TEXT_PREVIEW;
   let truncated = false;
   const live = ['running', 'stopping'].includes(message.status);
-  const parts = message.parts.map((part) => {
+  const parts = (message.parts || []).map((part) => {
     if (part.type === 'tool') {
       const { detail, output, ...summary } = part;
       return { ...summary, deferredDetail: Boolean(detail || output) };
@@ -31,7 +32,7 @@ export function messageView(message, { fullText = false } = {}) {
 }
 
 // Keep tree metadata for branch navigation, but send bodies only for the requested window.
-export function conversationWindow(conv, params) {
+export function conversationWindow(conv, params, meterOpts = null) {
   const leafId = params.get('leaf') || conv.leafId;
   if (leafId && !conv.messages.some((m) => m.id === leafId)) {
     throw Object.assign(new Error('Unknown branch'), { status: 400 });
@@ -77,7 +78,7 @@ export function conversationWindow(conv, params) {
   });
   return {
     messages, leafId, tips: conv.tips || {},
-    contextMeter: computeContextMeter(conv, leafId),
+    contextMeter: computeContextMeter(conv, meterOpts ? { ...meterOpts, leafId } : leafId),
     window: {
       firstId: path[firstIdx]?.id || null,
       hasMore: firstIdx > 0, count: selected.size, bodyBytes: bytes,
@@ -212,16 +213,18 @@ export function summarizeMessagesSpend(msgs) {
 
 export async function buildConversationStatus(conv, {
   cfg, catalog, runs, remoteSvcs, contextProbe, rt, sel, providerName, cwd, dir,
-  geminiContextOf = null, geminiPlanOf = null, injectedMemory = null,
+  geminiContextOf = null, geminiPlanOf = null, injectedMemory = null, features = null, sharedSessions = null,
 }) {
   const path = pathTo(conv, conv.leafId);
   const compacts = path.flatMap((m) => (m.role === 'assistant' ? m.parts.filter((p) => p.type === 'compact' && p.state === 'done').map((p) => ({ ...p, at: m.finishedAt })) : []));
   const leaf = path[path.length - 1];
   const lastReply = path.filter((x) => x.role === 'assistant').at(-1);
   const info = catalog.find(sel.model, catalogKey(rt));
+  const isRunning = runs.isRunning(conv.id);
   let context = null;
   let contextError = null;
   let plan = resumePlan(conv, leaf?.id ?? null);
+  let precision = 'stream';
   if (rt.provider === 'codex') {
     context = lastReply?.provider === 'codex' && (lastReply.machine || null) === (rt.machine || null) ? codexContext(lastReply) : null;
     if (!context) contextError = '这个分支还没有 Codex 回复，发出一条消息后会显示';
@@ -231,21 +234,46 @@ export async function buildConversationStatus(conv, {
     context = last ? geminiContextOf(last) : null;
     if (!context) contextError = '这个分支还没有 Antigravity 上下文记录，发出一条消息后会显示';
     const gp = geminiPlanOf ? geminiPlanOf(conv, leaf?.id ?? null, cwd, rt.account || null) : { mode: 'new' };
-    plan = { ok: true, resume: gp.mode === 'resume' ? {} : null };
+    plan = { ok: true, resume: (gp.mode === 'resume' || Boolean(lastReply)) ? {} : null };
   } else if (rt.machine) {
     contextError = `「${remoteSvcs.nameOf(rt.machine)}」上的 Claude 暂不支持实时统计上下文`;
     if ((lastReply?.machine || null) !== rt.machine) plan = { ok: true, resume: null };
   } else if (rt.provider !== 'claude') {
     contextError = `${providerName(rt.provider)} 上下文统计暂不支持实时探测`;
+  } else if (isRunning && lastReply?.claudeContext?.maxTokens) {
+    const cc = lastReply.claudeContext;
+    context = {
+      totalTokens: cc.totalTokens, maxTokens: cc.maxTokens,
+      percentage: Math.round((cc.totalTokens / cc.maxTokens) * 100), model: lastReply.modelUsed || sel.model, categories: [],
+    };
   } else if (!plan.ok) {
     contextError = plan.error;
   } else {
     try {
       context = await contextProbe.get({ resume: plan.resume, model: sel.model, cwd, dir });
+      precision = 'exact';
     } catch (err) {
-      contextError = err.message;
+      if (lastReply?.claudeContext?.maxTokens) {
+        const cc = lastReply.claudeContext;
+        context = {
+          totalTokens: cc.totalTokens, maxTokens: cc.maxTokens,
+          percentage: Math.round((cc.totalTokens / cc.maxTokens) * 100), model: lastReply.modelUsed || sel.model, categories: [],
+        };
+      } else {
+        contextError = err.message;
+      }
     }
   }
+  const baseMeter = computeContextMeter(conv, {
+    leafId: conv.leafId, runtime: rt, features, sharedSessions, running: isRunning,
+    machineName: rt.machine ? remoteSvcs.nameOf(rt.machine) : null,
+  });
+  const calibrated = context
+    ? meterFromStatusContext(context, {
+      provider: rt.provider, machine: rt.machine || null, model: context.model || sel.model,
+      canCompact: baseMeter.canCompact, live: isRunning, precision,
+    })
+    : null;
   const sessionIds = [...new Set(conv.messages.filter((m) => m.role === 'assistant' && m.sessionId).map((m) => m.sessionId))];
   const costs = await Promise.all(sessionIds.map((id) => sessionCost(cfg, id, cwd)));
   const cli = sessionIds.length ? {
@@ -255,9 +283,9 @@ export async function buildConversationStatus(conv, {
   return {
     runtime: idOfRuntime(rt), provider: rt.provider, ...machineField(rt),
     model: { value: sel.model, effort: sel.effort || null, displayName: info?.displayName || sel.model, resolvedModel: info?.resolvedModel || null },
-    running: runs.isRunning(conv.id),
+    running: isRunning,
     hasSession: Boolean(plan.ok && plan.resume),
-    context, contextError, ...(injectedMemory ? { injectedMemory } : {}),
+    context, contextError, contextMeter: calibrated || baseMeter, ...(injectedMemory ? { injectedMemory } : {}),
     spend: { branch: summarizeMessagesSpend(path), all: summarizeMessagesSpend(conv.messages), cli },
     compactions: compacts.length,
     lastCompact: compacts.length ? compacts[compacts.length - 1] : null,

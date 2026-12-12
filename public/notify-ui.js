@@ -3,6 +3,7 @@
 // (Bark / ntfy / Telegram / Feishu / DingTalk / WeCom / Webhook).
 import { icon } from './icons.js';
 import { el } from './dom.js';
+import { setWidgetState } from './widget-registry.js';
 import { whenInZone as when } from './tasks.js';
 import { segControl, toggleRow } from './settings-sections.js';
 
@@ -55,10 +56,12 @@ export function showSystemNotification(title, body, { convId = null, tag = null 
 }
 
 function syncBadge() {
-  const btn = $('notify-btn');
-  const dot = $('notify-dot');
-  if (dot) dot.hidden = unreadCount <= 0;
-  if (btn) btn.setAttribute('aria-label', unreadCount > 0 ? `通知中心（${unreadCount} 条未读）` : '通知中心');
+  setWidgetState('notify', {
+    dot: unreadCount > 0 ? 'warn' : 'none',
+    badge: unreadCount > 0 ? `${unreadCount} 未读` : '',
+    badgeTone: unreadCount > 0 ? 'warn' : '',
+    tip: unreadCount > 0 ? `通知中心（${unreadCount} 条未读）` : '通知中心',
+  });
   try {
     if ('setAppBadge' in navigator) {
       if (unreadCount > 0) navigator.setAppBadge(unreadCount).catch(() => {});
@@ -92,7 +95,38 @@ export function closeNotifyInbox() {
   if (!pop || pop.hidden) return;
   pop.hidden = true;
   inboxOpen = false;
-  $('notify-btn')?.setAttribute('aria-expanded', 'false');
+  setWidgetState('notify', { active: false });
+  const scrim = $('pop-scrim');
+  if (scrim && !document.querySelector('.popover:not([hidden]), .acct-pop:not([hidden])')) scrim.hidden = true;
+}
+
+export function openNotifyInbox(anchorEl = null) {
+  const pop = $('notify-pop');
+  if (!pop) return;
+  if (inboxOpen) { closeNotifyInbox(); return; }
+  h.closeOtherPopovers?.();
+  pop.hidden = false;
+  inboxOpen = true;
+  setWidgetState('notify', { active: true });
+  const scrim = $('pop-scrim');
+  if (scrim) scrim.hidden = false;
+  if (window.innerWidth > 767) {
+    const w = Math.min(360, window.innerWidth - 16);
+    pop.style.width = `${w}px`;
+    const r = anchorEl?.isConnected ? anchorEl.getBoundingClientRect() : null;
+    if (r && r.width > 0) {
+      pop.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
+      pop.style.top = `${r.bottom + 8}px`;
+    } else {
+      pop.style.left = `${Math.max(8, window.innerWidth - w - 12)}px`;
+      pop.style.top = '52px';
+    }
+  } else {
+    pop.style.width = '';
+    pop.style.left = '';
+    pop.style.top = '';
+  }
+  renderInbox();
 }
 
 async function renderInbox() {
@@ -158,25 +192,10 @@ async function renderInbox() {
 export function initNotifyInbox(hooks) {
   h = hooks;
   registerServiceWorker((id) => h.openConversation?.(id));
-  const btn = $('notify-btn');
   const pop = $('notify-pop');
-  if (!btn || !pop) return;
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (inboxOpen) { closeNotifyInbox(); return; }
-    h.closeOtherPopovers?.();
-    pop.hidden = false;
-    inboxOpen = true;
-    btn.setAttribute('aria-expanded', 'true');
-    const r = btn.getBoundingClientRect();
-    const w = Math.min(360, window.innerWidth - 16);
-    pop.style.width = `${w}px`;
-    pop.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
-    pop.style.top = `${r.bottom + 8}px`;
-    renderInbox();
-  });
+  if (!pop) return;
   document.addEventListener('click', (e) => {
-    if (inboxOpen && !pop.contains(e.target) && !btn.contains(e.target)) closeNotifyInbox();
+    if (inboxOpen && !pop.contains(e.target) && !e.target.closest('[data-widget-id="notify"]')) closeNotifyInbox();
   });
 }
 

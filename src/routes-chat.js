@@ -9,8 +9,6 @@ import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { explainRemote } from './remote-runtimes.js';
 import { MAX_ATTACHMENTS } from './uploads.js';
 import { readJson } from './fsutil.js';
-import { MEDIA_SERVER } from './media.js';
-import { TASK_SERVER } from './schedule.js';
 import { displayPath } from './machines.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { PING } from './events.js';
@@ -25,7 +23,7 @@ export function createChatRoutes({
   contextProbe, side, shares, runTools, linkStats, events, projectConfig = null, memoryMeta = null,
   getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
-  dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null,
+  dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null, meterOf = null,
 }) {
   const sends = new Idempotency({ onRepeat: () => linkStats.note('repeat') });
 
@@ -236,10 +234,7 @@ export function createChatRoutes({
       return { assistantMessage, run };
     }
     const mcpFile = await runTools.issue(runId, conv.id);
-    const extraArgs = [
-      '--mcp-config', mcpFile, '--allowedTools',
-      `mcp__${TASK_SERVER}__list_scheduled_tasks,mcp__${TASK_SERVER}__list_task_runs,mcp__${TASK_SERVER}__list_todos,mcp__${TASK_SERVER}__get_platform_capabilities,mcp__${TASK_SERVER}__get_ui_config,mcp__${TASK_SERVER}__get_behavior_insights,mcp__${TASK_SERVER}__memory_list,mcp__${TASK_SERVER}__memory_read,mcp__${TASK_SERVER}__memory_search,mcp__${TASK_SERVER}__memory_distill_status,mcp__${MEDIA_SERVER}__show_file`,
-    ];
+    const extraArgs = ['--mcp-config', mcpFile, '--allowedTools', runTools.allowedToolsArg()];
     const mcpServers = selectedProvider !== 'claude' ? Object.entries((await readJson(mcpFile, {})).mcpServers || {}).map(([name, s]) => ({
       name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
     })) : [];
@@ -415,7 +410,7 @@ export function createChatRoutes({
     return sendJson(res, 200, await buildConversationStatus(conv, {
       cfg, catalog, runs, remoteSvcs, contextProbe, rt, sel, providerName,
       cwd: cwdOf(conv), dir: dirOf(rt.account), geminiContextOf, geminiPlanOf,
-      injectedMemory: memoryMeta?.(conv.projectId || null) || null,
+      features: featuresOf(rt), sharedSessions, injectedMemory: memoryMeta?.(conv.projectId || null) || null,
     }));
   }
 
@@ -462,7 +457,7 @@ export function createChatRoutes({
     if (Object.keys(body).some((k) => !['pinned', 'archived', 'projectId'].includes(k))) store.touch(conv);
     await store.saveNow(conv);
     events?.emit('conv', { action: 'upsert', conversation: summary(conv, runs) });
-    return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId });
+    return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId, ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) });
   }
 
   function listConversations(res, url) {
@@ -471,9 +466,10 @@ export function createChatRoutes({
 
   async function handleConversation(req, res, url, method, conv, action, sub) {
     if (!action && method === 'GET') {
-      let view = { messages: conv.messages, leafId: conv.leafId, tips: conv.tips || {} };
+      const mOpts = meterOf ? meterOf(conv, null, true) : null;
+      let view = { messages: conv.messages, leafId: conv.leafId, tips: conv.tips || {}, ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) };
       if (url.searchParams.get('view') === 'window') {
-        try { view = conversationWindow(conv, url.searchParams); }
+        try { view = conversationWindow(conv, url.searchParams, mOpts); }
         catch (err) { throw new HttpError(400, err.message); }
       }
       return sendConversationJson(req, res, {

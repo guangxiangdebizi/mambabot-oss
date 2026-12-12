@@ -8,11 +8,12 @@ import { renderMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
 import { Drafts } from './drafts.js';
 import { el } from './dom.js';
+import { focusWidget, setWidgetState } from './widget-registry.js';
 import { clock, fullTime } from './time.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  panel: $('side-panel'), chip: $('side-btn'), dot: $('side-dot'), back: $('sd-back'), close: $('sd-close'),
+  panel: $('side-panel'), back: $('sd-back'), close: $('sd-close'),
   feed: $('sd-feed'), form: $('sd-form'), input: $('sd-input'), send: $('sd-send'), error: $('sd-error'),
 };
 const narrow = window.matchMedia('(max-width: 767px)');
@@ -49,7 +50,7 @@ export function openSide() {
   hooks.closeOthers?.();
   ui.panel.hidden = false;
   document.body.classList.add('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'true');
+  setWidgetState('side', { active: true });
   syncSide();
   for (const b of list()) unread.delete(b.id);
   renderFeed(true);
@@ -61,8 +62,8 @@ export function closeSide({ focus = true } = {}) {
   if (ui.panel.hidden) return;
   ui.panel.hidden = true;
   document.body.classList.remove('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'false');
-  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
+  setWidgetState('side', { active: false });
+  if (focus) focusWidget('side');
 }
 
 function blocked() {
@@ -365,12 +366,15 @@ function renderChrome() {
   const running = items.some((b) => b.status === 'running');
   const fresh = items.some((b) => unread.has(b.id));
   const supported = runtimeSupported();
-  ui.chip.hidden = !supported && !isSideOpen();
-  ui.dot.hidden = !running && !fresh;
-  ui.dot.classList.toggle('pulse', running);
   const tip = running ? '提问：正在回答' : (fresh ? '提问：有新的回答' : '旁路提问：不打断主任务');
-  ui.chip.dataset.tip = tip;
-  ui.chip.setAttribute('aria-label', tip);
+  setWidgetState('side', {
+    available: supported || isSideOpen(),
+    active: isSideOpen(),
+    dot: running || fresh ? 'info' : 'none',
+    pulse: running,
+    badge: running ? '回答中' : (fresh ? '新回复' : ''),
+    tip,
+  });
   if (st.modeBtn) {
     st.modeBtn.textContent = st.allowTools ? '可跑检查命令' : '只读查文件';
     st.modeBtn.setAttribute('aria-pressed', String(st.allowTools));
@@ -429,7 +433,6 @@ function mountToolbar() {
 export function initSide(h) {
   hooks = h;
   mountToolbar();
-  ui.chip.addEventListener('click', () => (isSideOpen() ? closeSide() : openSide()));
   ui.close.addEventListener('click', () => closeSide());
   ui.back.addEventListener('click', () => closeSide());
   ui.form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });

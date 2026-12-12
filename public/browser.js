@@ -3,10 +3,11 @@
 import { icon } from './icons.js';
 import { openLive } from './live.js';
 import { initBrowserToolbar } from './browser-toolbar.js';
+import { focusWidget, setWidgetState } from './widget-registry.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  panel: $('browser-panel'), chip: $('browser-btn'), dot: $('browser-dot'), back: $('bp-back'), close: $('bp-close'),
+  panel: $('browser-panel'), back: $('bp-back'), close: $('bp-close'),
   status: $('bp-status'), fit: $('bp-fit'), power: $('bp-power'), help: $('bp-help'), helpReason: $('bp-help-reason'),
   helpDetails: $('bp-help-details'), toolbar: $('bp-toolbar'), screen: $('bp-screen'), canvas: $('bp-canvas'), overlay: $('bp-overlay'),
   overlayText: $('bp-overlay-text'), overlayBtn: $('bp-overlay-btn'), typebar: $('bp-typebar'), type: $('bp-type'),
@@ -82,7 +83,7 @@ export function open() {
   wantOpen = true;
   ui.panel.hidden = false;
   document.body.classList.add('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'true');
+  setWidgetState('browser', { active: true });
   if (snap.state === 'ready') connect();
   render();
   if (window.matchMedia('(max-width: 767px)').matches) ui.back.focus();
@@ -93,21 +94,25 @@ export function close({ focus = true } = {}) {
   wantOpen = false;
   ui.panel.hidden = true;
   document.body.classList.remove('bp-open');
-  ui.chip.setAttribute('aria-expanded', 'false');
+  setWidgetState('browser', { active: false });
   // Stop streaming frames when nobody is looking; the browser itself keeps running.
   disconnect();
-  if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
+  if (focus) focusWidget('browser');
 }
 
 function render() {
   const { state, mode, help } = snap;
   const mine = help && help.convId === hooks.currentConvId?.();
-  ui.chip.classList.toggle('waiting', Boolean(help) && mode !== 'human');
-  ui.dot.hidden = !(state === 'ready' || help);
-  ui.dot.classList.toggle('warn', Boolean(help) && mode !== 'human');
+  const waiting = Boolean(help) && mode !== 'human';
   const tip = help ? '浏览器：等待你操作' : (state === 'ready' ? '浏览器运行中' : '云端浏览器');
-  ui.chip.dataset.tip = tip;
-  ui.chip.setAttribute('aria-label', tip);
+  setWidgetState('browser', {
+    active: !ui.panel.hidden,
+    dot: waiting ? 'warn' : (state === 'ready' ? 'info' : 'none'),
+    pulse: waiting,
+    badge: waiting ? '等待操作' : (state === 'ready' ? '运行中' : ''),
+    badgeTone: waiting ? 'warn' : '',
+    tip,
+  });
 
   let tone = 'off';
   let label = '未启动';
@@ -282,7 +287,6 @@ async function act(kind) {
   }
 }
 
-ui.chip.addEventListener('click', () => (isOpen() ? close() : open()));
 ui.close.addEventListener('click', () => close());
 ui.back.addEventListener('click', () => close());
 ui.fit.addEventListener('click', () => setFit(!fit));

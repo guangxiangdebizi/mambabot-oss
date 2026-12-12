@@ -126,7 +126,8 @@ export class RunManager {
       idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, timeoutTimer: null, remote,
     };
     run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
-    run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev));
+    const priorWin = [...(conv.messages || [])].reverse().find((m) => m.role === 'assistant' && m.claudeContext?.maxTokens)?.claudeContext.maxTokens || this.catalog?.contextWindowOf(msg.requested?.model, 'claude');
+    run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev), { initialContextWindow: priorWin, onContextWindow: (mod, win) => this.catalog?.noteContextWindow(mod, win) });
     this.active.set(conv.id, run);
     this.recent.delete(conv.id);
     this.onRunStart?.(run);

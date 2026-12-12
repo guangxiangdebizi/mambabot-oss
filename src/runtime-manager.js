@@ -232,7 +232,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     const visible = visibleClaudeAccounts();
     const list = visible.length
       ? visible.map((a) => entry(
-        'claude', a.id, visible.length > 1 ? `Claude · ${a.name}` : 'Claude',
+        'claude', a.id, visible.length > 1 ? (/^Claude\b/i.test(a.name) ? a.name : `Claude · ${a.name}`) : 'Claude',
         [claudeAccountLabel(a.id), a.sharedHistory ? '' : '没有共享对话记录和记忆'].filter(Boolean).join(' · '),
       ))
       : [entry('claude', null, 'Claude', claudeAccountLabel(null))];

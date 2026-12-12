@@ -3,6 +3,12 @@ import { join } from 'node:path';
 import { readJson } from './fsutil.js';
 import { MEDIA_SERVER } from './media.js';
 import { TASK_SERVER } from './schedule.js';
+import { SAFE_UI_MCP_TOOLS } from './ui-mcp.js';
+
+const READONLY_TASK_TOOLS = [
+  'list_scheduled_tasks', 'list_task_runs', 'list_todos',
+  'get_behavior_insights', 'memory_list', 'memory_read', 'memory_search', 'memory_distill_status',
+];
 
 /**
  * The MCP servers of this app that a reply's CLI may use (tasks, media, the browser), and the
@@ -32,6 +38,12 @@ export class RunTools {
     if (token(TASK_SERVER)) this.taskMcp.adopt(runId, token(TASK_SERVER));
     if (token(MEDIA_SERVER)) this.mediaMcp.adopt(runId, token(MEDIA_SERVER));
     if (token('browseros-neo')) this.browser?.adopt(runId, convId, token('browseros-neo'));
+  }
+
+  /** Comma-separated Claude CLI --allowedTools list for read-only & reversible safe UI MCP tools. */
+  allowedToolsArg() {
+    const taskTools = [...READONLY_TASK_TOOLS, ...SAFE_UI_MCP_TOOLS].map((t) => `mcp__${TASK_SERVER}__${t}`);
+    return [...taskTools, `mcp__${MEDIA_SERVER}__show_file`].join(',');
   }
 
   async revoke(runId, convId) {

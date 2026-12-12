@@ -119,34 +119,4 @@ export function searchInConversation(conv, rawQuery, { leafId = conv.leafId, lim
   return hits;
 }
 
-/**
- * Zero-cost live context window gauge computed directly from the latest assistant reply's recorded
- * usage (`usage` / `codexUsage` / `geminiContext`) without spawning a CLI probe.
- */
-export function computeContextMeter(conv, leafId = conv.leafId) {
-  const path = pathTo(conv, leafId);
-  for (let i = path.length - 1; i >= 0; i -= 1) {
-    const m = path[i];
-    if (m.role !== 'assistant') continue;
-    if (m.geminiContext && Number.isFinite(m.geminiContext.used) && m.geminiContext.size > 0) {
-      const used = m.geminiContext.used;
-      const max = m.geminiContext.size;
-      return { usedTokens: used, maxTokens: max, pct: Math.min(100, Math.round((used / max) * 100)), source: 'gemini' };
-    }
-    if (m.codexUsage?.last && (m.codexUsage.modelContextWindow > 0 || m.codexUsage.contextWindow > 0)) {
-      const l = m.codexUsage.last;
-      const used = (l.inputTokens || 0) + (l.cachedInputTokens || 0) + (l.outputTokens || 0);
-      const max = m.codexUsage.modelContextWindow || m.codexUsage.contextWindow;
-      return { usedTokens: used, maxTokens: max, pct: Math.min(100, Math.round((used / max) * 100)), source: 'codex' };
-    }
-    if (m.usage) {
-      const u = m.usage;
-      const used = (u.inputTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0) + (u.outputTokens || 0);
-      const max = u.contextWindow > 0 ? u.contextWindow : (/1m/i.test(m.modelUsed || '') ? 1000000 : 200000);
-      if (used > 0 && max > 0) {
-        return { usedTokens: used, maxTokens: max, pct: Math.min(100, Math.round((used / max) * 100)), source: m.provider || 'claude' };
-      }
-    }
-  }
-  return null;
-}
+export { computeContextMeter } from './context-meter.js';

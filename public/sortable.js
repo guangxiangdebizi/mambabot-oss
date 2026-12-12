@@ -20,6 +20,8 @@ const EDGE = 48;
  *        that list's new order (null when nothing changed), the item and the list it came from
  */
 export function makeSortable(root, { handle, scroller, onEnd }) {
+  const ac = new AbortController();
+  const sig = ac.signal;
   let drag = null;
 
   const items = (list) => [...list.children].filter((n) => n.dataset.sortId);
@@ -119,7 +121,7 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
     };
     drag = p;
     if (p.touch) p.timer = setTimeout(() => { if (drag === p) begin(p); }, TOUCH_HOLD_MS);
-  });
+  }, { signal: sig });
 
   window.addEventListener('pointermove', (e) => {
     const p = drag;
@@ -132,12 +134,12 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
     }
     e.preventDefault();
     move(e.clientY);
-  }, { passive: false });
+  }, { passive: false, signal: sig });
 
   // Once a touch drag has started, the page must not scroll under the finger.
-  root.addEventListener('touchmove', (e) => { if (drag?.started) e.preventDefault(); }, { passive: false });
-  root.addEventListener('contextmenu', (e) => { if (drag) e.preventDefault(); });
-  window.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.id) finish(true); });
-  window.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) finish(false); });
-  return { active: () => Boolean(drag?.started) };
+  root.addEventListener('touchmove', (e) => { if (drag?.started) e.preventDefault(); }, { passive: false, signal: sig });
+  root.addEventListener('contextmenu', (e) => { if (drag) e.preventDefault(); }, { signal: sig });
+  window.addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.id) finish(true); }, { signal: sig });
+  window.addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.id) finish(false); }, { signal: sig });
+  return { active: () => Boolean(drag?.started), destroy: () => { finish(false); ac.abort(); } };
 }

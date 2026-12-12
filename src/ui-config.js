@@ -1,11 +1,16 @@
-// Declarative UI configuration schema, presets, platform capability manifest, and MCP tools.
-// Single source of truth shared between the Settings UI, /api/ui-config, /api/capabilities,
-// and the AI assistant's conversational UI customization tools.
+// Declarative UI configuration schema, presets, platform capability manifest,
+// persistent versioned Undo history, and live SSE synchronization.
+import crypto from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BehaviorStore } from './behavior.js';
 import { DISTILL_DAYS_OPTIONS } from './memory-hub.js';
 import { GUIDANCE_MODES, LIFECYCLE_STAGES } from './lifecycle.js';
+import {
+  CONDITION_FACTS, DEFAULT_LAYOUTS, SLOT_DEFS, SURFACE_IDS, WIDGET_DEFS,
+  applyLayoutOps, assertLayoutInvariants, bridgeLegacyToLayout, diffLayoutSlots,
+  effectiveSlotsSummary, normalizeLayout, syncLegacyProjections,
+} from './ui-layout-schema.js';
 
 export const UI_PRESET_IDS = ['simple', 'standard', 'pro'];
 export const PROACTIVE_DAYS_OPTIONS = [0, 1, 3, 7, 14];
@@ -17,60 +22,25 @@ export const CENTER_LAYOUTS = ['auto', 'wide', 'compact'];
 export const CENTER_TABS = ['auto', 'daily', 'todos'];
 export const CENTER_ORDER_IDS = ['daily', 'todos', 'memory', 'tasks', 'monitor'];
 
-export const MODULE_DEFS = [
-  {
-    id: 'files', title: '文件与阅读器', category: 'workspace',
-    description: '浏览项目与远程机器目录，直接在网页中阅读 PDF、Word、Excel、PPT、代码、Jupyter 和音视频',
-  },
-  {
-    id: 'terminal', title: '终端面板', category: 'workspace',
-    description: '在网页里直接运行命令，并实时查看 AI 执行过的命令行与输出',
-  },
-  {
-    id: 'browser', title: '云端浏览器', category: 'workspace', requires: 'browser',
-    description: '实时观看并接管服务器上的真实浏览器，完成扫码登录与人机验证',
-  },
-  {
-    id: 'side', title: '旁路提问 (/btw)', category: 'workspace',
-    description: '回复进行中随时在右侧插话提问，不打断主线任务、不污染主对话上下文',
-  },
-  {
-    id: 'daily', title: '每日任务', category: 'center', requires: 'planner',
-    description: '按时间块查看今日计划、逐项打卡与添加备注（需服务器配置规划服务）',
-  },
-  {
-    id: 'todos', title: '待办清单', category: 'center',
-    description: '永不过期的长期 Todo List，支持拖拽排序，AI 也可在对话中帮你记录和更新待办',
-  },
-  {
-    id: 'memory', title: '共享记忆与蒸馏', category: 'center',
-    description: '跨电脑与多 AI 厂商（Claude / Codex / Antigravity / 外部 CLI）共享协作记忆，支持定时自动蒸馏近期对话与用户问题',
-  },
-  {
-    id: 'tasks', title: '定时任务', category: 'center',
-    description: '按 cron 日程自动执行周期性 AI 任务，每个任务固定自己的 AI 服务和模型',
-  },
-  {
-    id: 'monitor', title: '设备监控', category: 'center', requires: 'monitor',
-    description: '查看本机与多台 SSH 电脑的在线状态和正在运行的 AI 工具进程',
-  },
-];
+const MAX_HISTORY = 30;
 
+export const MODULE_DEFS = [
+  { id: 'files', title: '文件与阅读器', category: 'workspace', description: '浏览项目与远程目录，在线阅读 PDF、Office、代码与音视频' },
+  { id: 'terminal', title: '终端面板', category: 'workspace', description: '交互式终端并实时查看 AI 执行过的命令与输出' },
+  { id: 'browser', title: '云端浏览器', category: 'workspace', requires: 'browser', description: '实时观看并接管服务器真实浏览器完成扫码或验证' },
+  { id: 'side', title: '旁路提问 (/btw)', category: 'workspace', description: '回复进行中随时右侧插话提问，不打断主线任务' },
+  { id: 'daily', title: '每日任务', category: 'center', requires: 'planner', description: '按时间块规划今日任务、逐项打卡与记录备注' },
+  { id: 'todos', title: '待办清单', category: 'center', description: '永不过期的长期 Todo List，支持拖拽排序与 AI 联动' },
+  { id: 'memory', title: '共享记忆与蒸馏', category: 'center', description: '跨电脑与多 AI 厂商共享协作记忆并定时自动蒸馏' },
+  { id: 'tasks', title: '定时任务', category: 'center', description: '按日程自动执行周期或单次 AI 任务并记录运行历史' },
+  { id: 'monitor', title: '设备监控', category: 'center', requires: 'monitor', description: '监控本机与多台 SSH 电脑在线状态及运行中 AI 进程' },
+];
 export const MODULE_IDS = MODULE_DEFS.map((m) => m.id);
 
 export const PRESET_META = {
-  simple: {
-    id: 'simple', name: '极简对话',
-    summary: '像纯粹的聊天窗口一样干净：隐藏终端、浏览器、待办、定时任务和设备监控等进阶模块，右上角折叠成单一按钮，聚焦对话与文件阅读。',
-  },
-  standard: {
-    id: 'standard', name: '标准工作台',
-    summary: '默认人体工学布局：开启全部已配置功能，右上角 4 个工具折叠为一个简洁图标按钮（悬停显字），兼顾清爽观感与完整能力。',
-  },
-  pro: {
-    id: 'pro', name: '专业极客',
-    summary: '高密度宽屏工作台：右上角以纯图标常驻全部面板（悬停显字）、紧凑间距、宽对话栏与桌面双栏工作台，适合高频多任务操作。',
-  },
+  simple: { id: 'simple', name: '极简对话', summary: '只留干净对话与文档阅读，隐藏进阶工作台与多面板。' },
+  standard: { id: 'standard', name: '标准工作台', summary: '默认人体工学布局：开启完整能力，顶栏折叠、输入栏清爽无误触。' },
+  pro: { id: 'pro', name: '专业极客', summary: '高密度宽屏工作台：桌面顶栏纯图标常驻、输入栏直出权限与上下文环。' },
 };
 
 const DEFAULT_MEMORY_CFG = {
@@ -83,14 +53,12 @@ export const UI_PRESETS = {
     preset: 'simple',
     density: 'comfortable',
     topbar: { style: 'collapsed', pinned: [] },
-    modules: {
-      files: true, terminal: false, browser: false, side: false,
-      daily: false, todos: false, memory: false, tasks: false, monitor: false,
-    },
+    modules: { files: true, terminal: false, browser: false, side: false, daily: false, todos: false, memory: false, tasks: false, monitor: false },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true },
     composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
+    layout: structuredClone(DEFAULT_LAYOUTS.simple),
     guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },
     memory: { ...DEFAULT_MEMORY_CFG },
@@ -99,14 +67,12 @@ export const UI_PRESETS = {
     preset: 'standard',
     density: 'comfortable',
     topbar: { style: 'collapsed', pinned: [] },
-    modules: {
-      files: true, terminal: true, browser: true, side: true,
-      daily: true, todos: true, memory: true, tasks: true, monitor: true,
-    },
+    modules: { files: true, terminal: true, browser: true, side: true, daily: true, todos: true, memory: true, tasks: true, monitor: true },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
     composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+    layout: structuredClone(DEFAULT_LAYOUTS.standard),
     guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },
     memory: { ...DEFAULT_MEMORY_CFG },
@@ -115,14 +81,12 @@ export const UI_PRESETS = {
     preset: 'pro',
     density: 'compact',
     topbar: { style: 'icons', pinned: ['files', 'terminal', 'browser', 'side'] },
-    modules: {
-      files: true, terminal: true, browser: true, side: true,
-      daily: true, todos: true, memory: true, tasks: true, monitor: true,
-    },
+    modules: { files: true, terminal: true, browser: true, side: true, daily: true, todos: true, memory: true, tasks: true, monitor: true },
     center: { layout: 'wide', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
     composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+    layout: structuredClone(DEFAULT_LAYOUTS.pro),
     guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },
     memory: { ...DEFAULT_MEMORY_CFG },
@@ -130,15 +94,21 @@ export const UI_PRESETS = {
 };
 
 export class UiConfigError extends Error {
-  constructor(status, message) {
+  constructor(status, message, extra = null) {
     super(message);
     this.status = status;
+    if (extra) this.extra = extra;
   }
 }
 
 const clone = (v) => structuredClone(v);
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function wrapErr(err) {
+  if (err instanceof UiConfigError) return err;
+  return new UiConfigError(err.status || 400, err.message, err.extra || null);
+}
 
 export function defaultUiConfig() {
   return clone(UI_PRESETS.standard);
@@ -147,7 +117,6 @@ export function defaultUiConfig() {
 function detectPreset(cfg) {
   for (const id of UI_PRESET_IDS) {
     const p = UI_PRESETS[id];
-    // Guidance, telemetry & memory preferences are orthogonal to visual preset selection.
     const cmp = { ...cfg, preset: id, guidance: p.guidance, telemetry: p.telemetry, memory: p.memory };
     if (sameJson(cmp, p)) return id;
   }
@@ -162,7 +131,7 @@ function cleanArray(val, allowed, label, strict) {
   const out = [];
   for (const item of val) {
     if (typeof item !== 'string' || !allowed.includes(item)) {
-      if (strict) throw new UiConfigError(400, `${label} 包含不支持的项：${String(item)}`);
+      if (strict) throw new UiConfigError(400, `${label} 包含不支持的项：${String(item)}`, { code: 'INVALID_ENUM', field: label, allowed });
       continue;
     }
     if (!out.includes(item)) out.push(item);
@@ -172,7 +141,7 @@ function cleanArray(val, allowed, label, strict) {
 
 function cleanEnum(val, allowed, label, strict, fallback) {
   if (typeof val === 'string' && allowed.includes(val)) return val;
-  if (strict) throw new UiConfigError(400, `${label} 必须是以下之一：${allowed.join(' / ')}`);
+  if (strict) throw new UiConfigError(400, `${label} 必须是以下之一：${allowed.join(' / ')}`, { code: 'INVALID_ENUM', field: label, allowed });
   return fallback;
 }
 
@@ -184,7 +153,9 @@ function cleanBool(val, label, strict, fallback) {
 
 function cleanTriState(val, label, strict, fallback) {
   if (val === 'auto' || typeof val === 'boolean') return val;
-  if (strict) throw new UiConfigError(400, `${label} 必须是 auto、true 或 false`);
+  if (val === 'on') return true;
+  if (val === 'off') return false;
+  if (strict) throw new UiConfigError(400, `${label} 必须是 auto、on/true 或 off/false`);
   return fallback;
 }
 
@@ -196,16 +167,13 @@ function applyPatch(base, patch, { strict = false } = {}) {
   let next = clone(base);
   if (patch.preset !== undefined) {
     if (typeof patch.preset === 'string' && UI_PRESET_IDS.includes(patch.preset)) {
-      // Preserve orthogonal guidance, telemetry & memory choices when switching visual presets.
-      const keepGuidance = clone(next.guidance);
-      const keepTelemetry = clone(next.telemetry);
-      const keepMemory = clone(next.memory);
+      const { guidance, telemetry, memory } = next;
       next = clone(UI_PRESETS[patch.preset]);
-      if (keepGuidance) next.guidance = keepGuidance;
-      if (keepTelemetry) next.telemetry = keepTelemetry;
-      if (keepMemory) next.memory = keepMemory;
+      if (guidance) next.guidance = clone(guidance);
+      if (telemetry) next.telemetry = clone(telemetry);
+      if (memory) next.memory = clone(memory);
     } else if (patch.preset !== 'custom' && strict) {
-      throw new UiConfigError(400, `预设必须是 ${UI_PRESET_IDS.join(' / ')} 之一`);
+      throw new UiConfigError(400, `预设必须是 ${UI_PRESET_IDS.join(' / ')} 之一`, { code: 'INVALID_ENUM', allowed: UI_PRESET_IDS });
     }
   }
   if (patch.density !== undefined) next.density = cleanEnum(patch.density, DENSITIES, 'density', strict, next.density);
@@ -226,7 +194,7 @@ function applyPatch(base, patch, { strict = false } = {}) {
     else {
       for (const [k, v] of Object.entries(patch.modules)) {
         if (!MODULE_IDS.includes(k)) {
-          if (strict) throw new UiConfigError(400, `不支持的模块：${k}`);
+          if (strict) throw new UiConfigError(400, `不支持的模块：${k}`, { code: 'UNKNOWN_MODULE', allowedModules: MODULE_IDS });
           continue;
         }
         next.modules[k] = cleanBool(v, `modules.${k}`, strict, next.modules[k]);
@@ -272,7 +240,7 @@ function applyPatch(base, patch, { strict = false } = {}) {
     else {
       if (patch.guidance.mode !== undefined) next.guidance.mode = cleanEnum(patch.guidance.mode, GUIDANCE_MODES, 'guidance.mode', strict, next.guidance.mode);
       if (patch.guidance.stageOverride !== undefined) {
-        if (patch.guidance.stageOverride === null || patch.guidance.stageOverride === '') next.guidance.stageOverride = null;
+        if (patch.guidance.stageOverride === null || patch.guidance.stageOverride === '' || patch.guidance.stageOverride === 'auto') next.guidance.stageOverride = null;
         else next.guidance.stageOverride = cleanEnum(patch.guidance.stageOverride, LIFECYCLE_STAGES, 'guidance.stageOverride', strict, next.guidance.stageOverride);
       }
     }
@@ -291,9 +259,7 @@ function applyPatch(base, patch, { strict = false } = {}) {
   if (patch.telemetry !== undefined) {
     if (!isObj(patch.telemetry)) { if (strict) throw new UiConfigError(400, 'telemetry 配置格式错误'); }
     else {
-      if (patch.telemetry.enabled !== undefined) {
-        next.telemetry.enabled = cleanBool(patch.telemetry.enabled, 'telemetry.enabled', strict, next.telemetry.enabled);
-      }
+      if (patch.telemetry.enabled !== undefined) next.telemetry.enabled = cleanBool(patch.telemetry.enabled, 'telemetry.enabled', strict, next.telemetry.enabled);
       if (patch.telemetry.proactiveDays !== undefined) {
         const d = Number(patch.telemetry.proactiveDays);
         if (Number.isInteger(d) && PROACTIVE_DAYS_OPTIONS.includes(d)) next.telemetry.proactiveDays = d;
@@ -316,25 +282,30 @@ function applyPatch(base, patch, { strict = false } = {}) {
     }
   }
 
+  try {
+    if (patch.layout !== undefined) next.layout = normalizeLayout(patch.layout, next.layout, { strict });
+    else bridgeLegacyToLayout(next, patch);
+    assertLayoutInvariants(next.layout, { strict });
+  } catch (err) {
+    throw wrapErr(err);
+  }
+  syncLegacyProjections(next);
   next.preset = detectPreset(next);
   return next;
 }
 
-/** Tolerant normalisation for persisted data on disk (missing/unknown fields fall back safely). */
 export function normalizeUiConfig(raw) {
   return applyPatch(defaultUiConfig(), raw || {}, { strict: false });
 }
 
-/** Strict merge for API and MCP mutations (throws UiConfigError 400 on invalid input). */
 export function mergeUiConfig(current, patch) {
   return applyPatch(normalizeUiConfig(current), patch, { strict: true });
 }
 
-/** Live server-grounded capability manifest for both the page and AI conversational discovery. */
 export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defaultUiConfig(), version = '' }) {
   const availability = {
     browser: Boolean(cfg?.browserEnabled),
-    planner: Boolean(cfg?.plannerUrl),
+    planner: Boolean(cfg?.plannerUrl) || cfg?.localPlanner !== false,
     monitor: cfg?.monitorEnabled !== false,
   };
   const cfgNorm = normalizeUiConfig(uiConfig);
@@ -342,186 +313,100 @@ export function buildPlatformCapabilities({ cfg, runtimes = [], uiConfig = defau
     platform: {
       name: 'MambaBot',
       version,
-      description: '自托管多端自适应 AI 工作台，支持多 AI 服务切换、分支对话、文件阅读、终端、云端浏览器接管、定时任务、待办清单与对话式界面定制。',
+      description: '自托管多端自适应 AI 工作台，支持多 AI 服务切换、分支对话、可插拔界面布局与 AI 毫秒级实时界面定制。',
     },
     serverFeatures: availability,
     presets: Object.values(PRESET_META),
+    slots: SLOT_DEFS,
+    widgets: WIDGET_DEFS.map((w) => ({
+      id: w.id, label: w.label, short: w.short, icon: w.icon, category: w.category,
+      displayKind: w.displayKind, allowedSlots: w.allowedSlots,
+      ...(w.module ? { module: w.module } : {}),
+      ...(w.requires ? { requires: w.requires } : {}),
+      ...(w.supportsRule ? { supportsRule: true, defaultWhen: w.defaultWhen, defaultConditions: w.defaultConditions } : {}),
+    })),
+    conditionFacts: CONDITION_FACTS,
+    effectiveSlots: effectiveSlotsSummary(cfgNorm.layout),
     modules: MODULE_DEFS.map((m) => ({
-      id: m.id,
-      title: m.title,
-      category: m.category,
-      description: m.description,
+      id: m.id, title: m.title, category: m.category, description: m.description,
       serverAvailable: m.requires ? availability[m.requires] : true,
       enabled: Boolean(cfgNorm.modules[m.id]),
     })),
     coreCapabilities: [
-      { id: 'multi-runtime', title: '多 AI 服务与跨电脑运行', description: '可按对话或定时任务独立固定 Claude / Codex / Antigravity 及远程电脑 CLI，互不干扰' },
-      { id: 'branches', title: '消息树与分支编辑', description: '支持编辑任意历史消息、重新生成回复、在多条分支间切换与对比' },
-      { id: 'reader', title: '内置多格式阅读器', description: '直接在线阅读 PDF、Word、Excel、PPT、CSV、Markdown、代码、Jupyter 笔记本与音视频' },
-      { id: 'steer', title: '流式追加与即时打断', description: 'AI 工作时可排队补充要求、快进打断立即发送，或开启旁路提问 (/btw)' },
-      { id: 'conversational-ui', title: '对话式自定义界面', description: '随时用自然语言让 AI 切换极简/标准/专业模式、开关任意模块、调整右上角按钮风格与阅读宽度，实时生效无需刷新' },
-      { id: 'self-evolving-ux', title: '本机行为洞察与主动优化', description: '在本机零隐私泄露地记录界面交互频次与摩擦信号，定期由 AI 主动提出个性化界面优化与功能发现建议' },
-      { id: 'collaborative-memory', title: '跨端去中心化共享记忆与定时蒸馏', description: '定时自动蒸馏近期对话与用户高频提问，并通过内容寻址 Markdown 卡片与可插拔 MCP/Sync 协议在多电脑与 Claude/Codex/Antigravity 间共享协作记忆，全部开关可自由控制' },
+      { id: 'multi-runtime', title: '多 AI 服务与跨电脑运行', description: '可按对话或定时任务独立固定 Claude / Codex / Antigravity 及远程电脑 CLI' },
+      { id: 'pluggable-ui', title: '全界面可插拔槽位与 AI 实时定制', description: '20 个控件可在输入栏、+ 菜单、顶栏与折叠菜单间按桌面/手机独立移动排序，AI 经 MCP 毫秒级同步并支持 30 步撤销' },
+      { id: 'reader', title: '内置多格式阅读器与交互沙箱', description: '直接在线阅读 PDF、Office、CSV/表格、代码、HTML 沙箱与音视频' },
+      { id: 'collaborative-memory', title: '跨端去中心化共享记忆与定时蒸馏', description: '跨设备与多 AI 厂商共享协作记忆，支持历史回滚与冲突解决' },
     ],
     runtimes: runtimes.map((r) => ({ id: r.id, name: r.name, provider: r.provider, available: r.available })),
     uiConfig: cfgNorm,
     options: {
-      presets: UI_PRESET_IDS,
-      topbarStyles: TOPBAR_STYLES,
-      topbarTools: TOPBAR_TOOLS,
-      densities: DENSITIES,
-      chatWidths: CHAT_WIDTHS,
-      centerLayouts: CENTER_LAYOUTS,
-      centerTabs: CENTER_TABS,
+      presets: UI_PRESET_IDS, surfaces: SURFACE_IDS, slots: SLOT_DEFS.map((s) => s.id),
+      topbarStyles: TOPBAR_STYLES, topbarTools: TOPBAR_TOOLS, densities: DENSITIES,
+      chatWidths: CHAT_WIDTHS, centerLayouts: CENTER_LAYOUTS, centerTabs: CENTER_TABS,
     },
   };
 }
 
-/* ---------------- MCP tools for conversational UI customization ---------------- */
-
-export const UI_TOOLS = [
-  {
-    name: 'get_platform_capabilities',
-    description: '查询 MambaBot 平台当前服务器已启用的真实功能清单、可选界面预设（simple 极简对话 / standard 标准工作台 / pro 专业极客）、全部可开关模块及当前界面配置。用户询问“平台有什么功能”“能怎么自定义界面”时优先调用。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'get_ui_config',
-    description: '读取用户当前的 MambaBot 界面布局与功能模块配置（预设、右上角工具栏折叠/图标/文字风格、模块开关、密度、对话宽度、侧边栏与输入栏显示项等）。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'update_ui_config',
-    description: '按用户意愿修改 MambaBot 界面布局与功能开关（只传需要改动的字段），修改后立即保存并实时推送到已打开的网页生效（无需刷新）。可先选 preset（simple/standard/pro）再叠加局部微调，也可单独开关任意模块（如关闭 todos/daily/terminal/browser/side/tasks/monitor，或把 topbar.style 设为 collapsed/icons/labeled、把常用工具 pin 到右上角、调整 chat.width / density 等）。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        preset: { type: 'string', enum: UI_PRESET_IDS, description: '一键应用预设：simple=极简对话，standard=标准工作台，pro=专业极客' },
-        density: { type: 'string', enum: DENSITIES, description: '界面密度：compact 紧凑 / comfortable 舒适 / spacious 宽松' },
-        topbar: {
-          type: 'object',
-          properties: {
-            style: { type: 'string', enum: TOPBAR_STYLES, description: '右上角工具栏风格：collapsed 折叠成一个按钮 / icons 纯图标悬停显字 / labeled 图标+文字' },
-            pinned: { type: 'array', items: { type: 'string', enum: TOPBAR_TOOLS }, description: '常驻右上角的面板 id（files/terminal/browser/side）' },
-          },
-          additionalProperties: false,
-        },
-        modules: {
-          type: 'object',
-          description: '按模块开关显示与入口（true 开启 / false 隐藏）',
-          properties: Object.fromEntries(MODULE_IDS.map((id) => [id, { type: 'boolean' }])),
-          additionalProperties: false,
-        },
-        center: {
-          type: 'object',
-          properties: {
-            layout: { type: 'string', enum: CENTER_LAYOUTS, description: '工作台布局：auto 按设备自动 / wide 桌面双栏 / compact 单手紧凑' },
-            defaultTab: { type: 'string', enum: CENTER_TABS, description: '默认打开的标签：auto / daily / todos' },
-            order: { type: 'array', items: { type: 'string', enum: CENTER_ORDER_IDS }, description: '工作台模块顺序' },
-          },
-          additionalProperties: false,
-        },
-        sidebar: {
-          type: 'object',
-          properties: {
-            defaultCollapsed: { type: 'boolean', description: '桌面端默认收起侧边栏' },
-            showProjects: { type: 'boolean', description: '显示侧边栏项目分组' },
-            showSearch: { type: 'boolean', description: '显示侧边栏搜索框' },
-          },
-          additionalProperties: false,
-        },
-        composer: {
-          type: 'object',
-          properties: {
-            showPermChip: { type: 'boolean', description: '输入栏显示权限模式徽章' },
-            showModelLabel: { type: 'boolean', description: '输入栏显示当前模型与推理强度' },
-            showHint: { oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['auto'] }], description: '输入框下方快捷键提示：auto(随成熟度自动退隐) / true / false' },
-            showStarters: { oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['auto'] }], description: '新对话空白页引导胶囊：auto(随成熟度自动退隐) / true / false' },
-          },
-          additionalProperties: false,
-        },
-        guidance: {
-          type: 'object',
-          properties: {
-            mode: { type: 'string', enum: GUIDANCE_MODES, description: '引导退隐策略：auto 自动随使用周期退隐 / always 始终显示引导 / quiet 始终极简无打扰' },
-            stageOverride: { oneOf: [{ type: 'null' }, { type: 'string', enum: LIFECYCLE_STAGES }], description: '可选：手动锁定成熟度阶段（onboarding/familiar/veteran 或 null 自动）' },
-          },
-          additionalProperties: false,
-        },
-        chat: {
-          type: 'object',
-          properties: {
-            width: { type: 'string', enum: CHAT_WIDTHS, description: '对话阅读宽度：narrow / normal / wide / full' },
-            showTimestamps: { type: 'boolean', description: '显示消息时间戳' },
-            showModelBadge: { type: 'boolean', description: '回复下方显示模型角标' },
-            showToolDetails: { type: 'boolean', description: '显示工具调用步骤折叠区' },
-          },
-          additionalProperties: false,
-        },
-        telemetry: {
-          type: 'object',
-          properties: {
-            enabled: { type: 'boolean', description: '是否在本机记录零 PII 界面交互行为用于 AI 优化建议' },
-            proactiveDays: { type: 'integer', enum: PROACTIVE_DAYS_OPTIONS, description: '主动提醒优化周期（天）：0=仅手动，1/3/7/14' },
-          },
-          additionalProperties: false,
-        },
-        memory: {
-          type: 'object',
-          properties: {
-            enabled: { type: 'boolean', description: '是否开启共享协作记忆与对话蒸馏中心（默认开启）' },
-            autoInject: { type: 'boolean', description: '是否在每次对话自动注入精炼核心记忆索引' },
-            autoDistill: { type: 'boolean', description: '是否定时自动蒸馏近期对话与用户问题' },
-            distillDays: { type: 'integer', enum: DISTILL_DAYS_OPTIONS, description: '定时蒸馏周期（天）：0=仅手动，1/3/7/14' },
-            shareAcrossAgents: { type: 'boolean', description: '是否在 Claude / Codex / Antigravity 之间自动共享记忆' },
-            remoteSync: { type: 'boolean', description: '是否允许外部电脑/CLI 通过可吊销令牌快速插拔接入' },
-          },
-          additionalProperties: false,
-        },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'reset_ui_config',
-    description: '将 MambaBot 界面配置恢复为默认（标准工作台），并立即同步到网页端。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-];
-
-export const UI_TOOL_NAMES = new Set(UI_TOOLS.map((t) => t.name));
-
-export async function uiToolCall(adapter, name, args = {}) {
-  switch (name) {
-    case 'get_platform_capabilities':
-      return adapter.capabilities();
-    case 'get_ui_config':
-      return { uiConfig: adapter.get(), presets: Object.values(PRESET_META) };
-    case 'update_ui_config':
-      return { uiConfig: await adapter.update(args || {}), appliedLive: true };
-    case 'reset_ui_config':
-      return { uiConfig: await adapter.reset(), appliedLive: true };
-    default:
-      throw new Error(`未知工具 ${name}`);
-  }
-}
-
-/** Coordinates persisted <dataDir>/ui-config.json & local behavior telemetry with live SSE broadcasts. */
+/** Coordinates persisted ui-config.json (versioned v2 envelope), 30-step undo history & live SSE. */
 export async function createUiAdapter({ cfg, store = null, runtimeList, events, version = '' }) {
   const file = join(cfg.dataDir, 'ui-config.json');
-  let current = normalizeUiConfig(await readJson(file, null));
+  const historyFile = join(cfg.dataDir, 'ui-config-history.json');
+  const rawDisk = await readJson(file, null);
+  const isV2 = isObj(rawDisk) && rawDisk.schemaVersion === 2 && isObj(rawDisk.config);
+  let epoch = (isV2 && typeof rawDisk.epoch === 'string' && rawDisk.epoch) || crypto.randomBytes(6).toString('hex');
+  let rev = isV2 && Number.isInteger(rawDisk.rev) && rawDisk.rev >= 1 ? rawDisk.rev : 1;
+  let lastMutation = isV2 ? { actor: rawDisk.updatedBy || 'system', reason: rawDisk.lastReason || '' } : null;
+  let current = normalizeUiConfig(isV2 ? rawDisk.config : rawDisk);
+  const rawHist = await readJson(historyFile, []);
+  let historyList = Array.isArray(rawHist) ? rawHist.slice(-MAX_HISTORY) : [];
+
   const behaviorStore = new BehaviorStore(cfg.dataDir);
   await behaviorStore.load();
-  const serverFeatures = () => ({ browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false });
+  const serverFeatures = () => ({ browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl) || cfg.localPlanner !== false, monitor: cfg.monitorEnabled !== false });
   const lifecycle = () => behaviorStore.lifecycle({ store, uiConfig: current });
   let writeChain = Promise.resolve();
-  const save = (nextUi) => {
-    current = nextUi;
-    events?.emit('ui', { uiConfig: current, lifecycle: lifecycle() });
-    const snapshot = clone(current);
-    writeChain = writeChain.catch(() => {}).then(() => writeJsonAtomic(file, snapshot));
-    return writeChain.then(() => snapshot);
+
+  const meta = () => ({ epoch, rev, canUndo: historyList.length > 0, undoDepth: historyList.length });
+  const checkRev = (expectedRev) => {
+    if (expectedRev !== undefined && expectedRev !== null && Number(expectedRev) !== rev) {
+      throw new UiConfigError(409, `配置版本冲突：期望 rev=${expectedRev}，当前为 rev=${rev}`, {
+        code: 'REV_CONFLICT', expectedRev: Number(expectedRev), currentRev: rev, lastMutation,
+      });
+    }
   };
+
+  const commit = (nextUi, { actor = 'owner', reason = '', affectedSurfaces = [...SURFACE_IDS], diffSlots = [], clientMutationId = null, recordHistory = true } = {}) => {
+    const prevRev = rev;
+    const prevConfig = clone(current);
+    const shortReason = String(reason || '').trim().slice(0, 60);
+    if (recordHistory && !sameJson(prevConfig, nextUi)) {
+      historyList.push({
+        rev: prevRev, at: new Date().toISOString(), actor, reason: shortReason,
+        affectedSurfaces, diffSlots, config: prevConfig,
+      });
+      if (historyList.length > MAX_HISTORY) historyList = historyList.slice(-MAX_HISTORY);
+    }
+    current = nextUi;
+    rev += 1;
+    lastMutation = { actor, reason: shortReason };
+    const snapshot = clone(current);
+    const envelope = {
+      schemaVersion: 2, epoch, rev, updatedAt: new Date().toISOString(),
+      updatedBy: actor, lastReason: shortReason, config: snapshot,
+    };
+    const histSnap = clone(historyList);
+    events?.emit('ui', {
+      uiConfig: snapshot, ...meta(), prevRev, lifecycle: lifecycle(), init: false,
+      mutation: { actor, reason: shortReason, affectedSurfaces, diffSlots, prevRev, clientMutationId },
+    });
+    writeChain = writeChain.catch(() => {}).then(async () => {
+      await writeJsonAtomic(file, envelope);
+      await writeJsonAtomic(historyFile, histSnap);
+    });
+    return writeChain.then(() => ({ snapshot, prevRev }));
+  };
+
   const behavior = {
     ingest: async (batch) => {
       if (current.telemetry?.enabled === false) return 0;
@@ -540,16 +425,106 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
       events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
     },
   };
+
   return {
     get: () => clone(current),
+    meta,
     lifecycle,
-    update: (patch) => { behaviorStore.recordCustomizedUi(); return save(mergeUiConfig(current, patch)); },
-    reset: () => save(defaultUiConfig()),
+    history: (limit = 30) => historyList.slice(-Math.max(1, Math.min(MAX_HISTORY, Number(limit) || 30))).reverse()
+      .map(({ rev: r, at, actor, reason, affectedSurfaces, diffSlots }) => ({ rev: r, at, actor, reason, affectedSurfaces, diffSlots })),
+    update: async (patch, opts = {}) => {
+      checkRev(opts.expectedRev);
+      const next = mergeUiConfig(current, patch);
+      const diffSlots = diffLayoutSlots(current.layout, next.layout);
+      behaviorStore.recordCustomizedUi();
+      const { snapshot } = await commit(next, { ...opts, diffSlots });
+      return snapshot;
+    },
+    updateWithMeta: async (patch, { actor = 'ai', reason = '', expectedRev, dryRun = false, clientMutationId = null } = {}) => {
+      checkRev(expectedRev);
+      const next = mergeUiConfig(current, patch);
+      const diffSlots = diffLayoutSlots(current.layout, next.layout);
+      if (dryRun) {
+        return { ok: true, appliedLive: false, dryRun: true, ...meta(), uiConfig: next, effectiveSlots: effectiveSlotsSummary(next.layout), diffSlots };
+      }
+      behaviorStore.recordCustomizedUi();
+      const { snapshot, prevRev } = await commit(next, { actor, reason: reason || '已更新界面配置', diffSlots, clientMutationId });
+      return { ok: true, appliedLive: true, dryRun: false, ...meta(), prevRev, actor, reason: reason || '已更新界面配置', uiConfig: snapshot, effectiveSlots: effectiveSlotsSummary(snapshot.layout), diffSlots };
+    },
+    editLayout: async (params = {}, { actor = 'owner', clientMutationId = null } = {}) => {
+      checkRev(params.expectedRev);
+      let res;
+      try {
+        res = applyLayoutOps(current, {
+          ops: params.ops, surface: params.surface || 'both',
+          autoEnableModule: params.autoEnableModule !== false, serverFeatures: serverFeatures(),
+        });
+      } catch (err) {
+        throw wrapErr(err);
+      }
+      res.nextConfig.preset = detectPreset(res.nextConfig);
+      if (params.dryRun) {
+        return {
+          ok: true, appliedLive: false, dryRun: true, ...meta(),
+          affectedSurfaces: res.affectedSurfaces, diff: res.diff, warnings: res.warnings,
+          effectiveSlots: effectiveSlotsSummary(res.nextConfig.layout), uiConfig: res.nextConfig,
+        };
+      }
+      behaviorStore.recordCustomizedUi();
+      const reason = String(params.reason || (actor === 'ai' ? 'AI 已调整界面布局' : '已调整界面布局')).trim().slice(0, 60);
+      const { snapshot, prevRev } = await commit(res.nextConfig, {
+        actor, reason, affectedSurfaces: res.affectedSurfaces, diffSlots: res.diffSlots, clientMutationId,
+      });
+      return {
+        ok: true, appliedLive: true, dryRun: false, ...meta(), prevRev, actor, reason,
+        affectedSurfaces: res.affectedSurfaces, diff: res.diff, warnings: res.warnings,
+        effectiveSlots: effectiveSlotsSummary(snapshot.layout), uiConfig: snapshot,
+      };
+    },
+    undo: async ({ steps = 1, targetRev = null, reason = '' } = {}, { actor = 'owner', clientMutationId = null } = {}) => {
+      if (!historyList.length) {
+        throw new UiConfigError(400, '当前没有可撤销的界面变更记录', { code: 'NOTHING_TO_UNDO' });
+      }
+      let idx = historyList.length - Math.max(1, Math.min(historyList.length, Number(steps) || 1));
+      if (targetRev !== null && targetRev !== undefined) {
+        const hit = historyList.findIndex((h) => h.rev === Number(targetRev));
+        if (hit < 0) throw new UiConfigError(404, `找不到可回滚的历史版本 rev=${targetRev}`, { code: 'REV_NOT_FOUND', targetRev });
+        idx = hit;
+      }
+      const target = historyList[idx];
+      const restored = normalizeUiConfig(target.config);
+      const diffSlots = diffLayoutSlots(current.layout, restored.layout);
+      historyList = historyList.slice(0, idx);
+      const label = reason || `已撤销至版本 #${target.rev}`;
+      const { snapshot, prevRev } = await commit(restored, { actor, reason: label, diffSlots, clientMutationId, recordHistory: false });
+      return { ok: true, appliedLive: true, ...meta(), prevRev, restoredRev: target.rev, reason: label, uiConfig: snapshot, effectiveSlots: effectiveSlotsSummary(snapshot.layout) };
+    },
+    reset: async (params = {}, { actor = 'owner', clientMutationId = null } = {}) => {
+      const scope = params?.scope || 'all';
+      const next = scope === 'all' ? defaultUiConfig() : clone(current);
+      if (scope === 'layout') {
+        next.layout = clone(DEFAULT_LAYOUTS[next.preset] || DEFAULT_LAYOUTS.standard);
+        syncLegacyProjections(next);
+        next.preset = detectPreset(next);
+      } else if (SURFACE_IDS.includes(scope)) {
+        next.layout[scope] = clone((DEFAULT_LAYOUTS[next.preset] || DEFAULT_LAYOUTS.standard)[scope]);
+        syncLegacyProjections(next);
+        next.preset = detectPreset(next);
+      }
+      const diffSlots = diffLayoutSlots(current.layout, next.layout);
+      const reason = String(params?.reason || (scope === 'all' ? '已恢复默认界面配置' : `已恢复${scope === 'touch' ? '手机端' : scope === 'desktop' ? '桌面端' : ''}默认布局`));
+      const { snapshot, prevRev } = await commit(next, { actor, reason, diffSlots, clientMutationId });
+      return scope === 'all' && !params?.scope && actor === 'owner'
+        ? snapshot
+        : { ok: true, appliedLive: true, ...meta(), prevRev, scope, reason, uiConfig: snapshot, effectiveSlots: effectiveSlotsSummary(snapshot.layout) };
+    },
     resetGuidance: async () => {
       await behaviorStore.resetGuidance();
-      return save(mergeUiConfig(current, { guidance: { mode: 'auto', stageOverride: 'onboarding' }, composer: { showHint: 'auto', showStarters: 'auto' } }));
+      const next = mergeUiConfig(current, { guidance: { mode: 'auto', stageOverride: 'onboarding' }, composer: { showHint: 'auto', showStarters: 'auto' } });
+      const { snapshot } = await commit(next, { actor: 'owner', reason: '已重置新手引导' });
+      return snapshot;
     },
-    capabilities: () => ({ ...buildPlatformCapabilities({ cfg, runtimes: runtimeList(), uiConfig: current, version }), lifecycle: lifecycle() }),
+    capabilities: () => ({ ...buildPlatformCapabilities({ cfg, runtimes: runtimeList(), uiConfig: current, version }), ...meta(), lifecycle: lifecycle() }),
     behavior,
   };
 }

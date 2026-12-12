@@ -1,30 +1,26 @@
-// 待办清单 tab of the user center. A todo has no date, deadline or reminder, so nothing in it ever
-// expires: it is open until it is done, and that is the only state shown. Open items keep the
-// owner's order (new ones on top, drag the handle to move one); done items fold away below and can
-// be reopened or cleared. Claude can read and add items too (assistant-tasks MCP, src/todos.js).
+// 待办清单 (Todos) L2 scannable list + L3 full detail/editor drill-down.
+// Every list item stays strictly clamped to 1-2 lines so long multi-paragraph notes never form a wall of text;
+// tapping any todo drills into L3 Detail for full reading, editing, priority, AI execution & task conversion.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { makeSortable } from './sortable.js';
+import { drillGroup, drillRow } from './drilldown.js';
 
 let ctx = null;
 let root = null;
 const ui = {};
-const st = { list: [], loaded: false, error: '', editing: null, menu: null, showDone: false, busy: new Set(), seq: 0, filter: '', prio: '' };
+const st = {
+  list: [], loaded: false, error: '', showDone: false, busy: new Set(), seq: 0,
+  filter: '', prio: '', sortMode: false, detailId: null,
+};
 
-function iconBtn(name, label, onClick, cls = 'icon-btn') {
-  const b = el('button', cls);
-  b.type = 'button';
-  b.setAttribute('aria-label', label);
-  b.title = label;
-  b.append(icon(name, 18));
-  b.addEventListener('click', onClick);
-  return b;
-}
+const PRIO_OPTS = [['low', '低优'], ['normal', '普通'], ['high', '高优']];
+const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 export function initTodos(c, node) {
   ctx = c;
   root = node;
-  // Built once: re-rendering the lists never disturbs what is being typed here.
+
   ui.form = el('form', 'td-add');
   ui.form.noValidate = true;
   ui.input = el('input');
@@ -38,10 +34,12 @@ export function initTodos(c, node) {
   ui.add.type = 'submit';
   ui.form.append(ui.input, ui.add);
   ui.form.addEventListener('submit', (e) => { e.preventDefault(); add(); });
+
   ui.filterBar = el('div', 'td-filter-bar');
   ui.filterIn = el('input');
   ui.filterIn.type = 'search';
   ui.filterIn.placeholder = '筛选待办…';
+  ui.filterIn.setAttribute('aria-label', '筛选待办');
   ui.filterIn.addEventListener('input', () => { st.filter = ui.filterIn.value; render(); });
   ui.prioBtn = el('button', 'btn btn-ghost btn-sm', '仅高优');
   ui.prioBtn.type = 'button';
@@ -51,13 +49,25 @@ export function initTodos(c, node) {
     ui.prioBtn.setAttribute('aria-pressed', String(st.prio === 'high'));
     render();
   });
-  ui.filterBar.append(ui.filterIn, ui.prioBtn);
+  ui.sortBtn = el('button', 'btn btn-ghost btn-sm td-sort-toggle', '排序');
+  ui.sortBtn.type = 'button';
+  ui.sortBtn.setAttribute('aria-pressed', 'false');
+  ui.sortBtn.addEventListener('click', () => {
+    st.sortMode = !st.sortMode;
+    ui.sortBtn.setAttribute('aria-pressed', String(st.sortMode));
+    ui.sortBtn.textContent = st.sortMode ? '完成排序' : '排序';
+    root.classList.toggle('td-sorting-mode', st.sortMode);
+    render();
+  });
+  ui.filterBar.append(ui.filterIn, ui.prioBtn, ui.sortBtn);
+
   ui.error = el('p', 'sheet-error');
   ui.error.hidden = true;
   ui.open = el('ul', 'td-list');
   ui.open.setAttribute('aria-label', '未完成');
   ui.empty = el('div', 'uc-empty td-empty');
-  ui.empty.append(icon('todo', 28), el('p', 'uc-empty-title', '没有未完成的待办'), el('p', 'uc-empty-text', '待办不设截止时间，做完勾掉就好。'));
+  ui.empty.append(icon('todo', 28), el('p', 'uc-empty-title', '没有未完成的待办'), el('p', 'uc-empty-text', '待办不设截止时间，点进任意一条可查看完整备注或交给 AI 执行。'));
+
   ui.doneHead = el('div', 'td-done-head');
   ui.doneToggle = el('button', 'td-done-toggle');
   ui.doneToggle.type = 'button';
@@ -66,9 +76,11 @@ export function initTodos(c, node) {
   ui.clear.type = 'button';
   ui.clear.addEventListener('click', clearDone);
   ui.doneHead.append(ui.doneToggle, ui.clear);
+
   ui.done = el('ul', 'td-list td-done');
   ui.done.setAttribute('aria-label', '已完成');
   root.append(ui.form, ui.filterBar, ui.error, ui.open, ui.empty, ui.doneHead, ui.done);
+
   makeSortable(root, {
     handle: '.td-grip',
     scroller: root.closest('.sheet-body'),
@@ -101,9 +113,8 @@ function apply(d) {
   ctx.setCount('todos', open ? String(open) : '');
 }
 
-/** One change on the server; the list it answers with replaces ours. */
 async function change(path, opts, { key = null, after } = {}) {
-  st.seq += 1; // an older load must not overwrite this answer
+  st.seq += 1;
   if (key) st.busy.add(key);
   render();
   try {
@@ -134,10 +145,9 @@ async function add() {
 
 function toggle(t, li) {
   if (st.busy.has(t.id)) return;
-  // Let the tick show for a moment before the item moves to the other list.
-  li.classList.add('ticking');
-  li.querySelector('.td-check')?.setAttribute('aria-checked', String(!t.done));
-  setTimeout(() => change(`/api/todos/${t.id}`, { method: 'PATCH', body: { done: !t.done } }, { key: t.id }), t.done ? 0 : 280);
+  li?.classList.add('ticking');
+  li?.querySelector('.td-check')?.setAttribute('aria-checked', String(!t.done));
+  setTimeout(() => change(`/api/todos/${t.id}`, { method: 'PATCH', body: { done: !t.done } }, { key: t.id }), t.done ? 0 : 240);
 }
 
 function saveOrder(ids) {
@@ -146,9 +156,10 @@ function saveOrder(ids) {
   change('/api/todos/order', { method: 'PUT', body: { ids } });
 }
 
-async function remove(t) {
+async function remove(t, fromDetail = false) {
   if (!(await ctx.confirm('删除这条待办？', t.text, '删除', true))) return;
-  change(`/api/todos/${t.id}`, { method: 'DELETE' }, { key: t.id });
+  const ok = await change(`/api/todos/${t.id}`, { method: 'DELETE' }, { key: t.id });
+  if (ok && fromDetail) ctx.popDetail?.();
 }
 
 async function clearDone() {
@@ -157,60 +168,146 @@ async function clearDone() {
   change('/api/todos/clear-done', { method: 'POST', body: {} });
 }
 
-function saveEdit(t, text, note) {
-  const body = {};
-  if (text.trim() !== t.text) body.text = text;
-  if (note.trim() !== (t.note || '')) body.note = note;
-  st.editing = null;
-  if (!Object.keys(body).length) { render(); return; }
-  change(`/api/todos/${t.id}`, { method: 'PATCH', body }, { key: t.id });
+/* ---------------- L3 Detail & Edit View ---------------- */
+
+function openTodoDetail(t) {
+  st.detailId = t.id;
+  ctx.pushDetail?.({
+    title: '待办详情',
+    backLabel: '待办清单',
+    onPop: () => { st.detailId = null; },
+    render: () => buildDetailView(t.id),
+  });
 }
 
-/* ---------------- rendering ---------------- */
+function buildDetailView(todoId) {
+  const t = st.list.find((x) => x.id === todoId);
+  const wrap = el('div', 'dd-detail td-detail-view');
+  if (!t) {
+    wrap.append(el('p', 'sheet-muted', '这条待办已不存在。'));
+    return wrap;
+  }
 
-function editor(t) {
-  const form = el('form', 'td-edit');
+  let curPrio = t.priority || 'normal';
+  const form = el('form', 'dd-detail-card td-detail-form');
   form.noValidate = true;
-  const text = el('input');
-  text.type = 'text';
-  text.maxLength = 500;
-  text.value = t.text;
-  text.setAttribute('aria-label', '待办内容');
-  const note = el('textarea', 'td-edit-note');
-  note.rows = 2;
-  note.maxLength = 4000;
-  note.placeholder = '备注（可选）';
-  note.value = t.note || '';
-  note.setAttribute('aria-label', '备注');
-  const actions = el('div', 'td-edit-actions');
-  const del = el('button', 'btn btn-ghost btn-sm td-del', '删除');
-  del.type = 'button';
-  del.addEventListener('click', () => { st.editing = null; remove(t); });
-  const cancel = el('button', 'btn btn-ghost btn-sm', '取消');
-  cancel.type = 'button';
-  cancel.addEventListener('click', () => { st.editing = null; render(); });
-  const save = el('button', 'btn btn-primary btn-sm', '保存');
-  save.type = 'submit';
-  actions.append(del, el('span', 'td-edit-gap'), cancel, save);
-  form.append(text, note, actions);
-  form.addEventListener('submit', (e) => {
+
+  const titleLab = el('label', 'field-label', '待办标题');
+  const titleIn = el('input');
+  titleIn.type = 'text';
+  titleIn.maxLength = 500;
+  titleIn.value = t.text || '';
+  titleIn.required = true;
+
+  const prioWrap = el('div', 'ui-field');
+  prioWrap.append(el('span', 'field-label', '优先级'));
+  const seg = el('div', 'seg');
+  seg.setAttribute('role', 'radiogroup');
+  seg.setAttribute('aria-label', '待办优先级');
+  for (const [val, label] of PRIO_OPTS) {
+    const b = el('button', '', label);
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(curPrio === val));
+    b.addEventListener('click', () => {
+      curPrio = val;
+      for (const btn of seg.children) btn.setAttribute('aria-checked', String(btn === b));
+    });
+    seg.append(b);
+  }
+  prioWrap.append(seg);
+
+  const noteLab = el('label', 'field-label', '详细备注');
+  const noteIn = el('textarea', 'td-edit-note td-detail-note');
+  noteIn.rows = Math.min(14, Math.max(5, String(t.note || '').split('\n').length + 2));
+  noteIn.maxLength = 4000;
+  noteIn.placeholder = '补充背景、步骤、拆解清单或链接…';
+  noteIn.value = t.note || '';
+
+  const meta = el('div', 'dd-detail-meta');
+  meta.append(el('span', '', t.done ? '状态：已完成' : '状态：进行中'));
+  if (t.by === 'claude') meta.append(el('span', '', '来源：AI 记录'));
+  if (t.createdAt) meta.append(el('span', '', `创建于 ${String(t.createdAt).slice(0, 10)}`));
+
+  const acts = el('div', 'dd-detail-acts');
+  const saveBtn = el('button', 'btn btn-primary btn-sm', '保存修改');
+  saveBtn.type = 'submit';
+  const doneBtn = el('button', 'btn btn-ghost btn-sm', t.done ? '标为未完成' : '标为已完成');
+  doneBtn.type = 'button';
+  doneBtn.addEventListener('click', async () => {
+    doneBtn.disabled = true;
+    const ok = await change(`/api/todos/${t.id}`, { method: 'PATCH', body: { done: !t.done } }, { key: t.id });
+    if (ok) ctx.popDetail?.();
+    else doneBtn.disabled = false;
+  });
+  acts.append(saveBtn, doneBtn);
+
+  form.append(titleLab, titleIn, prioWrap, noteLab, noteIn, meta, acts);
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!text.value.trim()) { text.focus(); return; }
-    saveEdit(t, text.value, note.value);
+    const nextText = titleIn.value.trim();
+    if (!nextText) { titleIn.focus(); return; }
+    saveBtn.disabled = true;
+    const body = {};
+    if (nextText !== t.text) body.text = nextText;
+    if (noteIn.value.trim() !== (t.note || '').trim()) body.note = noteIn.value.trim();
+    if (curPrio !== (t.priority || 'normal')) body.priority = curPrio;
+    if (!Object.keys(body).length) {
+      ctx.flash('没有改动', 'ok');
+      saveBtn.disabled = false;
+      return;
+    }
+    const ok = await change(`/api/todos/${t.id}`, { method: 'PATCH', body }, { key: t.id });
+    saveBtn.disabled = false;
+    if (ok) { ctx.flash('已保存待办', 'ok'); ctx.popDetail?.(); }
   });
-  // Esc leaves the editor, not the whole sheet.
-  form.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); st.editing = null; render(); }
-    if (e.key === 'Enter' && e.target === note && (e.ctrlKey || e.metaKey)) form.requestSubmit();
-  });
-  requestAnimationFrame(() => { if (text.isConnected) { text.focus(); text.setSelectionRange(text.value.length, text.value.length); } });
-  return form;
+  wrap.append(form);
+
+  // Action directory group
+  const actionRows = [];
+  if (!t.done) {
+    actionRows.push(
+      drillRow({
+        iconName: 'sparkles',
+        title: '交给 AI 执行',
+        subtitle: '把标题与完整备注带入新对话，直接开始推进',
+        onClick: () => ctx.runTodoWithAi?.(t),
+      }),
+      drillRow({
+        iconName: 'clock',
+        title: '转为定时任务',
+        subtitle: '为这条待办配置定时自动执行计划',
+        onClick: () => ctx.todoToTask?.(t),
+      }),
+    );
+  }
+  const linkedId = t.sourceConvId || t.linkedConvIds?.[t.linkedConvIds.length - 1];
+  if (linkedId) {
+    actionRows.push(drillRow({
+      iconName: 'message',
+      title: '查看关联对话',
+      subtitle: '跳转到记录或讨论这条待办的原对话',
+      onClick: () => ctx.openConversation?.(linkedId),
+    }));
+  }
+  actionRows.push(drillRow({
+    iconName: 'trash',
+    title: '删除这条待办',
+    cls: 'td-danger-row',
+    chevron: false,
+    onClick: () => remove(t, true),
+  }));
+  wrap.append(drillGroup('快捷操作', actionRows));
+  return wrap;
 }
+
+/* ---------------- L2 Scannable List Item ---------------- */
 
 function item(t) {
   const busy = st.busy.has(t.id);
-  const li = el('li', `td-item${t.done ? ' done' : ''}${busy ? ' busy' : ''}`);
+  const li = el('li', `td-item dd-td-item${t.done ? ' done' : ''}${busy ? ' busy' : ''}`);
   if (!t.done) li.dataset.sortId = t.id;
+
   const check = el('button', 'td-check');
   check.type = 'button';
   check.setAttribute('role', 'checkbox');
@@ -218,52 +315,32 @@ function item(t) {
   check.setAttribute('aria-label', `${t.done ? '标为未完成' : '完成'}：${t.text}`);
   check.append(icon('check', 14));
   check.disabled = busy;
-  check.addEventListener('click', () => toggle(t, li));
-  li.append(check);
-  if (st.editing === t.id) {
-    st.menu = null;
-    li.classList.add('editing');
-    li.append(editor(t));
-    return li;
-  }
-  const main = el('div', 'td-main');
-  // Tapping the text opens the editor (on touch screens the only way in; it also deletes).
-  const text = el('button', 'td-text', t.text);
-  text.type = 'button';
-  text.title = '编辑';
-  text.addEventListener('click', () => { st.editing = t.id; render(); });
-  if (t.priority === 'high') main.append(el('span', 'td-prio-high', '高优'));
-  main.append(text);
-  if (t.note) main.append(el('p', 'td-note', t.note));
-  if (t.by === 'claude') main.append(el('span', 'td-by', 'AI 记的'));
-  if (t.sourceConvId || t.linkedConvIds?.length) {
-    const cid = t.sourceConvId || t.linkedConvIds[t.linkedConvIds.length - 1];
-    const lnk = el('button', 'link-btn', '查看关联对话');
-    lnk.type = 'button';
-    lnk.addEventListener('click', () => ctx.openConversation?.(cid));
-    main.append(lnk);
-  }
-  // With a mouse, 编辑 / 交给 AI / 删除 appear on hover. On a touch screen (no hover) a visible ··· shows them.
-  const actions = el('div', 'td-actions');
-  const menuOpen = st.menu === t.id;
-  if (menuOpen) li.classList.add('menu-open');
-  const more = iconBtn('more', menuOpen ? '收起操作' : '更多操作', () => { st.menu = menuOpen ? null : t.id; render(); }, 'icon-btn td-more');
-  more.setAttribute('aria-expanded', String(menuOpen));
-  actions.append(
-    more,
-    ...(!t.done ? [
-      iconBtn('sparkles', '交给 AI 执行', () => { st.menu = null; ctx.runTodoWithAi?.(t); }, 'icon-btn td-act'),
-      iconBtn('clock', '转为定时任务', () => { st.menu = null; ctx.todoToTask?.(t); }, 'icon-btn td-act'),
-    ] : []),
-    iconBtn('pencil', '编辑', () => { st.editing = t.id; render(); }, 'icon-btn td-act'),
-    iconBtn('trash', '删除', () => { st.menu = null; remove(t); }, 'icon-btn td-act'),
-  );
-  li.append(main, actions);
-  // Only open items can be reordered; done ones have no handle and no empty column for it.
+  check.addEventListener('click', (e) => { e.stopPropagation(); toggle(t, li); });
+
+  const main = el('button', 'td-row-btn');
+  main.type = 'button';
+  main.addEventListener('click', () => openTodoDetail(t));
+
+  const body = el('span', 'td-row-body');
+  const head = el('span', 'td-row-head');
+  if (t.priority === 'high') head.append(el('span', 'dd-badge tone-danger', '高优'));
+  head.append(el('span', 'td-row-title', t.text));
+  body.append(head);
+
+  const preview = oneLine(t.note);
+  const metaBits = [];
+  if (t.by === 'claude') metaBits.push('AI 记的');
+  if (t.sourceConvId || t.linkedConvIds?.length) metaBits.push('有关联对话');
+  const subText = preview || metaBits.join(' · ');
+  if (subText) body.append(el('span', 'td-row-sub', preview && metaBits.length ? `${metaBits.join(' · ')} · ${preview}` : subText));
+
+  main.append(body, icon('chevron-right', 15));
+  li.append(check, main);
+
   if (!t.done) {
     const grip = el('span', 'td-grip');
     grip.title = '拖动排序';
-    grip.append(icon('grip', 18));
+    grip.append(icon('grip', 17));
     li.append(grip);
   }
   return li;
@@ -277,7 +354,8 @@ function render() {
   const match = (t) => (!q || `${t.text} ${t.note || ''}`.toLowerCase().includes(q)) && (!st.prio || t.priority === st.prio);
   const open = st.list.filter((t) => !t.done && match(t));
   const done = st.list.filter((t) => t.done && match(t));
-  if (ui.filterBar) ui.filterBar.hidden = st.list.length < 3 && !q && !st.prio;
+  if (ui.filterBar) ui.filterBar.hidden = st.list.length < 2 && !q && !st.prio;
+  if (ui.sortBtn) ui.sortBtn.hidden = open.length < 2;
   ui.open.replaceChildren(...open.map(item));
   ui.open.hidden = !open.length;
   ui.empty.hidden = !st.loaded || open.length > 0 || Boolean(st.error);

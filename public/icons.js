@@ -68,6 +68,8 @@ const PATHS = {
   message: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z'],
   'file-plus': ['M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z', 'M14 3v5h5', 'M12 11v6', 'M9 14h6'],
   archive: ['M3 6h18v4H3z', 'M5 10v10h14V10', 'M10 14h4'],
+  key: ['M15 7a4 4 0 1 0-3.87 5L4 19v2h3v-2h2v-2h2l1.13-1.13A4 4 0 0 0 15 7z', 'M15.5 7.5h.01'],
+  grid: ['M4 4h6v6H4z', 'M14 4h6v6h-6z', 'M4 14h6v6H4z', 'M14 14h6v6h-6z'],
 };
 
 const NS = 'http://www.w3.org/2000/svg';

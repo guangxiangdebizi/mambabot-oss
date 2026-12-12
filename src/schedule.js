@@ -6,7 +6,8 @@ import { TaskRunLog } from './task-runs.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
 import { PLANNER_TOOLS, PLANNER_TOOL_NAMES, plannerToolCall } from './local-planner.js';
 import { localDate } from './planner.js';
-import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-config.js';
+import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-mcp.js';
+import { UiConfigError } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
 import { MEMORY_TOOLS, MEMORY_TOOL_NAMES } from './memory-hub.js';
 import { DISTILL_TOOL } from './memory-distill.js';
@@ -536,7 +537,7 @@ export class TaskMcp {
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: TASK_SERVER, version: APP_VERSION },
-          instructions: '所有者在 assistant-web 网页里的定时任务、待办清单、界面布局配置与本机使用习惯洞察。定时任务用这些工具查看和修改，不要用 CronCreate 或系统 crontab；待办用 list_todos/add_todo/update_todo/delete_todo；查询平台功能或自定义界面用 get_platform_capabilities/get_ui_config/update_ui_config/reset_ui_config；查看本机行为习惯洞察与记录优化建议反馈用 get_behavior_insights/acknowledge_behavior_suggestion/clear_behavior_data。',
+          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion。',
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
@@ -549,7 +550,10 @@ export class TaskMcp {
           const out = await this.call(msg.params?.name, msg.params?.arguments || {}, runId);
           return [200, reply({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] })];
         } catch (err) {
-          return [200, reply({ content: [{ type: 'text', text: err.message }], isError: true })];
+          const text = err instanceof UiConfigError && err.extra?.code
+            ? JSON.stringify({ ok: false, message: err.message, ...err.extra }, null, 2)
+            : err.message;
+          return [200, reply({ content: [{ type: 'text', text }], isError: true })];
         }
       default: return [200, fail(-32601, `不支持的方法 ${msg.method}`)];
     }

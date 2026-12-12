@@ -3,6 +3,32 @@
 // 2. Expandable, searchable, copyable tool output viewer (eliminating the dead-end 2000-char slice).
 import { el } from './dom.js';
 
+export const TOOL_LABELS = {
+  Bash: '运行命令', commandExecution: '运行命令', Read: '读取文件', Write: '写入文件', Edit: '编辑文件',
+  MultiEdit: '编辑文件', fileChange: '修改文件', NotebookEdit: '编辑笔记本', Glob: '查找文件', Grep: '搜索内容',
+  WebFetch: '获取网页', WebSearch: '网络搜索', webSearch: '网络搜索', mcpToolCall: '调用工具', dynamicToolCall: '调用工具',
+  'mcp__assistant-media__show_file': '展示文件',
+  Agent: '子任务', Task: '子任务', TodoWrite: '更新待办', Skill: '使用技能', ToolSearch: '加载工具',
+};
+export const BROWSER_TOOLS = {
+  tabs: '标签页', navigate: '打开网页', snapshot: '读取页面结构', act: '操作页面', read: '读取页面', grep: '搜索页面',
+  screenshot: '页面截图', run: '浏览器脚本', wait: '等待页面', evaluate: '执行页面脚本', diff: '查看页面变化',
+  name_session: '命名浏览任务', windows: '浏览器窗口', tab_groups: '标签组', history: '浏览记录', credentials: '已保存密码',
+  download: '下载文件', upload: '上传文件', pdf: '保存为 PDF', request_human_help: '请求你协助', await_human_help: '等待你完成',
+  browser_profiles: '浏览器配置', browser_target: '选择浏览器', save_skill: '保存浏览技能', mark_skill_run: '记录技能运行',
+};
+const BROWSER_PREFIX = 'mcp__browseros-neo__';
+export const isShellTool = (name) => name === 'Bash' || name === 'commandExecution';
+export const toolLabel = (name) => {
+  if (TOOL_LABELS[name]) return TOOL_LABELS[name];
+  if (name?.startsWith(BROWSER_PREFIX)) return `浏览器 · ${BROWSER_TOOLS[name.slice(BROWSER_PREFIX.length)] || name.slice(BROWSER_PREFIX.length)}`;
+  return name?.startsWith('mcp__') ? name.split('__').slice(1).join(' · ') : name || '工具';
+};
+export const isHelpTool = (name) => name === `${BROWSER_PREFIX}request_human_help`;
+export const isQuietTool = (name) => name === `${BROWSER_PREFIX}await_human_help` || name === 'mcp__assistant-media__show_file';
+export const PATH_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+export const CHANGE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'fileChange', 'NotebookEdit', 'Bash', 'commandExecution']);
+
 const MAX_DIFF_LINES = 180;
 const OUTPUT_PREVIEW = 2000;
 

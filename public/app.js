@@ -18,7 +18,7 @@ import {
   closeTerminal, initTerminal, openTerminal, refreshTerminalClaude, setTerminalRoot, showClaudeCommand,
 } from './terminal.js';
 import {
-  exportMarkdown, initExtras, notify, openPlusMenu, openSettings, openShare, openStatus, openTasks, openUsage,
+  exportMarkdown, initExtras, notify, openSettings, openShare, openStatus, openTasks, openUsage,
 } from './extras.js';
 import { initResizers } from './resize.js';
 import { LatestRequest, mergeWindow } from './conversation-load.js';
@@ -34,7 +34,7 @@ import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, openCenter, refreshCenter } from './center.js';
 import {
   buildEmptyStarters, getLifecycle, getUiConfig, initUiPrefs, onLifecycleChange, onUiConfigChange,
-  startAppEvents, stopAppEvents, syncTopbarTools,
+  startAppEvents, stopAppEvents,
 } from './ui-prefs.js';
 import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights } from './behavior.js';
 import { initMemory, openMemory, refreshMemoryIfOpen } from './memory.js';
@@ -51,9 +51,16 @@ import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
 } from './steer.js';
-import { buildDiffNode, buildToolOutputNode, extractDiff } from './tool-view.js';
-import { closeNotifyInbox, initNotifyInbox, onNotifyEvent } from './notify-ui.js';
-import { closeChatFind, handleMentionKey, initPalette, openChatFind, updateContextMeter } from './palette.js';
+import {
+  CHANGE_TOOLS, PATH_TOOLS, buildDiffNode, buildToolOutputNode, extractDiff,
+  isHelpTool, isQuietTool, isShellTool, toolLabel,
+} from './tool-view.js';
+import { closeNotifyInbox, initNotifyInbox, onNotifyEvent, openNotifyInbox } from './notify-ui.js';
+import { closeChatFind, handleMentionKey, initPalette, openChatFind } from './palette.js';
+import { closePops, handleMenuBackKey, initPopoverUi, openMenu, openPop, positionPop, toast } from './popover-ui.js';
+import { createContextRing, formatContextLabels, getContextMeter, openContextPopover, setContextMeter } from './context-meter.js';
+import { initSlotRenderer, openPlusMenu, scheduleSlotsRender } from './slot-renderer.js';
+import { registerWidgetRunners, setFactsProvider } from './widget-registry.js';
 import { createChatActions } from './chat-actions.js';
 import { galleryOf, initImageViewer, openViewer } from './reader-lightbox.js';
 import { onTasksEvent } from './tasks.js';
@@ -76,7 +83,7 @@ const ui = {
   modelBtn: $('model-btn'), modelBtnName: $('model-btn-name'), modelBtnEffort: $('model-btn-effort'),
   convMenuBtn: $('conv-menu-btn'), banner: $('banner'), scroller: $('scroller'), messages: $('messages'),
   jump: $('jump'), composer: $('composer'), attachList: $('attach-list'), input: $('input'),
-  attachBtn: $('attach-btn'), fileInput: $('file-input'), composerModel: $('composer-model'), send: $('send'),
+  attachBtn: $('attach-btn'), fileInput: $('file-input'), send: $('send'),
   stop: $('stop'), steerBtn: $('steer-btn'), composerError: $('composer-error'), composerHint: $('composer-hint'), modelPop: $('model-pop'), modelList: $('model-list'),
   runtimeBox: $('runtime-box'), runtimeList: $('runtime-list'), runtimeNote: $('runtime-note'),
   modelMore: $('model-more'), modelListMore: $('model-list-more'), modelRefresh: $('model-refresh'),
@@ -91,39 +98,12 @@ const ui = {
   askMode: $('ask-mode'),
 };
 
-const TOOL_LABELS = {
-  Bash: '运行命令', commandExecution: '运行命令', Read: '读取文件', Write: '写入文件', Edit: '编辑文件',
-  MultiEdit: '编辑文件', fileChange: '修改文件', NotebookEdit: '编辑笔记本', Glob: '查找文件', Grep: '搜索内容',
-  WebFetch: '获取网页', WebSearch: '网络搜索', webSearch: '网络搜索', mcpToolCall: '调用工具', dynamicToolCall: '调用工具',
-  'mcp__assistant-media__show_file': '展示文件',
-  Agent: '子任务', Task: '子任务', TodoWrite: '更新待办', Skill: '使用技能', ToolSearch: '加载工具',
-};
-const isShellTool = (name) => name === 'Bash' || name === 'commandExecution';
-const BROWSER_TOOLS = {
-  tabs: '标签页', navigate: '打开网页', snapshot: '读取页面结构', act: '操作页面', read: '读取页面', grep: '搜索页面',
-  screenshot: '页面截图', run: '浏览器脚本', wait: '等待页面', evaluate: '执行页面脚本', diff: '查看页面变化',
-  name_session: '命名浏览任务', windows: '浏览器窗口', tab_groups: '标签组', history: '浏览记录', credentials: '已保存密码',
-  download: '下载文件', upload: '上传文件', pdf: '保存为 PDF', request_human_help: '请求你协助', await_human_help: '等待你完成',
-  browser_profiles: '浏览器配置', browser_target: '选择浏览器', save_skill: '保存浏览技能', mark_skill_run: '记录技能运行',
-};
-const BROWSER_PREFIX = 'mcp__browseros-neo__';
-const toolLabel = (name) => {
-  if (TOOL_LABELS[name]) return TOOL_LABELS[name];
-  if (name?.startsWith(BROWSER_PREFIX)) return `浏览器 · ${BROWSER_TOOLS[name.slice(BROWSER_PREFIX.length)] || name.slice(BROWSER_PREFIX.length)}`;
-  return name?.startsWith('mcp__') ? name.split('__').slice(1).join(' · ') : name || '工具';
-};
-const isHelpTool = (name) => name === `${BROWSER_PREFIX}request_human_help`;
-// Tools whose summary is a file path (clickable into the file panel), and those that may change files.
-const PATH_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const CHANGE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'fileChange', 'NotebookEdit', 'Bash', 'commandExecution']);
 // Inline code in a reply that looks like a file path: has a slash or a file extension, no spaces.
 const PATH_RE = /^(?:~\/|\.{1,2}\/|\/)?(?:[\w.\-\u4e00-\u9fff]+\/)*[\w\-\u4e00-\u9fff][\w.\-\u4e00-\u9fff]*(?:\.[A-Za-z][A-Za-z0-9]{0,7}|\/)$/;
 // A Windows path (D:\Projects\x.docx) can only be on one of the owner's computers.
 const WIN_PATH_RE = /^[A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n]*$/;
 const looksLikePath = (s) => s.length < 300 && ((PATH_RE.test(s) && (s.includes('/') || /\.[A-Za-z]/.test(s)) && !/^\d/.test(s))
   || (WIN_PATH_RE.test(s) && machines().length > 0));
-// The shown file itself appears in the reply, so its tool call needs no activity row.
-const isQuietTool = (name) => name === `${BROWSER_PREFIX}await_human_help` || name === 'mcp__assistant-media__show_file';
 
 const state = {
   conversations: [],
@@ -206,13 +186,6 @@ async function api(path, { method = 'GET', body, raw, headers = {}, signal, time
 }
 
 
-
-function toast(text) {
-  ui.toast.textContent = text;
-  ui.toast.hidden = false;
-  clearTimeout(toast.t);
-  toast.t = setTimeout(() => { ui.toast.hidden = true; }, 2200);
-}
 
 function announce(text) { ui.live.textContent = text; }
 
@@ -318,58 +291,16 @@ async function showApp() {
 
 initModelPicker({ state, ui, api, toast, announce, showBanner, isLive });
 
-/* ================= popovers ================= */
+/* ================= popovers (delegated to popover-ui.js) ================= */
 
-let popAnchor = null;
-function openPop(pop, anchor) {
-  closePops();
-  popAnchor = anchor;
-  pop.hidden = false;
-  ui.popScrim.hidden = false;
-  anchor.setAttribute('aria-expanded', 'true');
-  positionPop(pop, anchor);
-}
-function positionPop(pop, anchor) {
-  const r = anchor.getBoundingClientRect();
-  const w = pop.offsetWidth;
-  const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
-  pop.style.left = `${left}px`;
-  const below = r.bottom + 6;
-  const h = pop.offsetHeight;
-  pop.style.top = `${below + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : below}px`;
-}
-function closePops(restoreFocus = false) {
-  for (const pop of [ui.modelPop, ui.menuPop]) pop.hidden = true;
-  closeAccountMenu();
-  closeNotifyInbox();
-  ui.popScrim.hidden = true;
-  if (popAnchor) {
-    popAnchor.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) popAnchor.focus();
-  }
-  popAnchor = null;
-}
+initPopoverUi({ onClose: () => { closeAccountMenu(); closeNotifyInbox(); } });
 
-function openModelPop() {
+function openModelPop(anchor = ui.modelBtn) {
   renderModelPop();
-  openPop(ui.modelPop, ui.modelBtn);
+  openPop(ui.modelPop, anchor?.isConnected ? anchor : ui.modelBtn);
   (ui.modelPop.querySelector('[aria-checked="true"]') || ui.modelPop.querySelector('.model-opt'))?.focus();
   // Service states change (a check finishing after a restart, a computer coming online).
   loadModels();
-}
-
-function openMenu(anchor, items) {
-  ui.menuPop.replaceChildren();
-  for (const item of items) {
-    const b = el('button', `menu-item${item.danger ? ' danger' : ''}`);
-    b.type = 'button';
-    b.setAttribute('role', 'menuitem');
-    b.append(icon(item.icon, 18), el('span', '', item.label));
-    b.addEventListener('click', () => { closePops(); item.run(); });
-    ui.menuPop.append(b);
-  }
-  openPop(ui.menuPop, anchor);
-  ui.menuPop.querySelector('.menu-item')?.focus();
 }
 
 /* ================= projects ================= */
@@ -443,9 +374,11 @@ async function createProject() {
 
 function convMenu(anchor, id) {
   const c = findConv(id) || state.conv;
+  const m = state.conv?.id === id ? getContextMeter() : null;
+  const mLbl = formatContextLabels(m);
   openMenu(anchor, [
     { icon: 'share', label: '分享', run: () => openShare(id) },
-    { icon: 'gauge', label: '上下文与花费', run: () => openStatus(id) },
+    { icon: 'gauge', iconNode: createContextRing(m, { size: 18 }), label: '上下文与花费', badge: mLbl.short || '', badgeTone: mLbl.tone, run: () => openStatus(id) },
     { icon: 'undo', label: '文件快照与回滚', run: () => openGitPanel({ tab: 'checkpoints' }) },
     { icon: 'git-branch', label: '从此分叉为新对话', run: () => chatActions.forkConversation(id) },
     { icon: 'file', label: '导出 Markdown', run: () => exportMarkdown(id) },
@@ -551,7 +484,7 @@ function startDraft(projectId = null) {
   conversationReads.cancel();
   historyReads.cancel();
   closeChatFind();
-  updateContextMeter(null);
+  setContextMeter(null);
   state.loading = false;
   state.loadingEarlier = false;
   closeStream();
@@ -652,6 +585,7 @@ async function switchBranch(messageId, dir) {
     state.conv = conversation;
     commandIndex = { convId: null, commands: [] };
     state.renderCount = conversation.window?.count || MSG_PAGE;
+    chatActions.syncMeter();
   } catch (err) {
     if (!request.current()) return;
     if (err.status !== 401) toast(err.message);
@@ -736,6 +670,10 @@ function applyEvent(ev) {
   } else if (ev.type === 'meta') {
     if (ev.modelUsed) msg.modelUsed = ev.modelUsed;
     if (ev.usage) msg.usage = ev.usage;
+    if (ev.contextMeter !== undefined) {
+      if (state.conv) state.conv.contextMeter = ev.contextMeter;
+      setContextMeter(ev.contextMeter);
+    }
     if (ev.queued) msg.queued = ev.queued;
     if (ev.background !== undefined) msg.background = ev.background;
     if (ev.media) msg.media = ev.media;
@@ -877,7 +815,7 @@ function updateChrome() {
   } : null;
   setFilesRoot(project ? project.id : 'default', project?.name || '', pr);
   setTerminalRoot(project ? project.id : 'default', project?.name || '');
-  syncTopbarTools();
+  scheduleSlotsRender();
 }
 
 /** Commands the AI ran on the shown branch, for the terminal panel. */
@@ -1886,7 +1824,7 @@ const steerCtrl = createSteerController({
 const chatActions = createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, deliver, afterStart,
   openConversation, reloadCurrent, refreshList, renderList, render,
-  byId, isLive, addFiles: (f) => addFiles(f), updateContextMeter,
+  byId, isLive, addFiles: (f) => addFiles(f), updateContextMeter: setContextMeter,
 });
 
 async function decide(button) {
@@ -2013,9 +1951,7 @@ ui.composer.addEventListener('drop', (e) => {
   e.preventDefault();
   addFiles([...e.dataTransfer.files]);
 });
-ui.attachBtn.addEventListener('click', () => openPlusMenu(ui.attachBtn));
-ui.composerModel?.addEventListener('click', () => openModelPop());
-$('perm-chip').addEventListener('click', () => openSettings('security'));
+ui.attachBtn.addEventListener('click', (e) => { e.stopPropagation(); openPlusMenu(ui.attachBtn); });
 const syncEnterKeyHint = () => {
   const hint = coarse.matches ? 'enter' : 'send';
   ui.input.setAttribute('enterkeyhint', hint);
@@ -2054,10 +1990,7 @@ initAccountMenu({
   getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog,
   openUsage, openSettings,
   closeDrawer: () => { if (narrow.matches) setDrawer(false); },
-  closeOtherPopovers: () => {
-    for (const p of [ui.modelPop, ui.menuPop]) p.hidden = true;
-    if (popAnchor) { popAnchor.setAttribute('aria-expanded', 'false'); popAnchor = null; }
-  },
+  closeOtherPopovers: () => closePops(),
 });
 initCenter({
   api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
@@ -2108,13 +2041,62 @@ initSide({
 const PANELS = { files: openFiles, terminal: openTerminal, browser: openBrowser, side: openSide };
 for (const b of document.querySelectorAll('.panel-tab[data-panel]')) b.addEventListener('click', () => PANELS[b.dataset.panel]());
 initUiPrefs({
-  api, toast, openMenu, isAuthed: () => authed,
-  sideSupported: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
-  openPanel: PANELS, openCustomizer: () => openSettings('appearance'), openWorkbench: () => openCenter(), askAi: askAiPrompt,
-  onWorkspacePick: noteWorkspacePick, onBehaviorEvent: setBehaviorInsights,
+  api, toast, isAuthed: () => authed,
+  openPanel: PANELS, openWorkbench: () => openCenter(), askAi: askAiPrompt,
+  onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
   onNotifyEvent, onConvEvent: chatActions.onConvEvent, onTasksEvent,
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
+});
+setFactsProvider(() => {
+  const m = getContextMeter();
+  const live = isLive();
+  return {
+    context_pct: m && (m.state === 'ready' || m.state === 'compacted') ? m.usedPct : null,
+    run_state: live ? (runMessage()?.status === 'stopping' ? 'stopping' : 'running') : 'idle',
+    has_conversation: Boolean(state.conv?.id),
+    can_compact: Boolean(state.conv?.id && !live && (m ? m.canCompact : runtimeInfo(currentRuntime())?.features?.compact !== false)),
+    has_unread_notify: Boolean(document.querySelector('[data-widget-id="notify"] .ws-dot')),
+    lifecycle_stage: getLifecycle()?.effectiveStage || 'onboarding',
+  };
+});
+registerWidgetRunners({
+  upload: () => pickFiles(),
+  slash: () => setComposer('/'),
+  context: (anchor, slot) => (slot === 'composer_bar' || slot === 'topbar_tools'
+    ? openContextPopover(anchor, { onCompact: () => sendCommand('/compact'), onOpenStatus: () => openStatus(), isLive })
+    : openStatus()),
+  compact: () => sendCommand('/compact'),
+  model: (anchor) => openModelPop(anchor),
+  files: () => (document.getElementById('files-panel')?.hidden === false ? closeFiles() : openFiles()),
+  terminal: () => (document.getElementById('term-panel')?.hidden === false ? closeTerminal() : openTerminal()),
+  browser: () => (document.getElementById('browser-panel')?.hidden === false ? closeBrowser() : openBrowser()),
+  side: () => (document.getElementById('side-panel')?.hidden === false ? closeSide() : openSide()),
+  git: () => openGitPanel({ tab: 'git' }),
+  workbench: () => openCenter(),
+  daily: () => openCenter('daily'),
+  todos: () => openCenter('todos'),
+  memory: () => openMemory(),
+  tasks: () => openTasks(),
+  monitor: () => openMonitor(),
+  notify: (anchor) => openNotifyInbox(anchor),
+  usage: () => openUsage(),
+  settings: () => openSettings(),
+});
+initSlotRenderer({
+  prefs: () => state.prefs || { permissionMode: 'auto' },
+  runtimeFeature: (feat) => runtimeInfo(currentRuntime())?.features?.[feat] !== false,
+  onWorkspacePick: noteWorkspacePick,
+  openLayoutEditor: () => openSettings('layout-editor'),
+  setPermissionMode: async (value, label) => {
+    try {
+      const { prefs } = await api('/api/prefs', { method: 'PUT', body: { permissionMode: value } });
+      window.dispatchEvent(new CustomEvent('mambabot:prefs', { detail: prefs }));
+      toast(`已切换为「${label}」，下一条回复生效`);
+    } catch (err) {
+      if (err.status !== 401) toast(err.message);
+    }
+  },
 });
 initNotifyInbox({
   api, toast, showBanner, openSettings, currentConvId: () => state.conv?.id || null,
@@ -2127,7 +2109,7 @@ initPalette({
   newChat: () => newChat(currentProject()?.id || null),
   forkCurrent: () => chatActions.forkConversation(),
   sendCommand, openStatus, exportCurrent: () => state.conv?.id && exportMarkdown(state.conv.id),
-  openFiles, openGitPanel, openTerminal, openSide, openCenter, openMemory, openTasks, openUsage, openSettings, openModelPop,
+  openFiles, openGitPanel, openTerminal, openBrowser, openSide, openCenter, openMemory, openTasks, openMonitor, openUsage, openSettings, openModelPop,
   openConversation: (id, opts) => { if (narrow.matches) setDrawer(false); openConversation(id, opts); },
   jumpToMessage: (mid) => chatActions.jumpToMessage(mid),
 });
@@ -2138,7 +2120,7 @@ onLifecycleChange(rerenderEmpty);
 onBehaviorInsightsChange(rerenderEmpty);
 installCodeCopyHandler(toast);
 initExtras({
-  api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openSide, pickFiles, setComposer, sendCommand,
+  api, toast, openMenu, newChat: () => newChat(currentProject()?.id || null), openModelPop, openBrowser, openFiles, openTerminal, openGitPanel, openSide, pickFiles, setComposer, sendCommand,
   askAi: askAiPrompt, openMemory, forkCurrent: () => chatActions.forkConversation(), openChatFind,
   projects: () => state.projects,
   input: () => ui.input,
@@ -2353,9 +2335,11 @@ ui.popScrim.addEventListener('click', () => closePops());
 ui.renameCancel.addEventListener('click', () => ui.renameDialog.close('cancel'));
 
 document.addEventListener('keydown', (e) => {
+  if (handleMenuBackKey(e)) return;
   if (e.key === 'Escape') {
     const acctPop = $('account-pop');
-    if (!ui.modelPop.hidden || !ui.menuPop.hidden || (acctPop && !acctPop.hidden)) { closePops(true); return; }
+    const ctxPop = $('ctx-pop');
+    if (!ui.modelPop.hidden || !ui.menuPop.hidden || (ctxPop && !ctxPop.hidden) || (acctPop && !acctPop.hidden)) { closePops(true); return; }
     if (document.body.classList.contains('drawer-open')) { setDrawer(false); ui.menu.focus(); }
   }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); newChat(); }
@@ -2363,7 +2347,7 @@ document.addEventListener('keydown', (e) => {
 narrow.addEventListener('change', () => { setDrawer(false); closePops(); });
 window.addEventListener('resize', () => {
   closeAccountMenu();
-  if (popAnchor && !narrow.matches) positionPop(ui.modelPop.hidden ? ui.menuPop : ui.modelPop, popAnchor);
+  if (!narrow.matches && !ui.modelPop.hidden) positionPop(ui.modelPop, ui.modelBtn);
 });
 window.addEventListener('hashchange', () => {
   const id = location.hash.slice(1);

@@ -1,13 +1,12 @@
-// Personal Productivity & Ops Workbench (工作台): clean 1-row sidebar entry below Search.
-// Dynamically adapts to enabled workbench modules (daily, todos, memory, tasks, monitor):
-//   - 0 enabled (e.g. simple preset): entry is completely hidden (zero clutter!).
-//   - 1 enabled: entry shows that single tool's icon & title and jumps straight to it.
-//   - 2+ enabled: entry shows "工作台" with a subtle right-aligned live summary badge.
+// Personal Productivity & Ops Workbench (工作台) with L1 -> L2 -> L3 Drilldown.
+// Desktop (wide + fine pointer): 248px left nav rail + right pane (L2 list -> L3 detail).
+// Mobile / touch / narrow: clean L1 grouped directory -> L2 module -> L3 detail (zero cramped bottom cards!).
 import { initDaily, loadDaily } from './daily.js';
 import { initTodos, loadTodos } from './todolist.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { openFrom } from './dialog-nav.js';
+import { drillGroup, drillRow } from './drilldown.js';
 import { GROUPS, MODULES, WORKBENCH_IDS, arrange, readPrefs } from './center-modules.js';
 import { isModuleEnabled, onUiConfigChange } from './ui-prefs.js';
 
@@ -20,7 +19,8 @@ const FINE = window.matchMedia('(hover: hover) and (pointer: fine)');
 let h = null;
 let dlg = null;
 const center = {
-  tab: 'daily', active: null, summary: null, tasks: null, counts: {}, prefs: {},
+  tab: 'daily', mobileView: 'dir', active: null, detail: null,
+  summary: null, tasks: null, counts: {}, prefs: {},
   timer: null, flashTimer: null, loadedAt: 0, leaving: false,
 };
 
@@ -43,11 +43,58 @@ function layout() {
   return want === 'wide' || FINE.matches ? 'wide' : 'compact';
 }
 
-function setTab(tab, { focus = false } = {}) {
+function clearDetail({ restoreScroll = false } = {}) {
+  if (!center.detail) return;
+  const d = center.detail;
+  center.detail = null;
+  try { d.cleanup?.(); } catch { /* ignore */ }
+  try { d.onPop?.(); } catch { /* ignore */ }
+  const host = $('uc-detail');
+  if (host) { host.replaceChildren(); host.hidden = true; }
+  if (restoreScroll) {
+    const body = $('uc-body');
+    if (body) requestAnimationFrame(() => { body.scrollTop = d.prevScrollTop || 0; });
+  }
+}
+
+function pushDetail({ title = '详情', backLabel = '', render: renderFn, onPop = null }) {
+  if (!dlg || !renderFn) return;
+  clearDetail();
+  const body = $('uc-body');
+  const prevScrollTop = body?.scrollTop || 0;
+  const tabMod = MODULES.find((m) => m.id === center.tab);
+  const node = renderFn();
+  center.detail = {
+    title,
+    backLabel: backLabel || tabMod?.title || '返回',
+    render: renderFn,
+    cleanup: node?._cleanup || null,
+    onPop,
+    prevScrollTop,
+  };
+  const host = $('uc-detail');
+  if (host) {
+    host.replaceChildren(node);
+    host.hidden = false;
+  }
+  render();
+  if (body) body.scrollTop = 0;
+}
+
+function popDetail() {
+  if (!center.detail) return false;
+  clearDetail({ restoreScroll: true });
+  render();
+  return true;
+}
+
+function setTab(tab, { focus = false, enterPanel = true } = {}) {
+  clearDetail();
   const panels = modules().filter((m) => m.kind === 'panel');
   const m = panels.find((x) => x.id === tab) || panels[0];
   if (!m) return;
   center.tab = m.id;
+  if (enterPanel) center.mobileView = 'panel';
   try { localStorage.setItem('aw.ucTab', m.id); } catch { /* private mode */ }
   render();
   if (focus) dlg.querySelector(`[data-module="${m.id}"]`)?.focus();
@@ -64,7 +111,8 @@ function placeInset(child, on) {
 }
 
 function go(m) {
-  if (m.kind === 'panel') { setTab(m.id); return; }
+  if (m.kind === 'panel') { setTab(m.id, { enterPanel: true }); return; }
+  clearDetail();
   const child = m.kind === 'dialog' ? $(m.dialog) : null;
   const open = h.open?.[m.open];
   if (!child || !open) return;
@@ -94,16 +142,10 @@ function flash(text, tone = 'error') {
 function summaryBadgeText(s) {
   const parts = [];
   const d = s?.daily;
-  if (isModuleEnabled('daily') && d && !d.error && d.planned && d.total) {
-    parts.push(`${d.done}/${d.total}`);
-  }
+  if (isModuleEnabled('daily') && d && !d.error && d.planned && d.total) parts.push(`${d.done}/${d.total}`);
   if (isModuleEnabled('todos') && s?.todos?.open) parts.push(`待办 ${s.todos.open}`);
-  if (!parts.length && isModuleEnabled('memory') && s?.memory?.enabled && s.memory.active) {
-    parts.push(`${s.memory.active} 卡`);
-  }
-  if (!parts.length && isModuleEnabled('monitor') && s?.monitor?.scanned) {
-    parts.push(`${s.monitor.online}/${s.monitor.total} 在线`);
-  }
+  if (!parts.length && isModuleEnabled('memory') && s?.memory?.enabled && s.memory.active) parts.push(`${s.memory.active} 卡`);
+  if (!parts.length && isModuleEnabled('monitor') && s?.monitor?.scanned) parts.push(`${s.monitor.online}/${s.monitor.total} 在线`);
   return parts.join(' · ');
 }
 
@@ -111,10 +153,7 @@ function updateSidebarEntry() {
   const btn = $('open-center');
   if (!btn) return;
   const activeMods = enabledWorkbenchModules();
-  if (!activeMods.length) {
-    btn.hidden = true;
-    return;
-  }
+  if (!activeMods.length) { btn.hidden = true; return; }
   btn.hidden = false;
   const single = activeMods.length === 1 ? activeMods[0] : null;
   const iconName = single ? single.icon : 'layers';
@@ -140,7 +179,7 @@ function applySummary(s) {
   updateSidebarEntry();
   if (!dlg.open) return;
   if (modules().some((m) => m.id === center.tab)) render();
-  else setTab(center.tab);
+  else setTab(center.tab, { enterPanel: center.mobileView === 'panel' });
 }
 
 const canRead = () => !center.leaving && h?.isAuthed();
@@ -165,6 +204,7 @@ async function loadFacts() {
 export function openCenter(tab) {
   h.closeDrawer();
   center.prefs = readPrefs();
+  clearDetail();
   const activeMods = enabledWorkbenchModules();
   if (!tab && activeMods.length === 0) return;
   if (!tab && activeMods.length === 1 && activeMods[0].kind === 'dialog') {
@@ -172,7 +212,17 @@ export function openCenter(tab) {
     return;
   }
   if (!dlg.open) { center.active = null; dlg.showModal(); }
-  setTab(tab || center.prefs.defaultTab || center.tab);
+  const wide = layout() === 'wide';
+  if (tab) {
+    setTab(tab, { enterPanel: true });
+  } else if (wide) {
+    setTab(center.prefs.defaultTab || center.tab, { enterPanel: true });
+  } else if (activeMods.length === 1 && activeMods[0].kind === 'panel') {
+    setTab(activeMods[0].id, { enterPanel: true });
+  } else {
+    center.mobileView = 'dir';
+    render();
+  }
   refreshCenter();
   loadFacts();
 }
@@ -233,48 +283,46 @@ function renderNav(mods, f) {
   $('uc-nav').replaceChildren(...parts);
 }
 
-function pill(m, f) {
-  const on = m.id === center.tab;
-  const b = el('button', 'uc-pill');
-  b.type = 'button';
-  b.id = `uc-tab-${m.id}`;
-  b.dataset.module = m.id;
-  b.setAttribute('role', 'tab');
-  b.setAttribute('aria-selected', String(on));
-  b.setAttribute('aria-controls', m.panel);
-  b.tabIndex = on ? 0 : -1;
-  b.append(icon(m.icon, 16), el('span', '', m.title), count(m, f));
-  b.addEventListener('click', () => setTab(m.id));
-  return b;
+function moduleSubtitle(m, f) {
+  const st = m.status?.(f);
+  if (st) return st;
+  if (m.id === 'daily') {
+    const d = f.summary?.daily;
+    if (d?.planned && d.total) return `今日已完成 ${d.done}/${d.total}`;
+    return '查看今日时间块与任务打卡';
+  }
+  if (m.id === 'todos') {
+    const n = f.summary?.todos?.open || 0;
+    return n ? `${n} 条未完成，点击查看详情与 AI 联动` : '记录待办事项并随时交给 AI 执行';
+  }
+  return '';
 }
 
-function card(m, f) {
-  const b = el('button', 'uc-card');
-  b.type = 'button';
-  b.dataset.module = m.id;
-  b.setAttribute('aria-haspopup', 'dialog');
-  const top = el('span', 'uc-card-top');
-  top.append(icon(m.icon, 18));
-  const d = dot(m, f);
-  if (d) top.append(d);
-  b.append(top, el('span', 'uc-card-title', m.title), el('span', 'uc-card-sub', m.status?.(f) || '\u00a0'));
-  b.addEventListener('click', () => go(m));
-  return b;
-}
-
-function renderCompact(mods, f) {
-  const panels = mods.filter((m) => m.kind === 'panel');
-  const tabs = $('uc-tabs');
-  tabs.hidden = panels.length < 2;
-  tabs.replaceChildren(...panels.map((m) => pill(m, f)));
-  const tools = mods.filter((m) => m.kind === 'dialog');
-  const grid = $('uc-tools');
-  grid.hidden = !tools.length;
-  const cols = tools.length === 4 ? 2 : (Math.min(3, tools.length) || 1);
-  grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-  grid.replaceChildren(...tools.map((m) => card(m, f)));
-  const foot = $('uc-foot');
-  if (foot) { foot.hidden = true; foot.replaceChildren(); }
+function renderMobileDirectory(mods, f) {
+  const dir = $('uc-dir');
+  if (!dir) return;
+  const groups = [];
+  for (const g of GROUPS) {
+    const items = mods.filter((m) => m.group === g.id);
+    if (!items.length) continue;
+    groups.push(drillGroup(g.title, items.map((m) => {
+      const level = m.dot?.(f);
+      const badge = m.badge?.(f) || '';
+      return drillRow({
+        iconName: m.icon,
+        title: m.title,
+        subtitle: moduleSubtitle(m, f),
+        badge,
+        badgeTone: badge ? 'accent' : '',
+        dot: level === 'ok' ? 'ok' : level === 'off' ? 'warn' : '',
+        onClick: () => go(m),
+      });
+    })));
+  }
+  const wrap = el('div', 'dd-view uc-dir-view');
+  if (groups.length) wrap.append(...groups);
+  else wrap.append(el('p', 'sheet-muted uc-loading', '工作台模块已全部关闭，可在「设置 › 外观与布局」中重新开启。'));
+  dir.replaceChildren(wrap);
 }
 
 function render() {
@@ -286,38 +334,66 @@ function render() {
   const mods = modules(f);
   dlg.dataset.layout = wide ? 'wide' : 'compact';
   $('uc-nav').hidden = !wide;
-  if (wide) {
-    for (const id of ['uc-tabs', 'uc-tools', 'uc-foot']) { const n = $(id); if (n) { n.hidden = true; n.replaceChildren(); } }
-    renderNav(mods, f);
-  } else {
-    $('uc-nav').replaceChildren();
-    renderCompact(mods, f);
+
+  // Always keep legacy mobile tabs/bottom cards hidden (replaced by clean L1 directory).
+  for (const id of ['uc-tabs', 'uc-tools', 'uc-foot']) {
+    const n = $(id);
+    if (n) { n.hidden = true; n.replaceChildren(); }
   }
+
+  if (wide) renderNav(mods, f);
+  else $('uc-nav').replaceChildren();
+
   const tab = mods.find((m) => m.id === center.tab);
-  const panels = mods.filter((m) => m.kind === 'panel');
-  $('center-title').textContent = wide && tab ? tab.title : '工作台';
-  const bodyEl = dlg.querySelector('.uc-body');
-  if (bodyEl) bodyEl.hidden = panels.length === 0;
+  const inDetail = Boolean(center.detail);
+  const showMobileDir = !wide && !inDetail && center.mobileView === 'dir';
+
+  // Header chrome (back button + optical centered title)
+  const backBtn = $('center-back');
+  const head = dlg.querySelector('.uc-head');
+  const showBack = inDetail || (!wide && center.mobileView === 'panel');
+  if (backBtn) {
+    backBtn.hidden = !showBack;
+    const backLbl = inDetail ? center.detail.backLabel : '工作台';
+    const sp = backBtn.querySelector('span:last-child');
+    if (sp) sp.textContent = backLbl;
+    backBtn.setAttribute('aria-label', `返回${backLbl}`);
+  }
+  if (head) head.classList.toggle('has-back', showBack);
+
+  const titleEl = $('center-title');
+  if (inDetail) titleEl.textContent = center.detail.title;
+  else if (showMobileDir) titleEl.textContent = '工作台';
+  else titleEl.textContent = tab ? tab.title : '工作台';
+
+  // Body panels visibility
+  const dirEl = $('uc-dir');
+  if (dirEl) {
+    dirEl.hidden = !showMobileDir;
+    if (showMobileDir) renderMobileDirectory(mods, f);
+  }
+  const detEl = $('uc-detail');
+  if (detEl) detEl.hidden = !inDetail;
+
   for (const m of MODULES) {
     if (m.kind !== 'panel') continue;
     const p = $(m.panel);
-    p.hidden = !mods.includes(m) || m.id !== center.tab;
-    if (wide) { p.setAttribute('role', 'region'); p.setAttribute('aria-label', m.title); p.removeAttribute('aria-labelledby'); }
-    else { p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', `uc-tab-${m.id}`); p.removeAttribute('aria-label'); }
+    if (!p) continue;
+    p.hidden = inDetail || showMobileDir || !mods.includes(m) || m.id !== center.tab;
+    p.setAttribute('role', 'region');
+    p.setAttribute('aria-label', m.title);
   }
   if (keep) dlg.querySelector(keep)?.focus();
 }
 
-/* ---------------- keyboard ---------------- */
-
-function tabKeys(e) {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-  const tabs = [...$('uc-tabs').querySelectorAll('[role="tab"]')];
-  if (!tabs.length) return;
-  const i = Math.max(0, tabs.findIndex((b) => b.dataset.module === center.tab));
-  const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-  e.preventDefault();
-  setTab(tabs[next].dataset.module, { focus: true });
+function handleBack() {
+  if (popDetail()) return true;
+  if (layout() !== 'wide' && center.mobileView === 'panel') {
+    center.mobileView = 'dir';
+    render();
+    return true;
+  }
+  return false;
 }
 
 function navKeys(e) {
@@ -342,6 +418,7 @@ export function initCenter(hooks) {
   } catch { /* default */ }
   const ctx = {
     api: h.api, confirm: h.confirm, flash, changed: refreshCenter, setCount,
+    pushDetail, popDetail,
     openConversation: (cid) => { dlg.close(); h.openConversation?.(cid); },
     runTodoWithAi: (todo) => { dlg.close(); h.runTodoWithAi?.(todo); },
     todoToTask: (todo) => { dlg.close(); h.todoToTask?.(todo); },
@@ -350,14 +427,21 @@ export function initCenter(hooks) {
   initTodos(ctx, $('uc-todos'));
 
   $('open-center')?.addEventListener('click', () => openCenter());
+  $('center-back')?.addEventListener('click', () => handleBack());
+  dlg.addEventListener('cancel', (e) => {
+    if (handleBack()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
   dlg.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]') || e.target === dlg) dlg.close();
   });
   dlg.addEventListener('close', () => {
+    clearDetail();
     center.active = null;
     refreshCenter();
   });
-  $('uc-tabs').addEventListener('keydown', tabKeys);
   $('uc-nav').addEventListener('keydown', navKeys);
   const relayout = () => { center.prefs = readPrefs(); updateSidebarEntry(); if (dlg.open) render(); };
   WIDE.addEventListener('change', relayout);

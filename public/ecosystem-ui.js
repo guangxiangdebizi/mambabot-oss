@@ -1,9 +1,9 @@
-// Wave 3 Ecosystem UI blocks (mounted inside Settings › AI, Settings › About, and Usage Dashboard):
-// - Extensions / MCP / Skills / Rules discovery & toggle manager
+// Wave 3 Ecosystem UI blocks (mounted inside Settings L3 sub-pages & Usage Dashboard):
+// - Extensions / MCP / Skills / Rules 3-tab discovery & toggle manager
 // - Self-healing Doctor diagnostics panel
 // - 7d / 30d Local Usage & Cost Attribution analytics panel
 import { el } from './dom.js';
-import { icon } from './icons.js';
+import { segControl } from './settings-sections.js';
 
 const fmtTokens = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n || 0));
 const fmtUsd = (c) => (!c ? '$0' : c < 0.01 ? `$${c.toFixed(4)}` : `$${c.toFixed(2)}`);
@@ -16,87 +16,92 @@ const STATUS_META = {
   info: { cls: 'info', text: '可选' },
 };
 
-/* ---------------- 1. Extensions, MCP, Skills & Rules (Settings › AI) ---------------- */
+/* ---------------- 1. Extensions, MCP, Skills & Rules (Settings › AI › L3) ---------------- */
 
 export function extensionsSection(section, h) {
   const sec = section('扩展、MCP 与技能');
   const box = el('div', 'eco-box');
-  box.append(el('p', 'sheet-muted', '正在扫描本机 Claude / Codex / Antigravity 的 MCP、技能与全局规则…'));
+  box.append(el('p', 'sheet-muted', '正在扫描本机 MCP、技能与全局规则…'));
   sec.append(box);
 
   let alive = true;
-  const load = async () => {
+  let activeTab = 'mcp';
+  let cached = null;
+
+  const render = () => {
+    if (!cached) return;
+    box.replaceChildren();
+    const mcp = cached.mcpServers || [];
+    const skills = cached.skills || [];
+    const rules = cached.rules || [];
+
+    const tabs = [
+      ['mcp', `MCP (${mcp.length})`],
+      ['skills', `技能 (${skills.length})`],
+      ['rules', `规则 (${rules.length})`],
+    ];
+    box.append(segControl(tabs, activeTab, '扩展分类', (val) => {
+      activeTab = val;
+      render();
+    }));
+
+    const items = activeTab === 'mcp' ? mcp : activeTab === 'skills' ? skills : rules;
+    const allowToggle = activeTab !== 'rules';
+
+    if (!items.length) {
+      box.append(el('p', 'sheet-muted', '当前分类暂未发现可用条目。'));
+      return;
+    }
+    const ul = el('div', 'eco-list');
+    for (const item of items) {
+      const row = el('div', 'eco-row');
+      const info = el('div', 'eco-info');
+      const top = el('div', 'eco-top');
+      top.append(el('strong', 'eco-name', item.name || item.label));
+      top.append(el('span', 'eco-tag', ENGINE_LABEL[item.engine] || item.engine));
+      if (item.transport) top.append(el('span', 'eco-tag muted', item.transport));
+      if (item.lines) top.append(el('span', 'eco-tag muted', `${item.lines} 行`));
+      info.append(top);
+      const desc = item.description || item.command || item.path || '';
+      if (desc) info.append(el('p', 'eco-desc', desc));
+      row.append(info);
+      if (allowToggle && !item.builtin) {
+        const btn = el('button', `btn btn-sm ${item.enabled ? 'btn-ghost' : 'btn-primary'}`, item.enabled ? '已启用' : '已停用');
+        btn.type = 'button';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            const r = await h.api('/api/extensions/toggle', { method: 'PUT', body: { id: item.id, enabled: !item.enabled } });
+            item.enabled = r.enabled;
+            render();
+          } catch (err) {
+            btn.disabled = false;
+            if (err.status !== 401) h.toast?.(err.message);
+          }
+        });
+        row.append(btn);
+      }
+      ul.append(row);
+    }
+    box.append(ul);
+  };
+
+  (async () => {
     try {
-      const data = await h.api('/api/extensions');
+      cached = await h.api('/api/extensions');
       if (!alive) return;
-      render(data);
+      render();
     } catch (err) {
       if (!alive || err.status === 401) return;
       box.replaceChildren(el('p', 'sheet-error', `扫描失败：${err.message}`));
     }
-  };
+  })();
 
-  const render = (data) => {
-    box.replaceChildren();
-    const mcp = data.mcpServers || [];
-    const skills = data.skills || [];
-    const rules = data.rules || [];
-
-    const makeList = (title, items, allowToggle) => {
-      const wrap = el('div', 'eco-group');
-      wrap.append(el('h4', 'eco-h', `${title}（${items.length}）`));
-      if (!items.length) {
-        wrap.append(el('p', 'sheet-muted', '暂未发现'));
-        return wrap;
-      }
-      const ul = el('div', 'eco-list');
-      for (const item of items) {
-        const row = el('div', 'eco-row');
-        const info = el('div', 'eco-info');
-        const top = el('div', 'eco-top');
-        top.append(el('strong', 'eco-name', item.name || item.label));
-        top.append(el('span', 'eco-tag', ENGINE_LABEL[item.engine] || item.engine));
-        if (item.transport) top.append(el('span', 'eco-tag muted', item.transport));
-        if (item.lines) top.append(el('span', 'eco-tag muted', `${item.lines} 行`));
-        info.append(top);
-        const desc = item.description || item.command || item.path || '';
-        if (desc) info.append(el('p', 'eco-desc', desc));
-        row.append(info);
-        if (allowToggle && !item.builtin) {
-          const btn = el('button', `btn btn-sm ${item.enabled ? 'btn-ghost' : 'btn-primary'}`, item.enabled ? '已启用' : '已停用');
-          btn.type = 'button';
-          btn.addEventListener('click', async () => {
-            btn.disabled = true;
-            try {
-              const r = await h.api('/api/extensions/toggle', { method: 'PUT', body: { id: item.id, enabled: !item.enabled } });
-              item.enabled = r.enabled;
-              render(data);
-            } catch (err) {
-              btn.disabled = false;
-              if (err.status !== 401) h.toast?.(err.message);
-            }
-          });
-          row.append(btn);
-        }
-        ul.append(row);
-      }
-      wrap.append(ul);
-      return wrap;
-    };
-
-    box.append(
-      makeList('MCP 服务', mcp, true),
-      makeList('已安装技能 (SKILL.md)', skills, true),
-      makeList('全局规则文件', rules, false),
-    );
-  };
-
-  load();
   sec._cleanup = () => { alive = false; };
   return sec;
 }
 
-/* ---------------- 2. Self-healing Doctor (Settings › About) ---------------- */
+/* ---------------- 2. Self-healing Doctor (Settings › About › L3) ---------------- */
 
 export function doctorSection(section, h) {
   const refBtn = el('button', 'link-btn', '重新体检');
@@ -174,14 +179,22 @@ export function analyticsBlock(h) {
   const head = el('div', 'us-an-head');
   head.append(el('strong', '', '历史用量与归因账本'));
   const seg = el('div', 'seg');
+  seg.setAttribute('role', 'radiogroup');
+  seg.setAttribute('aria-label', '统计周期');
   for (const d of [7, 30]) {
     const b = el('button', '', `近 ${d} 天`);
     b.type = 'button';
-    b.setAttribute('aria-pressed', String(d === days));
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(d === days));
+    b.tabIndex = d === days ? 0 : -1;
     b.addEventListener('click', () => {
       if (days === d) return;
       days = d;
-      for (const btn of seg.querySelectorAll('button')) btn.setAttribute('aria-pressed', String(btn === b));
+      for (const btn of seg.querySelectorAll('button')) {
+        const on = btn === b;
+        btn.setAttribute('aria-checked', String(on));
+        btn.tabIndex = on ? 0 : -1;
+      }
       load();
     });
     seg.append(b);

@@ -5,6 +5,7 @@
 // 4. Zero-cost Context Meter pill in the composer bar with 1-click /compact at >=75%.
 import { icon } from './icons.js';
 import { el } from './dom.js';
+import { getContextMeter, formatContextLabels } from './context-meter.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -19,26 +20,33 @@ let palTimer = null;
 
 function staticCommands() {
   const convId = h.currentConvId?.();
+  const ctxLbl = formatContextLabels(getContextMeter());
   return [
     { id: 'new-chat', group: '常用动作', icon: 'plus', label: '新建对话', hint: 'Ctrl+Shift+O', run: () => h.newChat?.() },
     ...(convId ? [
       { id: 'find-chat', group: '当前对话', icon: 'search', label: '在当前对话中搜索消息', hint: 'Cmd/Ctrl+F', run: () => openChatFind() },
       { id: 'fork-chat', group: '当前对话', icon: 'git-branch', label: '从此分叉为独立新对话', hint: 'Fork', run: () => h.forkCurrent?.() },
-      { id: 'compact-chat', group: '当前对话', icon: 'layers', label: '压缩当前对话上下文', hint: '/compact', run: () => h.sendCommand?.('/compact') },
-      { id: 'status-chat', group: '当前对话', icon: 'gauge', label: '查看上下文与花费详情', hint: '/status', run: () => h.openStatus?.() },
+      { id: 'compact-chat', group: '当前对话', icon: 'collapse', label: '压缩当前对话上下文', hint: '/compact', run: () => h.sendCommand?.('/compact') },
+      { id: 'status-chat', group: '当前对话', icon: 'gauge', label: '查看上下文与花费详情', hint: ctxLbl.short || '/status', run: () => h.openStatus?.() },
       { id: 'export-chat', group: '当前对话', icon: 'download', label: '导出当前对话为 Markdown', run: () => h.exportCurrent?.() },
+      { id: 'panel-cp', group: '当前对话', icon: 'undo', label: '查看对话文件快照与回滚', run: () => h.openGitPanel?.({ tab: 'checkpoints' }) },
     ] : []),
     { id: 'panel-files', group: '面板与工作台', icon: 'folder', label: '打开文件与阅读器', run: () => h.openFiles?.() },
-    { id: 'panel-git', group: '面板与工作台', icon: 'git-branch', label: 'Git 变更、提交与文件快照', run: () => h.openGitPanel?.({ tab: 'git' }) },
-    ...(convId ? [{ id: 'panel-cp', group: '当前对话', icon: 'undo', label: '查看对话文件快照与回滚', run: () => h.openGitPanel?.({ tab: 'checkpoints' }) }] : []),
     { id: 'panel-term', group: '面板与工作台', icon: 'terminal', label: '打开终端面板', run: () => h.openTerminal?.() },
-    { id: 'panel-side', group: '面板与工作台', icon: 'message', label: '打开旁路提问 (/btw)', run: () => h.openSide?.() },
-    { id: 'open-center', group: '面板与工作台', icon: 'layers', label: '打开效率工作台（待办/每日/记忆）', run: () => h.openCenter?.() },
+    { id: 'panel-browser', group: '面板与工作台', icon: 'globe', label: '打开云端浏览器', run: () => h.openBrowser?.() },
+    { id: 'panel-side', group: '面板与工作台', icon: 'question', label: '打开旁路提问 (/btw)', run: () => h.openSide?.() },
+    { id: 'panel-git', group: '面板与工作台', icon: 'git-branch', label: 'Git 变更、提交与文件快照', run: () => h.openGitPanel?.({ tab: 'git' }) },
+    { id: 'open-center', group: '面板与工作台', icon: 'layers', label: '打开效率工作台（每日/待办/记忆）', run: () => h.openCenter?.() },
+    { id: 'open-daily', group: '面板与工作台', icon: 'calendar', label: '打开每日任务 (/today)', run: () => h.openCenter?.('daily') },
+    { id: 'open-todos', group: '面板与工作台', icon: 'todo', label: '打开待办清单 (/todo)', run: () => h.openCenter?.('todos') },
     { id: 'open-memory', group: '面板与工作台', icon: 'sparkles', label: '打开共享协作记忆中心', run: () => h.openMemory?.() },
     { id: 'open-tasks', group: '面板与工作台', icon: 'clock', label: '打开定时任务', run: () => h.openTasks?.() },
+    { id: 'open-monitor', group: '面板与工作台', icon: 'monitor', label: '打开设备监控', run: () => h.openMonitor?.() },
     { id: 'open-usage', group: '账户与设置', icon: 'gauge', label: '查看实时额度、用量与归因账本', run: () => h.openUsage?.() },
-    { id: 'open-doctor', group: '账户与设置', icon: 'shield', label: '运行环境健康体检 (Doctor)', run: () => h.openSettings?.('about') },
-    { id: 'open-ext', group: '账户与设置', icon: 'sparkles', label: '管理扩展、MCP 服务与技能', run: () => h.openSettings?.('ai') },
+    { id: 'open-layout', group: '账户与设置', icon: 'sliders', label: '自定义界面控件与插槽布局', run: () => h.openSettings?.('layout-editor') },
+    { id: 'open-perm', group: '账户与设置', icon: 'shield', label: '权限模式与安全策略', run: () => h.openSettings?.('security') },
+    { id: 'open-doctor', group: '账户与设置', icon: 'shield', label: '运行环境健康体检 (Doctor)', run: () => h.openSettings?.('doctor') },
+    { id: 'open-ext', group: '账户与设置', icon: 'sparkles', label: '管理扩展、MCP 服务与技能', run: () => h.openSettings?.('extensions') },
     { id: 'open-settings', group: '账户与设置', icon: 'settings', label: '打开设置', run: () => h.openSettings?.() },
     { id: 'open-model', group: '账户与设置', icon: 'sliders', label: '切换 AI 服务 / 模型 / 推理强度', run: () => h.openModelPop?.() },
   ];
@@ -157,24 +165,7 @@ async function jumpFindHit(idx) {
   await h.jumpToMessage?.(hit.messageId, $('chat-find-input')?.value || '');
 }
 
-/* ---------------- 3. Context Meter State (surfaced calmly inside "+" menu) ---------------- */
-
-let latestMeter = null;
-
-export function getContextMeter() {
-  return latestMeter;
-}
-
-export function updateContextMeter(meter) {
-  latestMeter = (meter && meter.maxTokens) ? meter : null;
-  // Never clutter the bottom composer bar with wrapping context/compact pills beside Send;
-  // live percentage & deliberate /compact live cleanly inside the "+" menu and /status.
-  const slot = $('ctx-meter');
-  if (slot) {
-    slot.hidden = true;
-    slot.replaceChildren();
-  }
-}
+/* ---------------- 3. Context Meter moved to context-meter.js ---------------- */
 
 /* ---------------- 4. @file & #memory Mention Autocomplete ---------------- */
 

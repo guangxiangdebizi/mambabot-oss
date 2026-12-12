@@ -22,7 +22,7 @@ const limitLabel = (l) => l.name || LIMIT_LABEL[l.kind] || (l.group === 'weekly'
 function until(iso) {
   const ms = Date.parse(iso) - Date.now();
   if (!Number.isFinite(ms)) return '';
-  if (ms <= 0) return '即将重置';
+  if (ms <= 0) return '即将';
   const m = Math.round(ms / 60000);
   const d = Math.floor(m / 1440);
   const hr = Math.floor((m % 1440) / 60);

@@ -20,7 +20,7 @@ const links = new Map(); // open child dialog -> { parent, exit, onBack, place, 
 const wired = new WeakSet();
 
 function backButton(child) {
-  let b = child.querySelector(':scope > .sheet-head > .nav-back');
+  let b = child.querySelector(':scope > .sheet-head > .nav-back[data-nav-back]');
   if (!b) {
     b = el('button', 'nav-back');
     b.type = 'button';

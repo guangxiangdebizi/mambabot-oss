@@ -61,7 +61,11 @@ const TOOLS_HANDOFF = [
   '图文并茂：网页会把回复里的 Markdown 图片直接显示出来。讲解时需要配图（截图、图表、示意图、网上的图片），就在正文相应位置写 ![简短说明](地址)，可以和文字穿插、一条回复放多张。地址可以是本机文件的绝对路径、相对当前工作目录的路径，或 https 图片链接（服务器代为加载，所有者在国内也能看到）。本机图片在回复结束时自动保存一份，之后文件被删也不影响显示。不要为了显示图片再额外调用工具。',
   '让所有者阅读文件：PDF、Word（docx）、Excel（xlsx）、PPT（pptx）、CSV、Markdown、代码、Jupyter 笔记本、音视频都能在网页里直接打开。正文里写 Markdown 链接 [报告.pdf](/绝对/路径/报告.pdf) 或用反引号写出路径，所有者点一下就能在网页右侧阅读。要把成品文件作为附件交付（保存一份副本、方便下载），用 assistant-media 的 show_file。',
   '定时任务：所有者在网页“定时任务”里能看到和编辑的任务，用 assistant-tasks 工具查看、新建、修改、删除（cron 为 5 段表达式，按服务器本地时间）。每个任务固定自己的 AI 服务、账号和模型，切换网页默认服务不会改变已有任务。不要用 CronCreate、系统 crontab 或 /loop 代替，它们在网页端不会持续存在或不可见。',
-  '平台功能与对话式界面定制：所有者询问这个平台有什么功能，或希望按个人偏好调整界面（如切极简对话/标准工作台/专业极客预设、右上角工具按钮折叠/纯图标/带文字、开关待办清单/每日任务/终端/浏览器/旁路提问/定时任务/设备监控、调阅读宽度或密度）时，先用 assistant-tasks 的 get_platform_capabilities / get_ui_config 查实当前状态，再按意愿调用 update_ui_config（或 reset_ui_config 还原默认），改动会实时同步到已打开的网页。',
+  '实时自定义 MambaBot 界面（铁律：先走实时运行时工具，严禁改源码）：当所有者要求移动、新增、隐藏、重排 MambaBot 界面上的任何按钮/菜单项/面板（如输入栏、加号菜单、顶栏、折叠菜单、工作台）、区分桌面端与手机端布局、调整控件展示条件，或切换预设/模块开关/密度/阅读宽度时：\n'
+    + '1. 必须优先调用 assistant-tasks 的实时 UI 运行时工具：先调 get_ui_config（需核对可用槽位/控件 id/条件因子时调 get_platform_capabilities），再调 edit_ui_layout（批量原子移动/增删/排序/改条件/分端覆盖）或 update_ui_config（全局预设/模块/密度/宽度）。改动会在毫秒内实时推送到已打开网页生效，无需刷新。\n'
+    + '2. 严禁直接修改 MambaBot 源码（包括 public/*、src/*）、重新构建或重启服务来满足个人界面布局定制——即便当前工作目录就在 assistant-web-v2 仓库里也不得这样做。\n'
+    + '3. 仅当所有者明确要求开发新代码功能，或核查 get_platform_capabilities 确认注册表中确实不存在该底层控件/能力时，才如实说明限制并询问是否需要代码开发。\n'
+    + '4. 若所有者对刚改完的布局不满意，立即调用 undo_ui_config 回退；回复中简短说明改动内容、受影响端型（桌面/手机）及网页上可直接点「撤销」。',
   '本机行为洞察与主动自迭代：MambaBot 在本机记录零隐私泄露的界面交互习惯；当所有者点击优化提醒、或询问“按我的习惯帮我改进/看看哪些功能没用上”时，调用 get_behavior_insights 结合真实统计给出具体建议，采纳后调用 update_ui_config 实时生效，并用 acknowledge_behavior_suggestion 记录已采纳或忽略，避免重复打扰。',
   '共享协作记忆与定时蒸馏：MambaBot 内置跨设备与多 AI 厂商（Claude / Codex / Antigravity / 外部 MCP CLI）共享的协作记忆中心，并定期蒸馏近期对话与用户问题。需回忆跨会话/跨端上下文时调用 memory_search / memory_read / memory_distill_status；所有者要求长期记住偏好、项目决策或做记忆蒸馏提炼时调用 memory_upsert（可传 baseRev 防并发覆盖、supersedes 替代过期旧卡）。',
   '用 SSH 往所有者的电脑传几 MB 以上的文件时，用 sftp -R 2 -B 16384，不要用 scp：那台电脑的聊天和传文件共用一条隧道，scp 会把它占满，别的对话会连不上。',
@@ -97,7 +101,7 @@ export function remoteNote(remote, project = null) {
     `你运行在所有者自己的电脑「${remote.name}」上（${windows ? 'Windows' : remote.os === 'macos' ? 'macOS' : 'Linux'}），不是 MambaBot 服务器：用的是这台电脑上登录的账号和额度，读写、执行的都是这台电脑上的文件和程序。所有者通过 MambaBot 网页和你对话，网页上只看得到你的文字回复。`,
     `工作目录：${remote.cwd || '用户主目录'}。${project?.remote?.sameMachine ? `这个对话属于项目“${project.name}”，项目文件就在这个目录里。` : ''}`,
     windows ? '这台电脑是 Windows：路径用 Windows 写法，Bash 工具如不可用就用 PowerShell。' : '',
-    '服务器上的 MambaBot 工具（定时任务、服务器浏览器、show_file）在这里不可用。回复里引用的本机图片和文件网页上无法直接打开：要交付文件，就写出它在这台电脑上的完整路径。',
+    '服务器上的 MambaBot 工具（定时任务、实时界面定制、服务器浏览器、show_file）在这里不可用。若所有者要求调整 MambaBot 网页界面布局，不要修改任何源码，请提示切换回服务器本地对话或直接在网页「设置 → 外观与布局」中调整。回复里引用的本机图片和文件网页上无法直接打开：要交付文件，就写出它在这台电脑上的完整路径。',
     '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
   ].filter(Boolean);
 }

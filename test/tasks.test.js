@@ -171,7 +171,7 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
     'list_scheduled_tasks', 'create_scheduled_task', 'update_scheduled_task', 'delete_scheduled_task',
     'run_scheduled_task', 'list_task_runs',
     'list_todos', 'add_todo', 'update_todo', 'delete_todo',
-    'get_platform_capabilities', 'get_ui_config', 'update_ui_config', 'reset_ui_config',
+    'get_platform_capabilities', 'get_ui_config', 'edit_ui_layout', 'update_ui_config', 'undo_ui_config', 'reset_ui_config',
     'get_behavior_insights', 'acknowledge_behavior_suggestion', 'clear_behavior_data',
     'memory_list', 'memory_read', 'memory_search', 'memory_upsert', 'memory_archive', 'memory_distill_status',
   ]);

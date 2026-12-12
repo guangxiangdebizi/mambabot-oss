@@ -30,6 +30,8 @@ import { Monitor } from './monitor.js';
 import { SideQuestions } from './sidequestion.js';
 import { AppEvents } from './events.js';
 import { createUiAdapter } from './ui-config.js';
+import { isSafeUiMcpTool } from './ui-mcp.js';
+import { computeContextMeter } from './context-meter.js';
 import { APP_VERSION, VersionService } from './version.js';
 import { NotificationHub } from './notify.js';
 import { conversationSummary } from './conversation-view.js';
@@ -232,6 +234,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
   };
   runs.onApprovalChange = (run, id, part) => {
     if (part?.state === 'pending' && !part.safetyCheck) {
+      if (isSafeUiMcpTool(part.tool)) {
+        queueMicrotask(() => runs.decide(run.conv.id, id, 'allow'));
+        return;
+      }
       const evalRes = policy.evaluate({ tool: part.tool, summary: part.summary, detail: part.detail, projectId: run.conv?.projectId || null });
       if (evalRes?.effect === 'allow' || evalRes?.effect === 'deny') {
         const decision = evalRes.effect;
@@ -304,6 +310,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
     terminal, browser, uploads, hostFiles, remoteImages, cwdOf,
   });
 
+  const meterOf = (conv, leafId = conv.leafId, optsOnly = false) => {
+    const curRt = rt.runtimeOf(conv);
+    const o = {
+      leafId, runtime: curRt, features: rt.featuresOf(curRt), sharedSessions: rt.sharedSessions,
+      running: runs.isRunning(conv.id), machineName: curRt.machine ? rt.remoteSvcs.nameOf(curRt.machine) : null,
+    };
+    return optsOnly ? o : computeContextMeter(conv, o);
+  };
   const chats = createChatRoutes({
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
     contextProbe, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
@@ -311,7 +325,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime,
     serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,
     sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
-    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan,
+    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
   });
   const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events });
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
@@ -387,7 +401,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/conversations/batch' && method === 'POST') return chatExtra.batchConversations(req, res);
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs: rt.prefsView(), runtimes: rt.runtimeList(), defaultRuntime: idOfRuntime(rt.defaultRuntime()),
-      uiConfig: ui.get(), lifecycle: ui.lifecycle(), version: versionService.summary(),
+      uiConfig: ui.get(), uiMeta: ui.meta(), lifecycle: ui.lifecycle(), version: versionService.summary(),
       serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false },
     });
     if (path === '/api/models' && method === 'GET') {

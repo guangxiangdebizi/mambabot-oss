@@ -1,7 +1,8 @@
-// Client-side version state, SSE sync, unread-dot acknowledgement, and Settings "版本与更新" view.
-// Renders structured release highlights directly from the server's CHANGELOG.md single source of truth.
+// Client-side version state, SSE sync, unread-dot acknowledgement,
+// compact Settings "版本与更新" overview hero, and L3 Changelog + Environment sub-page.
 import { icon } from './icons.js';
 import { el } from './dom.js';
+import { renderInlineMd } from './drilldown.js';
 import { whenInZone as when } from './tasks.js';
 import { trackEvent } from './behavior.js';
 
@@ -48,22 +49,42 @@ export function setVersionState(next) {
   }
 }
 
+function ackJustUpdated(h, v) {
+  if (!v?.justUpdated || !v.current) return;
+  writeLocalSeen(v.current);
+  h.api('/api/version/ack', { method: 'POST', body: { seenVersion: v.current } })
+    .then((r) => { if (r?.version) setVersionState(r.version); })
+    .catch(() => {});
+}
+
 function renderHighlights(highlights = []) {
   const ul = el('ul', 'ver-highlights');
   for (const item of highlights) {
     const li = el('li', 'ver-hi');
     const head = el('div', 'ver-hi-head');
-    if (item.title) head.append(el('strong', 'ver-hi-title', item.title));
+    if (item.title) {
+      const strong = el('strong', 'ver-hi-title');
+      strong.append(renderInlineMd(item.title));
+      head.append(strong);
+    }
     if (item.files?.length) {
       const files = el('span', 'ver-hi-files');
       for (const f of item.files.slice(0, 3)) files.append(el('code', 'ver-file-pill', f));
       head.append(files);
     }
     if (head.children.length) li.append(head);
-    if (item.detail) li.append(el('p', 'ver-hi-detail', item.detail));
+    if (item.detail) {
+      const p = el('p', 'ver-hi-detail');
+      p.append(renderInlineMd(item.detail));
+      li.append(p);
+    }
     if (item.subItems?.length) {
       const sub = el('ul', 'ver-sublist');
-      for (const s of item.subItems) sub.append(el('li', '', s));
+      for (const s of item.subItems) {
+        const subLi = el('li');
+        subLi.append(renderInlineMd(s));
+        sub.append(subLi);
+      }
       li.append(sub);
     }
     ul.append(li);
@@ -71,16 +92,13 @@ function renderHighlights(highlights = []) {
   return ul;
 }
 
-/** Builds the "版本与更新" + "运行环境" sections inside Settings › 版本与账户. */
+/** Compact L2 Overview Hero + Update Banner inside Settings › 版本与账户. */
 export function versionSettingsSection(section, h) {
   const slot = el('div', 'ver-slot');
   let checking = false;
-  let loaded = Boolean(changelogCache);
 
   const render = () => {
     const v = versionState || changelogCache?.version || null;
-    const entries = changelogCache?.entries || [];
-    const clis = changelogCache?.clis || [];
     const sec = section('版本与更新');
 
     const hero = el('div', 'ver-hero');
@@ -95,19 +113,16 @@ export function versionSettingsSection(section, h) {
     const titleRow = el('div', 'ver-title-row');
     titleRow.append(el('strong', 'ver-name', `MambaBot ${v?.tag || ''}`.trim()));
     if (v?.updateAvailable && v.latest) {
-      titleRow.append(el('span', 'ver-pill warn', `发现新版本 v${v.latest}`));
+      titleRow.append(el('span', 'ver-pill warn', `新版本 v${v.latest}`));
     } else if (v?.checkState === 'ok') {
-      titleRow.append(el('span', 'ver-pill ok', '已是最新版本'));
+      titleRow.append(el('span', 'ver-pill ok', '已是最新'));
     } else if (v?.checkState === 'disabled') {
       titleRow.append(el('span', 'ver-pill muted', '离线模式'));
-    } else if (v?.checkState === 'offline') {
-      titleRow.append(el('span', 'ver-pill muted', '暂未联网检查'));
     }
     const metaParts = [];
     if (v?.commit) metaParts.push(`构建 ${v.commit.slice(0, 7)}`);
-    if (v?.checkedAt) metaParts.push(`上次检查 ${when(v.checkedAt)}`);
-    else if (v?.checkState === 'disabled') metaParts.push('已通过环境变量关闭联网更新检查');
-    else metaParts.push('点击右侧可手动检查远端发布');
+    if (v?.checkedAt) metaParts.push(`检查于 ${when(v.checkedAt)}`);
+    else metaParts.push(location.host);
     info.append(titleRow, el('span', 'ver-meta', metaParts.join(' · ')));
     left.append(logo, info);
 
@@ -122,7 +137,7 @@ export function versionSettingsSection(section, h) {
         try {
           const res = await h.api('/api/version/check', { method: 'POST', body: {} });
           if (res?.version) setVersionState(res.version);
-          if (res?.version?.checkState === 'offline') h.toast?.('当前无法连接更新源，请稍后再试');
+          if (res?.version?.checkState === 'offline') h.toast?.('无法连接更新源，请稍后再试');
           else if (res?.version?.checkState === 'rate_limited') h.toast?.('检查过于频繁，已保留上次结果');
           else if (res?.version?.updateAvailable) h.toast?.(`发现新版本 v${res.version.latest}`);
           else h.toast?.('当前已是最新版本');
@@ -146,13 +161,12 @@ export function versionSettingsSection(section, h) {
     hero.append(left, acts);
     sec.append(hero);
 
-    // Conditional update banner when a newer remote version exists
     if (v?.updateAvailable && v.latest) {
       const banner = el('div', 'ver-update-banner');
       const bText = el('div', 'ver-update-text');
       bText.append(
         el('strong', '', `有可用更新：v${v.latest}`),
-        el('p', '', v.latestSummary || '新版本已在仓库发布，可前往 GitHub 查看变更并拉取部署。'),
+        el('p', '', v.latestSummary || '新版本已在仓库发布，可前往 GitHub 查看变更。'),
       );
       const bActs = el('div', 'ver-update-acts');
       if (v.releaseUrl) {
@@ -178,7 +192,29 @@ export function versionSettingsSection(section, h) {
       sec.append(banner);
     }
 
-    // Release notes from CHANGELOG.md (current expanded + past collapsed)
+    slot.replaceChildren(sec);
+  };
+
+  render();
+  ackJustUpdated(h, versionState);
+  trackEvent('version_view', versionState?.current || 'about');
+  const unsub = onVersionChange(() => { if (slot.isConnected) render(); });
+  slot._cleanup = unsub;
+  return slot;
+}
+
+/** L3 Sub-page: full CHANGELOG release notes (with inline MD) + Runtime CLI versions. */
+export function changelogSubpage(section, h) {
+  const slot = el('div', 'ver-slot');
+  let loaded = Boolean(changelogCache);
+  let alive = true;
+
+  const render = () => {
+    const v = versionState || changelogCache?.version || null;
+    const entries = changelogCache?.entries || [];
+    const clis = changelogCache?.clis || [];
+
+    const notesSec = section('更新日志');
     const notesBox = el('div', 'ver-notes');
     if (!loaded) {
       notesBox.append(el('p', 'sheet-muted', '正在读取更新日志…'));
@@ -195,11 +231,13 @@ export function versionSettingsSection(section, h) {
         el('span', 'ver-current-tag', curIdx >= 0 ? `当前版本 · ${primary.tag}` : `最新记录 · ${primary.tag || '开发版'}`),
         primary.date ? el('span', 'sheet-meta', primary.date) : '',
       );
-      curCard.append(curHead, el('p', 'ver-current-title', primary.title), renderHighlights(primary.highlights));
+      const curTitle = el('p', 'ver-current-title');
+      curTitle.append(renderInlineMd(primary.title));
+      curCard.append(curHead, curTitle, renderHighlights(primary.highlights));
       notesBox.append(curCard);
 
       if (others.length) {
-        const histLabel = el('p', 'ui-field-label ver-hist-label', `历史版本记录（${others.length}）`);
+        const histLabel = el('p', 'ui-field-label ver-hist-label', `历史版本（${others.length}）`);
         const histList = el('div', 'ver-history');
         for (const entry of others.slice(0, 15)) {
           const det = el('details', 'ver-hist-item');
@@ -215,40 +253,35 @@ export function versionSettingsSection(section, h) {
         notesBox.append(histLabel, histList);
       }
     }
-    sec.append(notesBox);
+    notesSec.append(notesBox);
 
-    // Compact environment & CLI versions
     const envSec = section('运行环境');
     const dl = el('dl', 'kv');
     dl.append(el('dt', '', '站点地址'), el('dd', '', location.host));
     for (const c of clis) dl.append(el('dt', '', c.name), el('dd', '', c.version));
     envSec.append(dl);
 
-    slot.replaceChildren(sec, envSec);
+    slot.replaceChildren(notesSec, envSec);
   };
 
   render();
-  trackEvent('version_view', versionState?.current || 'about');
   (async () => {
     try {
       const data = await h.api('/api/version/changelog');
       changelogCache = data;
       loaded = true;
-      if (data?.version) setVersionState(data.version);
-      if (data?.version?.justUpdated) {
-        writeLocalSeen(data.version.current);
-        h.api('/api/version/ack', { method: 'POST', body: { seenVersion: data.version.current } })
-          .then((r) => { if (r?.version) setVersionState(r.version); })
-          .catch(() => {});
+      if (data?.version) {
+        setVersionState(data.version);
+        ackJustUpdated(h, data.version);
       }
-      if (slot.isConnected) render();
+      if (alive && slot.isConnected) render();
     } catch {
       loaded = true;
-      if (slot.isConnected) render();
+      if (alive && slot.isConnected) render();
     }
   })();
 
-  const unsub = onVersionChange(() => { if (slot.isConnected) render(); });
-  slot._cleanup = unsub;
+  const unsub = onVersionChange(() => { if (alive && slot.isConnected) render(); });
+  slot._cleanup = () => { alive = false; unsub(); };
   return slot;
 }

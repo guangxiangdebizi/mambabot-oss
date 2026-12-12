@@ -7,6 +7,7 @@ import { APP_VERSION } from './version.js';
 import { historyText } from './gemini-protocol.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { pathTo } from './store.js';
+import { buildContextMeter, createMeterEmitter, extractCodexLastTokens } from './context-meter.js';
 
 const MAX_LINE = 16 * 1024 * 1024;
 const TURN_START = new Set(['turn/start', 'thread/compact/start']);
@@ -89,9 +90,8 @@ export function codexThreadPlan(conv, parentId, machine = null) {
 /** Context window of a branch from its newest Codex reply (what the next request will carry). */
 export function codexContext(msg) {
   const u = msg?.codexUsage;
-  const last = u?.last;
-  if (!last || !u.modelContextWindow) return null;
-  const totalTokens = (last.inputTokens || 0) + (last.outputTokens || 0);
+  const totalTokens = extractCodexLastTokens(u);
+  if (totalTokens === null || !u?.modelContextWindow) return null;
   return {
     totalTokens, maxTokens: u.modelContextWindow, percentage: Math.round((totalTokens / u.modelContextWindow) * 100),
     model: msg.modelUsed || null, categories: [],
@@ -457,7 +457,32 @@ export class CodexRunner {
       run.textByItem.set(params.itemId, (run.textByItem.get(params.itemId) || '') + params.delta);
       run.translator.appendText(params.delta, params.itemId);
     }
-    if (method === 'thread/tokenUsage/updated') run.msg.codexUsage = params.tokenUsage;
+    if (method === 'thread/tokenUsage/updated') {
+      const prev = run.msg.codexUsage || {};
+      const next = params.tokenUsage || {};
+      run.msg.codexUsage = {
+        ...prev, ...next,
+        last: next.last || prev.last || null,
+        modelContextWindow: next.modelContextWindow || prev.modelContextWindow || null,
+      };
+      if (run.inTurn && next.last && run.msg.codexUsage.modelContextWindow) {
+        const used = extractCodexLastTokens(run.msg.codexUsage);
+        if (used !== null) {
+          run.emitMeter ||= createMeterEmitter((ev) => this.manager.emit(run, ev));
+          run.emitMeter(buildContextMeter({
+            state: 'ready', provider: 'codex', machine: run.remote?.host || null,
+            model: run.msg.modelUsed || run.msg.requested?.model || null,
+            usedTokens: used, maxTokens: run.msg.codexUsage.modelContextWindow,
+            canCompact: false, live: true, precision: 'stream',
+          }));
+          const lastComp = [...run.compactIndex.values()].at(-1);
+          if (lastComp !== undefined && run.msg.parts[lastComp]?.state === 'done' && run.msg.parts[lastComp].postTokens === null) {
+            run.msg.parts[lastComp].postTokens = used;
+            run.translator.updatePart(lastComp);
+          }
+        }
+      }
+    }
     if (method === 'item/started' || method === 'item/completed') {
       const item = params.item; const completed = method === 'item/completed';
       if (completed) run.items.delete(item.id); else run.items.set(item.id, item);

@@ -123,7 +123,7 @@ export function providersSection(section, h) {
           });
           group.append(item);
         }
-        sec.append(group, el('p', 'sheet-muted', '仅决定新对话默认使用的服务。已有对话和定时任务各自固定在原服务上；实时配额可在独立的「额度与用量」中查看。'));
+        sec.append(group, el('p', 'sheet-muted', '仅决定新对话默认服务；已有对话与定时任务不受影响。'));
         frag.append(sec);
       } else if (providers.length === 1) {
         const only = providers[0];
@@ -218,10 +218,10 @@ export function providersSection(section, h) {
 /* ---------------- permissions & remote images ---------------- */
 
 const PERM_OPTIONS = [
-  ['manual', '逐条确认', '每个需要授权的操作都弹出卡片，由你允许或拒绝。最稳妥，也最费事。'],
-  ['acceptEdits', '自动允许改文件', '读写、编辑文件直接放行；运行命令、联网等其他操作仍需你确认。'],
-  ['auto', '自动判断', '由当前 AI 服务判断风险：常规操作直接执行，拿不准的仍会弹卡片问你。'],
-  ['bypassPermissions', '完全放行', '工具和命令直接执行，不逐条确认。删除数据、修改系统配置和对外发送等操作，助理仍须先征得你的明确同意。'],
+  ['manual', '逐条确认', '每次执行工具或命令前弹出审批卡片。'],
+  ['acceptEdits', '自动允许改文件', '读写与编辑文件直接放行，运行命令仍需确认。'],
+  ['auto', '自动判断', '常规操作自动放行，高风险动作弹出审批。'],
+  ['bypassPermissions', '完全放行', '所有工具直接执行（删除、系统配置与外发仍须本人同意）。'],
 ];
 
 export function permissionSection(section, h) {
@@ -230,7 +230,7 @@ export function permissionSection(section, h) {
   const group = el('div', 'perm-list');
   group.setAttribute('role', 'radiogroup');
   group.setAttribute('aria-label', '权限模式');
-  const warn = el('p', 'perm-warn', '完全放行时，能登录此网页的人、定时任务与网页内容都可能直接触发系统命令，请保管好登录密钥。涉及删除数据、修改系统配置或对外发送，助理仍需先征得你同意。');
+  const warn = el('p', 'perm-warn', '完全放行下，所有已登录设备与定时任务可直接执行命令，请保管好登录密钥。');
   warn.hidden = current !== 'bypassPermissions';
   for (const [value, label, desc] of PERM_OPTIONS) {
     const opt = el('label', `perm-opt${value === 'bypassPermissions' ? ' risky' : ''}`);
@@ -261,8 +261,8 @@ export function permissionSection(section, h) {
 }
 
 const REMOTE_OPTIONS = [
-  ['auto', '自动显示', '回复里的网络图片由服务器代为下载并直接显示（手机在国内也能看到海外图片）。'],
-  ['click', '点击后显示', '先显示“加载图片”按钮，点击后才下载。对外链隐私有顾虑时选这个。'],
+  ['auto', '自动显示', '回复中的外链图片由服务器代为加载并直接展示。'],
+  ['click', '点击后显示', '先显示加载按钮，点击后再请求外部图片。'],
 ];
 
 export function remoteImagesSection(section, h) {
