@@ -1,6 +1,7 @@
 import { lstat, mkdir, readlink, rm, symlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathTo } from './store.js';
+import { sanitizeChildEnv } from './proc.js';
 
 const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
 const EFFORT_RE = /^(.+)-(low|medium|high|xhigh|max)$/;
@@ -198,7 +199,7 @@ export function usesGeminiEnvAuth(cfg = {}, flavor = detectGeminiFlavor(cfg), en
 export function buildGeminiEnv(cfg = {}, extra = {}, baseEnv = process.env) {
   const flavor = detectGeminiFlavor(cfg);
   const envAuth = usesGeminiEnvAuth(cfg, flavor, baseEnv);
-  const env = { ...baseEnv, NO_COLOR: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...extra };
+  const env = sanitizeChildEnv(baseEnv, { NO_COLOR: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...extra });
   if (!envAuth) {
     for (const key of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA']) delete env[key];
     return env;

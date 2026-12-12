@@ -141,7 +141,7 @@ export class TodoStore {
 export const TODO_TOOLS = [
   {
     name: 'list_todos',
-    description: '列出所有者的待办清单（用户中心 › 待办）。待办没有日期和截止时间，只有“未完成/已完成”两种状态。返回未完成的（按所有者排的顺序）和最近完成的。',
+    description: '列出所有者的待办清单（工作台 › 待办）。待办没有日期和截止时间，只有“未完成/已完成”两种状态。返回未完成的（按所有者排的顺序）和最近完成的。',
     inputSchema: {
       type: 'object',
       properties: { includeDone: { type: 'boolean', description: '是否带上已完成的（默认只带最近 20 条）' } },

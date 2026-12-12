@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { buildGeminiEnv, detectGeminiFlavor } from './gemini-protocol.js';
 import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
+import { APP_VERSION } from './version.js';
 
 const MAX_LINE = 16 * 1024 * 1024;
 
@@ -119,7 +120,7 @@ export class AcpClient {
 
   async open({ resumeSessionId = null, forkSessionId = null, systemAppend = '' } = {}) {
     this.info = await this.request('initialize', {
-      protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'mambabot', version: '0.9.0' },
+      protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'mambabot', version: APP_VERSION },
     });
     const caps = this.info?.agentCapabilities || {};
     const canAppend = Boolean(caps._meta?.antigravity?.systemPrompt?.append);

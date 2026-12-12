@@ -5,6 +5,7 @@
 import { appendFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
+import { computeLifecycle, defaultLifecycleState, normalizeLifecycleState } from './lifecycle.js';
 
 const MAX_EVENTS = 5000;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -18,6 +19,7 @@ export const ALLOWED_EVENT_TYPES = new Set([
   'center_open', 'center_module', 'plus_menu_pick', 'slash_use', 'model_switch',
   'reply_stop', 'reply_followup', 'reply_steer', 'message_edit', 'message_regen',
   'file_preview', 'sidebar_toggle', 'ui_change', 'starter_click', 'quick_dismiss',
+  'usage_open', 'settings_tab', 'version_view',
 ]);
 
 const DEVICES = new Set(['desktop', 'mobile', 'tablet']);
@@ -26,7 +28,7 @@ const POINTERS = new Set(['fine', 'coarse']);
 const TOOL_LABELS = { files: '文件与阅读器', terminal: '终端面板', browser: '云端浏览器', side: '旁路提问' };
 const MOD_LABELS = {
   files: '文件与阅读器', terminal: '终端面板', browser: '云端浏览器', side: '旁路提问',
-  daily: '每日任务', todos: '待办清单', tasks: '定时任务', monitor: '设备监控',
+  daily: '每日任务', todos: '待办清单', memory: '共享记忆', tasks: '定时任务', monitor: '设备监控',
 };
 const PRUNABLE_MODS = ['terminal', 'browser', 'side', 'daily', 'todos', 'tasks', 'monitor'];
 
@@ -205,16 +207,20 @@ export function buildSuggestions(summary, { uiConfig, serverFeatures = {}, state
         suggestedPatch: { preset: 'simple' },
       });
     } else if (unused.length >= 2) {
-      const names = unused.map((id) => MOD_LABELS[id]).join('、');
-      push({
-        id: `hide_unused_${unused.join('_')}`,
-        category: 'modules',
-        confidence: 'medium',
-        title: `隐藏长期未用的 ${unused.length} 个模块`,
-        reason: `最近 ${summary.windowDays} 天你一直没用过「${names}」，可以先隐藏让界面和菜单更精简，日后随时能在设置里或对 AI 一句话重新打开。`,
-        evidence: { unused, sessions: summary.sessions },
-        suggestedPatch: { modules: Object.fromEntries(unused.map((id) => [id, false])) },
-      });
+      const suppressed = new Set(Array.isArray(state.suppressedUnused) ? state.suppressedUnused : []);
+      const freshUnused = unused.filter((id) => !suppressed.has(id));
+      if (freshUnused.length >= 2) {
+        const names = freshUnused.map((id) => MOD_LABELS[id]).join('、');
+        push({
+          id: 'hide_unused_modules',
+          category: 'modules',
+          confidence: 'medium',
+          title: `隐藏长期未用的 ${freshUnused.length} 个模块`,
+          reason: `最近 ${summary.windowDays} 天你一直没用过「${names}」，可以先隐藏让界面和菜单更精简，日后随时能在设置里或对 AI 一句话重新打开。`,
+          evidence: { unused: freshUnused, sessions: summary.sessions },
+          suggestedPatch: { modules: Object.fromEntries(freshUnused.map((id) => [id, false])) },
+        });
+      }
     }
   }
 
@@ -285,13 +291,18 @@ export class BehaviorStore {
     this.statePath = join(dataDir, 'behavior-state.json');
     this.now = now;
     this.events = [];
-    this.state = { dismissed: {}, applied: {}, lastPromptedAt: 0 };
+    this.state = { dismissed: {}, applied: {}, suppressedUnused: [], lastPromptedAt: 0, lifecycle: defaultLifecycleState() };
     this.writeChain = Promise.resolve();
   }
 
   async load() {
     await ensurePrivateDir(this.dir);
-    this.state = { dismissed: {}, applied: {}, lastPromptedAt: 0, ...(await readJson(this.statePath, {})) };
+    const loadedState = await readJson(this.statePath, {});
+    this.state = {
+      dismissed: {}, applied: {}, suppressedUnused: [], lastPromptedAt: 0,
+      ...(loadedState && typeof loadedState === 'object' ? loadedState : {}),
+      lifecycle: normalizeLifecycleState(loadedState?.lifecycle),
+    };
     const raw = await readFile(this.logPath, 'utf8').catch(() => '');
     const cutoff = this.now() - RETENTION_MS;
     const loaded = [];
@@ -318,6 +329,19 @@ export class BehaviorStore {
     }
     if (!clean.length) return 0;
     this.events.push(...clean);
+    let stateDirty = false;
+    const lc = this.state.lifecycle || (this.state.lifecycle = defaultLifecycleState());
+    for (const ev of clean) {
+      if (!lc.firstSeenAt || ev.ts < lc.firstSeenAt) { lc.firstSeenAt = ev.ts; stateDirty = true; }
+      if (ev.type === 'slash_use' && !lc.milestones.usedSlash) { lc.milestones.usedSlash = true; stateDirty = true; }
+      if (ev.type === 'reply_steer') { lc.milestones.steerCount += 1; stateDirty = true; }
+      if (ev.type === 'message_edit') { lc.milestones.editCount += 1; stateDirty = true; }
+      if (ev.type === 'ui_change' && !lc.milestones.customizedUi) { lc.milestones.customizedUi = true; stateDirty = true; }
+      if (ev.type === 'starter_click' && ev.target && !lc.milestones.clickedStarters.includes(ev.target)) {
+        lc.milestones.clickedStarters = [...lc.milestones.clickedStarters, ev.target].slice(0, 20);
+        stateDirty = true;
+      }
+    }
     const needsCompact = this.events.length > MAX_EVENTS + 400;
     if (needsCompact) {
       const cutoff = nowMs - RETENTION_MS;
@@ -326,9 +350,45 @@ export class BehaviorStore {
     } else {
       const lines = `${clean.map((e) => JSON.stringify(e)).join('\n')}\n`;
       this.writeChain = this.writeChain.catch(() => {}).then(() => appendFile(this.logPath, lines, { mode: 0o600 }));
-      await this.writeChain;
+      if (stateDirty) await this.saveState();
+      else await this.writeChain;
     }
     return clean.length;
+  }
+
+  recordCustomizedUi() {
+    const lc = this.state.lifecycle || (this.state.lifecycle = defaultLifecycleState());
+    if (!lc.milestones.customizedUi) {
+      lc.milestones.customizedUi = true;
+      this.saveState().catch(() => {});
+    }
+  }
+
+  async resetGuidance() {
+    const lc = this.state.lifecycle || (this.state.lifecycle = defaultLifecycleState());
+    lc.milestones.clickedStarters = [];
+    lc.milestones.steerCount = 0;
+    lc.milestones.editCount = 0;
+    await this.saveState();
+  }
+
+  lifecycle({ store = null, uiConfig = {} } = {}) {
+    const res = computeLifecycle({
+      store,
+      behaviorState: this.state,
+      behaviorEvents: this.events,
+      uiConfig,
+      nowMs: this.now(),
+    });
+    // Monotonic ratchet: persist higher peaks so 30-day log rolling or deletions never regress veterans.
+    const lc = this.state.lifecycle || (this.state.lifecycle = defaultLifecycleState());
+    let changed = false;
+    if (res.metrics.firstSeenAt && (!lc.firstSeenAt || res.metrics.firstSeenAt < lc.firstSeenAt)) { lc.firstSeenAt = res.metrics.firstSeenAt; changed = true; }
+    if (res.metrics.activeDays > lc.peakActiveDays) { lc.peakActiveDays = res.metrics.activeDays; changed = true; }
+    if (res.metrics.totalConversations > lc.peakConversations) { lc.peakConversations = res.metrics.totalConversations; changed = true; }
+    if (res.metrics.totalMessages > lc.peakUserMessages) { lc.peakUserMessages = res.metrics.totalMessages; changed = true; }
+    if (changed) this.saveState().catch(() => {});
+    return res;
   }
 
   rewriteLog() {
@@ -361,6 +421,12 @@ export class BehaviorStore {
     } else if (action === 'dismissed' || action === 'snoozed') {
       const ttl = Math.max(1, Math.min(365, Number(days) || (action === 'snoozed' ? 7 : 30))) * 86400 * 1000;
       this.state.dismissed[id] = { at: nowMs, until: nowMs + ttl };
+      if (id === 'hide_unused_modules') {
+        const curSummary = summarizeBehavior(this.events, { nowMs });
+        const used = (m) => (curSummary.panelOpens[m] || 0) + (curSummary.centerModules[m] || 0) + (curSummary.plusPicks[m] || 0);
+        const nowUnused = PRUNABLE_MODS.filter((m) => used(m) === 0);
+        this.state.suppressedUnused = [...new Set([...(this.state.suppressedUnused || []), ...nowUnused])];
+      }
       this.state.lastPromptedAt = nowMs;
     } else {
       throw new BehaviorError(400, '不支持的处理动作');
@@ -371,7 +437,8 @@ export class BehaviorStore {
 
   async clear() {
     this.events = [];
-    this.state = { dismissed: {}, applied: {}, lastPromptedAt: 0 };
+    const keepLifecycle = normalizeLifecycleState(this.state.lifecycle);
+    this.state = { dismissed: {}, applied: {}, suppressedUnused: [], lastPromptedAt: 0, lifecycle: keepLifecycle };
     await rm(this.logPath, { force: true }).catch(() => {});
     await this.saveState();
   }

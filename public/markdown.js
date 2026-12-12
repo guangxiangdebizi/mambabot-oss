@@ -41,10 +41,12 @@ export function parseBlocks(src) {
     const line = lines[i];
     const fence = line.match(FENCE);
     if (fence) {
-      const marker = fence[1][0].repeat(3);
+      const fChar = fence[1][0];
+      const fLen = fence[1].length;
+      const closeRe = new RegExp(`^ {0,3}${fChar === '`' ? '`' : '~'}{${fLen},}[ \\t]*$`);
       const body = [];
       i += 1;
-      while (i < lines.length && !lines[i].trim().startsWith(marker)) body.push(lines[i++]);
+      while (i < lines.length && !closeRe.test(lines[i])) body.push(lines[i++]);
       i += 1; // closing fence (absent while a reply is still streaming)
       blocks.push({ type: 'code', lang: fence[2], text: body.join('\n') });
       continue;
@@ -341,6 +343,30 @@ function renderBlocks(doc, parent, blocks, opts, tight = false) {
       default: break;
     }
   }
+}
+
+/**
+ * Installs a single delegated document-level click handler for every rendered `.code-block` copy
+ * button (main chat, /btw side panel, file reader, share page). Idempotent.
+ */
+let copyInstalled = false;
+export function installCodeCopyHandler(onError = null) {
+  if (copyInstalled || typeof document === 'undefined') return;
+  copyInstalled = true;
+  document.addEventListener('click', async (e) => {
+    const btn = e.target instanceof Element ? e.target.closest('button[data-action="copy-code"]') : null;
+    if (!btn) return;
+    const code = btn.closest('.code-block')?.querySelector('code')?.textContent || '';
+    try {
+      await navigator.clipboard.writeText(code);
+      btn.textContent = '已复制';
+    } catch {
+      btn.textContent = '复制失败';
+      onError?.('无法访问剪贴板，请手动复制');
+    }
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => { btn.textContent = '复制'; }, 1500);
+  });
 }
 
 /**

@@ -3,6 +3,7 @@ import { extname } from 'node:path';
 import { HostFiles } from './hostfiles.js';
 import { IMAGE_TYPES } from './preview.js';
 import { MAX_UPLOAD } from './uploads.js';
+import { APP_VERSION } from './version.js';
 import { imageRefs } from '../public/markdown.js';
 
 // Lets a Claude run show the owner a file from this host inside its reply: images inline,
@@ -95,7 +96,7 @@ export class MediaMcp {
         return [200, reply({
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: MEDIA_SERVER, version: '1.0.0' },
+          serverInfo: { name: MEDIA_SERVER, version: APP_VERSION },
           instructions: '把服务器上的文件作为附件卡片交给所有者（可在网页里直接阅读或下载）。',
         })];
       case 'ping': return [200, reply({})];

@@ -334,7 +334,7 @@ export class MachineStore {
     return { rootReal, dirReal, entries };
   }
 
-  async listDir(id, rootPath, raw = '') {
+  async listDir(id, rootPath, raw = '', { force = false } = {}) {
     const m = this.get(id);
     if (!m) throw new MachineError(404, '远程机器不存在');
     const scope = this.scope(m, rootPath);
@@ -342,7 +342,7 @@ export class MachineStore {
     if (parts.some((p) => isHiddenDir(p))) throw new MachineError(403, '这个位置可能含有凭据，不能在网页上查看');
     const key = `${id}|${scope.base}|${parts.join('/')}`;
     const hit = this.lists.get(key);
-    if (hit && Date.now() - hit.at < LIST_TTL_MS) return hit.value;
+    if (!force && hit && Date.now() - hit.at < LIST_TTL_MS) return hit.value;
     const { dirReal, entries } = await this.listCanonical(m, scope, parts);
     const shown = entries
       .filter((e) => (e.type === 'dir' || e.type === 'file') && !hiddenName(e.name, e.type))

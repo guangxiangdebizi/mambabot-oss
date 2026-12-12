@@ -227,7 +227,8 @@ function entryNode(it) {
   head.setAttribute('aria-expanded', String(open));
   const chev = icon(open ? 'chevron-down' : 'chevron-right', 14);
   const first = (it.command || '').split('\n')[0];
-  head.append(chev, el('span', 'tm-who', it.who === 'me' ? '你' : 'Claude'), el('code', 'tm-cmd', first || it.desc || '（命令）'), el('span', 'tm-state', stateText(it)));
+  const aiName = it.provider === 'codex' ? 'Codex' : it.provider === 'gemini' ? 'Antigravity' : 'Claude';
+  head.append(chev, el('span', 'tm-who', it.who === 'me' ? '你' : aiName), el('code', 'tm-cmd', first || it.desc || '（命令）'), el('span', 'tm-state', stateText(it)));
   box.append(head);
   if (it.who === 'claude' && it.desc && it.desc !== first) box.append(el('p', 'tm-desc', it.desc));
   if (!open) return box;
@@ -260,8 +261,8 @@ function renderFeed(toBottom = false) {
   if (!list.length) {
     const empty = el('div', 'tm-empty');
     empty.append(icon('terminal', 28),
-      el('p', '', st.filter === 'claude' ? 'Claude 在这个对话里还没有运行过命令。' : '在下面输入命令，回车运行。'),
-      el('p', 'tm-meta', '命令在当前项目目录里运行，cd 会保留到下一条命令；需要交互输入时，在运行中直接输入回车发送。Claude 在这个对话里运行的命令也会列在这里，点开能看完整命令和输出。'));
+      el('p', '', st.filter === 'claude' ? 'AI 在这个对话里还没有运行过命令。' : '在下面输入命令，回车运行。'),
+      el('p', 'tm-meta', '命令在当前项目目录里运行，cd 会保留到下一条命令；需要交互输入时，在运行中直接输入回车发送。AI 在这个对话里运行的命令也会列在这里，点开能看完整命令和输出。'));
     ui.feed.append(empty);
   }
   for (const it of list) ui.feed.append(entryNode(it));

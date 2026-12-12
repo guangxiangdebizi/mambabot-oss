@@ -21,7 +21,11 @@ export async function makeDirs() {
 export async function startApp(dirs, overrides = {}) {
   const cfg = loadConfig({
     host: '127.0.0.1', port: 0, configDir: dirs.configDir, dataDir: dirs.dataDir, claudeCwd: dirs.claudeCwd,
-    claudeBin: process.execPath, claudePrefixArgs: [FAKE], stopGraceMs: 300, browserEnabled: false, autoCheckServices: false, ...overrides,
+    claudeBin: process.execPath, claudePrefixArgs: [FAKE], stopGraceMs: 300, browserEnabled: false,
+    autoCheckServices: false, versionCheckEnabled: false,
+    geminiBin: '', codexBin: '', claudeAccounts: [], geminiAccounts: [],
+    plannerUrl: '', plannerTokenFile: '', monitorExclude: [], monitorHosts: [], accountLinks: [],
+    ...overrides,
   });
   const app = await createApp(cfg, quiet);
   const { port } = await app.listen();

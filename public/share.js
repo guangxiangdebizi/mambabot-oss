@@ -1,4 +1,5 @@
-import { renderMarkdown } from './markdown.js';
+import { installCodeCopyHandler, renderMarkdown } from './markdown.js';
+import { highlight } from './highlight.js';
 import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,25 +24,14 @@ function render(data) {
     } else {
       if (m.tools) node.append(el('p', 'share-note', `使用了 ${m.tools} 个工具`));
       const body = el('div', 'msg-body md');
-      body.append(renderMarkdown(m.text));
+      body.append(renderMarkdown(m.text, document, { highlight }));
       node.append(body);
     }
     box.append(node);
   }
 }
 
-$('share-messages').addEventListener('click', async (e) => {
-  const b = e.target.closest('button[data-action="copy-code"]');
-  if (!b) return;
-  const code = b.closest('.code-block')?.querySelector('code')?.textContent || '';
-  try {
-    await navigator.clipboard.writeText(code);
-    b.textContent = '已复制';
-  } catch {
-    b.textContent = '复制失败';
-  }
-  setTimeout(() => { b.textContent = '复制'; }, 1500);
-});
+installCodeCopyHandler();
 
 (async () => {
   const token = location.pathname.split('/').pop();

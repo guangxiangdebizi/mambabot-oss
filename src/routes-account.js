@@ -5,12 +5,12 @@ import { TOOL_NAME } from './remote-runtimes.js';
 import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
 
-export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior)(\/|$)/;
+export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version)(\/|$)/;
 
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
-  codex, remoteSvcs, cookieFlags, ui, events,
+  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, cliVersions = () => [],
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -140,15 +140,43 @@ export function createAccountRoutes({
 
   async function uiApi(req, res, path, method) {
     if (path === '/api/capabilities' && method === 'GET') return sendJson(res, 200, ui.capabilities());
-    if (path === '/api/events' && method === 'GET') { events.subscribe(res, { ui: { uiConfig: ui.get() } }); return undefined; }
-    if (path === '/api/ui-config') {
-      if (method === 'GET') return sendJson(res, 200, { uiConfig: ui.get(), presets: Object.values(PRESET_META) });
-      if (method === 'PUT') return sendJson(res, 200, { uiConfig: await ui.update(await readBody(req)) });
+    if (path === '/api/events' && method === 'GET') {
+      const init = { ui: { uiConfig: ui.get(), lifecycle: ui.lifecycle() } };
+      if (versionService) init.version = { version: versionService.summary() };
+      events.subscribe(res, init);
+      return undefined;
     }
-    if (path === '/api/ui-config/reset' && method === 'POST') return sendJson(res, 200, { uiConfig: await ui.reset() });
+    if (path === '/api/ui-config') {
+      if (method === 'GET') return sendJson(res, 200, { uiConfig: ui.get(), lifecycle: ui.lifecycle(), presets: Object.values(PRESET_META) });
+      if (method === 'PUT') return sendJson(res, 200, { uiConfig: await ui.update(await readBody(req)), lifecycle: ui.lifecycle() });
+    }
+    if (path === '/api/ui-config/reset' && method === 'POST') return sendJson(res, 200, { uiConfig: await ui.reset(), lifecycle: ui.lifecycle() });
+    if (path === '/api/ui-config/guidance/reset' && method === 'POST') {
+      return sendJson(res, 200, { uiConfig: await ui.resetGuidance(), lifecycle: ui.lifecycle() });
+    }
+    if (path === '/api/version/changelog' && method === 'GET' && versionService) {
+      const entries = await versionService.readChangelog();
+      return sendJson(res, 200, { version: versionService.summary(), entries, clis: cliVersions() });
+    }
+    if (path === '/api/version/check' && method === 'POST' && versionService) {
+      const v = await versionService.check({ force: true });
+      return sendJson(res, 200, { version: v });
+    }
+    if (path === '/api/version/ack' && method === 'POST' && versionService) {
+      const body = await readBody(req);
+      try {
+        const v = await versionService.ack({
+          ...(body.seenVersion !== undefined ? { seenVersion: body.seenVersion } : {}),
+          ...(body.dismissVersion !== undefined ? { dismissVersion: body.dismissVersion } : {}),
+        });
+        return sendJson(res, 200, { version: v });
+      } catch (err) {
+        throw new HttpError(err.status || 400, err.message);
+      }
+    }
     if (path === '/api/behavior/events' && method === 'POST') {
       const body = await readBody(req);
-      return sendJson(res, 200, { accepted: await ui.behavior.ingest(body.events || []) });
+      return sendJson(res, 200, { accepted: await ui.behavior.ingest(body.events || []), lifecycle: ui.lifecycle() });
     }
     if (path === '/api/behavior/insights' && method === 'GET') return sendJson(res, 200, ui.behavior.insights());
     if (path === '/api/behavior/ack' && method === 'POST') {
@@ -190,13 +218,15 @@ export function createAccountRoutes({
     });
   }
 
-  async function checkProvider(res, id) {
+  async function checkProvider(req, res, id) {
+    const body = await readBody(req).catch(() => ({}));
+    const force = Boolean(body?.force);
     if (id === 'gemini') {
       if (!cfg.geminiBin) throw new HttpError(400, '尚未配置 Gemini');
-      return sendJson(res, 200, { availability: await geminiService(null).check() });
+      return sendJson(res, 200, { availability: await geminiService(null).check({ force }) });
     }
     if (!cfg.codexBin) throw new HttpError(400, '尚未配置 Codex');
-    return sendJson(res, 200, { availability: await codex.check() });
+    return sendJson(res, 200, { availability: await codex.check({ force }) });
   }
 
   function geminiAccountsApi(res) {

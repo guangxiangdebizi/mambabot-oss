@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="/center.css">
   <link rel="stylesheet" href="/picker.css">
   <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/usage.css">
   <link rel="stylesheet" href="/memory.css">
   <link rel="stylesheet" href="/transfer.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
@@ -46,7 +48,13 @@
   <link rel="modulepreload" href="/ui-prefs.js">
   <link rel="modulepreload" href="/behavior.js">
   <link rel="modulepreload" href="/memory.js">
+  <link rel="modulepreload" href="/version.js">
+  <link rel="modulepreload" href="/usage.js">
+  <link rel="modulepreload" href="/account-menu.js">
+  <link rel="modulepreload" href="/settings-sections.js">
+  <link rel="modulepreload" href="/settings.js">
   <link rel="modulepreload" href="/ui-customizer.js">
+  <link rel="modulepreload" href="/model-picker.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -68,7 +76,6 @@
     <aside id="sidebar" class="sidebar" aria-label="侧边栏">
       <div class="sb-head">
         <button id="sb-collapse" type="button" class="icon-btn" aria-label="收起侧边栏" data-tip="收起侧边栏" data-tip-pos="bottom" data-tip-align="start" data-icon="sidebar"></button>
-        <button id="sb-new" type="button" class="icon-btn" aria-label="新对话" data-tip="新对话" data-tip-pos="bottom" data-tip-align="end" data-icon="compose"></button>
       </div>
       <div class="sb-actions">
         <button id="new-chat" type="button" class="sb-row" data-icon-lead="compose"><span>新对话</span></button>
@@ -77,16 +84,21 @@
           <label for="search" class="sr-only">搜索对话</label>
           <input id="search" type="search" placeholder="搜索标题和内容" autocomplete="off" spellcheck="false">
         </div>
+        <button id="open-center" type="button" class="sb-row wb-entry" aria-haspopup="dialog" aria-controls="center-dialog">
+          <span id="wb-entry-icon" class="wb-entry-ico" data-icon="layers" aria-hidden="true"></span>
+          <span id="wb-entry-title" class="wb-entry-title">工作台</span>
+          <span id="uc-entry-sub" class="wb-entry-badge" hidden></span>
+        </button>
       </div>
       <nav class="conv-nav" aria-label="历史对话">
         <p id="conv-empty" class="conv-empty" hidden>还没有对话</p>
         <div id="conv-groups"></div>
       </nav>
       <div class="sb-foot">
-        <button id="open-center" type="button" class="sb-row uc-entry" aria-haspopup="dialog" aria-controls="center-dialog">
-          <span class="uc-avatar" data-icon="user" aria-hidden="true"></span>
-          <span class="uc-entry-text"><span class="uc-entry-title">用户中心</span><span id="uc-entry-sub" class="uc-entry-sub">每日任务、待办和设置</span></span>
-          <span class="uc-entry-caret" data-icon="chevron-right" aria-hidden="true"></span>
+        <button id="account-btn" type="button" class="sb-row acct-entry" aria-haspopup="menu" aria-controls="account-pop" aria-expanded="false">
+          <span id="account-avatar" class="acct-avatar" aria-hidden="true"></span>
+          <span class="acct-entry-text"><span id="account-title" class="acct-entry-title">个人账户</span><span id="account-sub" class="acct-entry-sub">额度、设置与版本</span></span>
+          <span class="acct-entry-caret" data-icon="chevron-up" aria-hidden="true"></span>
         </button>
       </div>
     </aside>
@@ -141,10 +153,10 @@
           <div class="composer-bar">
             <button id="attach-btn" type="button" class="icon-btn round" aria-label="更多功能" aria-haspopup="menu" aria-expanded="false" data-tip="附件与工具" data-tip-align="start" data-icon="plus"></button>
             <input id="file-input" type="file" multiple hidden>
-            <span id="composer-model" class="composer-model" aria-live="polite"></span>
+            <button id="composer-model" type="button" class="composer-model" aria-haspopup="dialog" aria-controls="model-pop" title="点击切换模型与推理强度"></button>
             <button id="perm-chip" type="button" class="perm-chip" hidden></button>
             <div id="ask-mode" class="ask-mode" role="radiogroup" aria-label="回复进行中发送的消息" hidden>
-              <button type="button" role="radio" data-mode="add" aria-checked="true" title="补充要求：Claude 完成当前步骤后看到，进入主任务">补充</button>
+              <button type="button" role="radio" data-mode="add" aria-checked="true" title="补充要求：AI 完成当前步骤后看到，进入主任务">补充</button>
               <button type="button" role="radio" data-mode="ask" aria-checked="false" title="提问：在右侧“提问”面板马上回答，不打断主任务，也不进入上下文（同 /btw）">提问</button>
             </div>
             <div class="composer-spacer"></div>
@@ -153,7 +165,7 @@
           </div>
         </form>
         <p id="composer-error" class="composer-error" role="alert" hidden></p>
-        <p class="composer-hint">Enter 发送，Shift + Enter 换行 · 回复可能有误，请核对重要信息。</p>
+        <p id="composer-hint" class="composer-hint">Enter 发送 · Shift + Enter 换行 · / 调出指令</p>
       </div>
     </section>
 
@@ -248,7 +260,7 @@
         <div id="tm-filter" class="seg tm-filter" role="radiogroup" aria-label="显示哪些命令">
           <button type="button" role="radio" data-filter="all" aria-checked="true">全部</button>
           <button type="button" role="radio" data-filter="me" aria-checked="false">我的</button>
-          <button type="button" role="radio" data-filter="claude" aria-checked="false">Claude</button>
+          <button type="button" role="radio" data-filter="claude" aria-checked="false">AI</button>
         </div>
         <span id="tm-root" class="tm-root"></span>
       </div>
@@ -309,6 +321,7 @@
   </div>
 
   <div id="menu-pop" class="popover menu-pop" role="menu" hidden></div>
+  <div id="account-pop" class="popover acct-pop" role="menu" aria-label="账户与个人中心" hidden></div>
   <div id="pop-scrim" class="pop-scrim" hidden></div>
 
   <dialog id="rename-dialog" class="dialog">
@@ -354,32 +367,47 @@
       </div>
     </form>
   </dialog>
-  <!-- 用户中心: both layouts are drawn by center.js from the module registry (center-modules.js). -->
-  <dialog id="center-dialog" class="dialog sheet uc-sheet" aria-label="用户中心">
+  <!-- 工作台: productivity & ops hub rendered from center-modules.js -->
+  <dialog id="center-dialog" class="dialog sheet uc-sheet" aria-label="工作台">
     <div class="uc-shell">
-      <nav id="uc-nav" class="uc-nav" aria-label="用户中心导航" hidden></nav>
+      <nav id="uc-nav" class="uc-nav" aria-label="工作台导航" hidden></nav>
       <div class="uc-main">
         <div class="sheet-head uc-head">
-          <h2 id="center-title" class="dialog-title">用户中心</h2>
+          <h2 id="center-title" class="dialog-title">工作台</h2>
           <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
         </div>
-        <div id="uc-tabs" class="uc-tabs" role="tablist" aria-label="用户中心"></div>
+        <div id="uc-tabs" class="uc-tabs" role="tablist" aria-label="工作台"></div>
         <p id="uc-flash" class="uc-flash" role="alert" hidden></p>
         <div class="sheet-body uc-body">
           <section id="uc-daily" class="uc-panel" role="tabpanel"></section>
           <section id="uc-todos" class="uc-panel" role="tabpanel" hidden></section>
         </div>
-        <div id="uc-tools" class="uc-tools" role="group" aria-label="系统与工具"></div>
-        <div id="uc-foot" class="uc-foot" role="group" aria-label="外观与账户"></div>
+        <div id="uc-tools" class="uc-tools" role="group" aria-label="AI 与运维"></div>
+        <div id="uc-foot" class="uc-foot" hidden></div>
       </div>
     </div>
   </dialog>
-  <dialog id="settings-dialog" class="dialog sheet" aria-labelledby="settings-title">
+  <!-- 额度与用量: dedicated real-time quota dashboard (usage.js) -->
+  <dialog id="usage-dialog" class="dialog sheet us-sheet" aria-labelledby="usage-title">
     <div class="sheet-head">
-      <h2 id="settings-title" class="dialog-title">用量与设置</h2>
+      <h2 id="usage-title" class="dialog-title">额度与用量</h2>
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
-    <div id="settings-body" class="sheet-body"></div>
+    <div id="usage-body" class="sheet-body us-body"></div>
+  </dialog>
+  <!-- 系统设置: categorized 2-column desktop / directory-drilldown mobile shell (settings.js) -->
+  <dialog id="settings-dialog" class="dialog sheet set-sheet" aria-labelledby="settings-title">
+    <div class="set-shell">
+      <nav id="settings-nav" class="set-nav" aria-label="设置分类" hidden></nav>
+      <div class="set-main">
+        <div class="sheet-head set-head">
+          <button id="settings-back" type="button" class="nav-back" aria-label="返回设置目录" hidden><span data-icon="chevron-left" aria-hidden="true"></span><span>设置</span></button>
+          <h2 id="settings-title" class="dialog-title">设置</h2>
+          <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+        </div>
+        <div id="settings-body" class="sheet-body set-body"></div>
+      </div>
+    </div>
   </dialog>
   <dialog id="monitor-dialog" class="dialog sheet" aria-labelledby="monitor-title">
     <div class="sheet-head">

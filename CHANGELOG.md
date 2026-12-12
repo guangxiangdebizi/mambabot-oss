@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-12 - v0.17.0: Lifecycle-fading UX, split Usage & categorized Settings, traditional Account menu, Version system & core bug fixes
+
+- **时间周期 / 成熟度渐进退隐 × 用户水平层级 (`src/lifecycle.js`, `public/ui-prefs.js`, `public/ui-customizer.js`)**: tracks zero-PII dual-source usage maturity (`onboarding` → `familiar` → `veteran`, monotonic so upgrading veterans are never misclassified as newbies). Composer shortcut hint (using `(hover: hover) and (pointer: fine)` capability detection instead of viewport width), blank-screen subtitle, and consumable onboarding starters automatically fade out as familiarity grows to eliminate visual fatigue, with full user override (`自动退隐 / 始终显示 / 极简静默`) in Settings.
+- **彻底拆分独立「额度与用量」与分类分栏「设置」 (`public/usage.js`, `public/settings.js`, `public/settings-sections.js`, `public/settings.css`, `public/usage.css`)**:
+  - Separated high-frequency real-time quota monitoring into a dedicated `#usage-dialog` (single-request multi-service switcher, account identity + CLI version strip, quota cards, reset cards, and `/status` link).
+  - Rebuilt `#settings-dialog` into 5 clean categories (`外观与布局 / AI 服务与记忆 / 权限与安全 / 连接与通知 / 版本与账户`) with desktop 2-column navigation and mobile drill-down directory, lazy-rendering only the active tab.
+- **重构左下角「账户菜单」与「工作台」心智边界 (`public/account-menu.js`, `public/center.js`, `public/center-modules.js`)**: restored a conventional bottom-left Account trigger (avatar, active service/plan, quota/version glance, inline theme switch, Usage, Settings, Version & Updates, and calm Safe Sign-Out), cleanly separated from the personal productivity Workbench (`工作台`: 每日任务 / 待办清单 / 共享记忆 / 定时任务 / 设备监控).
+- **平台版本与更新日志体系 (`src/version.js`, `public/version.js`)**: single source of truth from `package.json` + structured `CHANGELOG.md` parsing, non-blocking ETag-cached update check, SemVer-validated read/dismiss persistence (`version-check.json`), and live SSE unread/update badge sync.
+- **10 项全平台实锤 Bug 清零与底层卫生 (`public/model-picker.js`, `public/markdown.js`, `src/routes-chat.js`, `src/proc.js`, `src/machines.js`, `src/codex.js`)**:
+  - Fixed per-conversation model switches silently overwriting global default `/api/prefs` (now strictly scoped to the open chat, with an explicit `设为新对话默认` link).
+  - Fixed dead `copy-code` buttons in `/btw` side panel and File Reader via a unified document-level handler, and enabled syntax highlighting on shared pages (`public/share.js`).
+  - Fixed CommonMark nested code fence truncation (`markdown.js` 4-backtick fences).
+  - Fixed Codex `commandExecution` being invisible in the Terminal panel and leaking raw English tool names; terminal now displays the real engine name.
+  - Fixed remote AI runs skipping SFTP upload for image-only / >5MB image attachments, remote manual refresh hitting the 10s directory cache (`force=1`), and non-Windows (Linux/macOS) remote path links 404ing.
+  - Fixed `regenerate` weak-network idempotency (`clientId` dedup), Settings provider connection re-checks bypassing stale caches (`force: true`), and stripped internal `AW_*` management env vars from local CLI and terminal child processes (`sanitizeChildEnv`).
+  - Extracted `src/runtime-manager.js` and `public/model-picker.js`, keeping every module well within the 600-line and zero-cycle architectural guardrails.
+
 ## 2026-12-11 - v0.16.0: Good on a poor connection: uploads, downloads, every service through a restart
 
 - **图片先压缩再上传 (`public/image-prep.js`, `public/attachments.js`)**: a picture is redrawn in the page (longest side 2048 px, WebP, JPEG where the browser cannot write that) and sent like that when it is smaller; a 5.9 MB 4K screenshot became 250 KB. Long phone screenshots keep their width, so the text stays readable; GIFs and animated pictures are left alone; HEIC photos become a format the models read. A tap on 已压缩 sends the original instead.

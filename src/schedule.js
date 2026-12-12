@@ -7,6 +7,7 @@ import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
 import { MEMORY_TOOLS, MEMORY_TOOL_NAMES } from './memory-hub.js';
 import { DISTILL_TOOL } from './memory-distill.js';
+import { APP_VERSION } from './version.js';
 
 // Scheduled tasks owned by this app. Claude Code's own CronCreate lives only as long as one
 // CLI process, and every web reply is its own short-lived process, so tasks are kept here:
@@ -426,7 +427,7 @@ export class TaskMcp {
         return [200, reply({
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: TASK_SERVER, version: '1.0.0' },
+          serverInfo: { name: TASK_SERVER, version: APP_VERSION },
           instructions: '所有者在 assistant-web 网页里的定时任务、待办清单、界面布局配置与本机使用习惯洞察。定时任务用这些工具查看和修改，不要用 CronCreate 或系统 crontab；待办用 list_todos/add_todo/update_todo/delete_todo；查询平台功能或自定义界面用 get_platform_capabilities/get_ui_config/update_ui_config/reset_ui_config；查看本机行为习惯洞察与记录优化建议反馈用 get_behavior_insights/acknowledge_behavior_suggestion/clear_behavior_data。',
         })];
       case 'ping': return [200, reply({})];

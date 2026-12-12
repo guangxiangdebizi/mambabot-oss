@@ -34,6 +34,7 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
     p.before = order(p.list);
     p.item.classList.add('dragging');
     p.list.classList.add('sorting');
+    root.classList.add('sort-active');
     navigator.vibrate?.(10);
     p.raf = requestAnimationFrame(autoScroll);
   }
@@ -98,6 +99,7 @@ export function makeSortable(root, { handle, scroller, onEnd }) {
     p.item.classList.remove('dragging');
     p.item.style.transform = '';
     p.list.classList.remove('sorting');
+    root.classList.remove('sort-active');
     // The click that ends the drag must not also open or toggle the item.
     const swallow = (e) => { e.preventDefault(); e.stopPropagation(); };
     window.addEventListener('click', swallow, { capture: true, once: true });

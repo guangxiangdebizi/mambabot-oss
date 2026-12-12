@@ -123,7 +123,9 @@ export function createChatRoutes({
   }
 
   async function contentFor(text, files, rt) {
-    const needsCopy = rt?.machine && files.some((f) => !uploads.publicView(f).image);
+    // Upload all attachments (including images) when running on a remote machine so remote scripts
+    // can read the file path and >5MB images that cannot be inlined are never lost.
+    const needsCopy = Boolean(rt?.machine && files.length);
     if (!needsCopy) return uploads.buildContent(text, files);
     let paths;
     try {
@@ -194,7 +196,7 @@ export function createChatRoutes({
     return { text, files };
   }
 
-  async function startTurn(conv, { parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false }) {
+  async function startTurn(conv, { parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false, clientId = null }) {
     const prefs = getPrefs();
     const selectedProvider = sel.provider || provider();
     if (selectedProvider === 'claude' && carry) {
@@ -207,7 +209,7 @@ export function createChatRoutes({
     const now = new Date().toISOString();
     const assistantMessage = {
       id: crypto.randomUUID(), role: 'assistant', parentId: userMessage.id, createdAt: now, status: 'running',
-      requested: sel, parts: [],
+      requested: sel, parts: [], ...(clientId ? { clientId } : {}),
     };
     conv.messages.push(assistantMessage);
     conv.leafId = assistantMessage.id;
@@ -358,12 +360,23 @@ export function createChatRoutes({
     dirOf, geminiDirOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
   });
 
-  async function regenerate(req, res, conv) {
-    const body = await readBody(req);
-    return sendJson(res, 201, await sends.once(clientIdOf(body), null, () => answerAgain(conv, body)));
+  function regeneratedBefore(conv, clientId) {
+    const assistantMessage = conv?.messages.find((m) => m.role === 'assistant' && m.clientId === clientId);
+    if (!assistantMessage) return null;
+    const run = runs.publicState(conv.id);
+    return {
+      assistantMessage, leafId: conv.leafId,
+      run: run?.messageId === assistantMessage.id ? run : { id: 'ended', seq: 0, messageId: assistantMessage.id },
+    };
   }
 
-  async function answerAgain(conv, body) {
+  async function regenerate(req, res, conv) {
+    const body = await readBody(req);
+    const clientId = clientIdOf(body);
+    return sendJson(res, 201, await sends.once(clientId, () => regeneratedBefore(conv, clientId), () => answerAgain(conv, body, clientId)));
+  }
+
+  async function answerAgain(conv, body, clientId = null) {
     const userMessage = conv.messages.find((m) => m.id === body.userMessageId && m.role === 'user');
     if (!userMessage) throw new HttpError(400, '找不到要重新生成的消息');
     preflight(conv);
@@ -375,7 +388,7 @@ export function createChatRoutes({
     for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，无法重新生成`);
     const text = userMessage.parts.map((x) => x.text || '').join('');
     const content = await contentFor(text, files, sel);
-    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry });
+    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, clientId });
     await store.saveNow(conv);
     return { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
   }
@@ -456,9 +469,10 @@ export function createChatRoutes({
     }
     if (action === 'commands' && method === 'GET') {
       const commands = pathTo(conv, conv.leafId).flatMap((msg) => msg.parts
-        .filter((p) => p.type === 'tool' && p.name === 'Bash')
+        .filter((p) => p.type === 'tool' && (p.name === 'Bash' || p.name === 'commandExecution'))
         .map((p) => ({ id: p.id, messageId: msg.id, command: p.summary || '', desc: p.summary,
-          state: p.state, at: p.at || msg.createdAt, deferredDetail: Boolean(p.detail || p.output) })));
+          state: p.state, at: p.at || msg.createdAt, provider: msg.provider || conv.settings?.provider || 'claude',
+          deferredDetail: Boolean(p.detail || p.output) })));
       return sendConversationJson(req, res, { commands });
     }
     if (action === 'messages' && sub && method === 'GET') {

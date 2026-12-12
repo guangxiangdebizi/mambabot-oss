@@ -1,34 +1,19 @@
-// User center (用户中心): the sidebar's single bottom entry. One sheet holds the owner's daily tasks
-// (每日任务, the planner's day plan, see src/planner.js) and todo list (待办清单, src/todos.js), the
-// system tools (定时任务, 设备监控, 用量与设置), the theme and signing out.
-//
-// What it shows is declared in center-modules.js; this file only draws that list, in one of two
-// layouts chosen from what the device can do (never from its user agent):
-//   wide     a wide screen with a mouse: a ~960px two-column workbench, side navigation on the
-//            left (summary, 日常, 系统与工具 with a status line each, theme and sign out at the
-//            foot), content on the right. A tool opens over the right pane, so the navigation
-//            stays in view and a click on another entry goes straight there.
-//   compact  phones, tablets, narrow windows: pill tabs on top, the tools as three cards with a
-//            status line near the thumb, and a bottom bar with only the theme (left) and sign
-//            out (right), far apart.
-// Tools open on top of the center through the dialog navigation stack (dialog-nav.js): ‹ 用户中心,
-// Esc or the backdrop come back here, × goes back to the chat.
-//
-// The sidebar entry carries a one-line summary (today's progress, open todos), refreshed on login,
-// every few minutes while the page is visible, and whenever the sheet changes something.
+// Personal Productivity & Ops Workbench (工作台): clean 1-row sidebar entry below Search.
+// Dynamically adapts to enabled workbench modules (daily, todos, memory, tasks, monitor):
+//   - 0 enabled (e.g. simple preset): entry is completely hidden (zero clutter!).
+//   - 1 enabled: entry shows that single tool's icon & title and jumps straight to it.
+//   - 2+ enabled: entry shows "工作台" with a subtle right-aligned live summary badge.
 import { initDaily, loadDaily } from './daily.js';
 import { initTodos, loadTodos } from './todolist.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { openFrom } from './dialog-nav.js';
-import { GROUPS, MODULES, arrange, readPrefs } from './center-modules.js';
+import { GROUPS, MODULES, WORKBENCH_IDS, arrange, readPrefs } from './center-modules.js';
 import { isModuleEnabled, onUiConfigChange } from './ui-prefs.js';
 
 const $ = (id) => document.getElementById(id);
 const REFRESH_MS = 5 * 60 * 1000;
 const LOADERS = { daily: loadDaily, todos: loadTodos };
-const THEMES = [['system', '自动'], ['light', '浅色'], ['dark', '深色']];
-// Wide layout: room for two columns, and a pointer that can hover (a mouse or trackpad).
 const WIDE = window.matchMedia('(min-width: 900px)');
 const FINE = window.matchMedia('(hover: hover) and (pointer: fine)');
 
@@ -43,9 +28,13 @@ const center = {
 
 const facts = () => ({ summary: center.summary, tasks: center.tasks, counts: center.counts, prefs: h.prefs?.() || {} });
 
-/** The modules to show now: the owner's arrangement, minus what this server does not have. */
 function modules(f = facts()) {
   return arrange(center.prefs).filter((m) => !m.available || m.available(f));
+}
+
+function enabledWorkbenchModules() {
+  const f = facts();
+  return modules(f).filter((m) => WORKBENCH_IDS.includes(m.id) && isModuleEnabled(m.id));
 }
 
 function layout() {
@@ -65,7 +54,6 @@ function setTab(tab, { focus = false } = {}) {
   LOADERS[m.id]?.();
 }
 
-/** Puts a tool's sheet over the right pane in the wide layout (dialog-nav.js `place`). */
 function placeInset(child, on) {
   const inset = on && dlg.open && layout() === 'wide';
   child.classList.toggle('nav-inset', inset);
@@ -75,7 +63,6 @@ function placeInset(child, on) {
   Object.assign(child.style, { top: `${r.top}px`, left: `${r.left}px`, width: `${r.width}px`, height: `${r.height}px` });
 }
 
-/** Opens a module: a panel in place, a tool on top of the center. */
 function go(m) {
   if (m.kind === 'panel') { setTab(m.id); return; }
   const child = m.kind === 'dialog' ? $(m.dialog) : null;
@@ -84,26 +71,17 @@ function go(m) {
   center.active = m.id;
   render();
   openFrom(dlg, child, open, {
-    back: '用户中心',
+    back: '工作台',
     place: placeInset,
     onBack: () => { center.active = null; render(); refreshCenter(); loadFacts(); },
   });
 }
 
-function customize() {
-  if (dlg.open) dlg.close();
-  h.open?.settings?.('ui');
-}
-
-const ACTIONS = { customize };
-
-/** Counts the panels report themselves (today's progress, open todos). */
 function setCount(tab, text) {
   center.counts[tab] = text;
   for (const n of dlg.querySelectorAll(`[data-count="${tab}"]`)) n.textContent = text;
 }
 
-/** A short message inside the sheet (the page's toast sits under the modal's backdrop). */
 function flash(text, tone = 'error') {
   const n = $('uc-flash');
   n.textContent = text;
@@ -113,27 +91,48 @@ function flash(text, tone = 'error') {
   center.flashTimer = setTimeout(() => { n.hidden = true; }, 3500);
 }
 
-function isMinimalCenter() {
-  return !['daily', 'todos', 'tasks', 'monitor'].some((id) => isModuleEnabled(id));
-}
-
-function summaryText(s) {
-  if (isMinimalCenter()) return '外观、模型与界面定制';
+function summaryBadgeText(s) {
   const parts = [];
   const d = s?.daily;
-  if (isModuleEnabled('daily') && d && !d.error) {
-    if (!d.planned) parts.push('今日未排');
-    else if (d.total && d.done >= d.total) parts.push('今日已全部完成');
-    else parts.push(`今日 ${d.done}/${d.total}`);
+  if (isModuleEnabled('daily') && d && !d.error && d.planned && d.total) {
+    parts.push(`${d.done}/${d.total}`);
   }
-  if (isModuleEnabled('todos') && s?.todos) parts.push(s.todos.open ? `待办 ${s.todos.open}` : '待办已清空');
-  return parts.join(' · ') || '系统工具与设置';
+  if (isModuleEnabled('todos') && s?.todos?.open) parts.push(`待办 ${s.todos.open}`);
+  if (!parts.length && isModuleEnabled('memory') && s?.memory?.enabled && s.memory.active) {
+    parts.push(`${s.memory.active} 卡`);
+  }
+  if (!parts.length && isModuleEnabled('monitor') && s?.monitor?.scanned) {
+    parts.push(`${s.monitor.online}/${s.monitor.total} 在线`);
+  }
+  return parts.join(' · ');
 }
 
 function updateSidebarEntry() {
-  const titleEl = $('open-center')?.querySelector('.uc-entry-title');
-  if (titleEl) titleEl.textContent = isMinimalCenter() ? '设置与外观' : '用户中心';
-  $('uc-entry-sub').textContent = summaryText(center.summary);
+  const btn = $('open-center');
+  if (!btn) return;
+  const activeMods = enabledWorkbenchModules();
+  if (!activeMods.length) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const single = activeMods.length === 1 ? activeMods[0] : null;
+  const iconName = single ? single.icon : 'layers';
+  const titleEl = $('wb-entry-title');
+  const badgeEl = $('uc-entry-sub');
+  const icoEl = $('wb-entry-icon');
+  if (icoEl && icoEl.dataset.wbIcon !== iconName) {
+    icoEl.dataset.wbIcon = iconName;
+    icoEl.replaceChildren(icon(iconName, 18));
+  }
+  if (titleEl) titleEl.textContent = single ? single.title : '工作台';
+  if (badgeEl) {
+    const txt = single
+      ? (single.badge?.(facts()) || single.status?.(facts()) || '')
+      : summaryBadgeText(center.summary);
+    badgeEl.textContent = txt;
+    badgeEl.hidden = !txt;
+  }
 }
 
 function applySummary(s) {
@@ -141,36 +140,37 @@ function applySummary(s) {
   updateSidebarEntry();
   if (!dlg.open) return;
   if (modules().some((m) => m.id === center.tab)) render();
-  else setTab(center.tab); // 每日任务 went away: fall back to the first panel
+  else setTab(center.tab);
 }
 
 const canRead = () => !center.leaving && h?.isAuthed();
 
-/** Re-reads the summary for the sidebar entry, the counts and the tools' status lines. */
 export async function refreshCenter() {
   if (!canRead()) return;
   try {
     applySummary(await h.api('/api/center'));
     center.loadedAt = Date.now();
-  } catch {
-    /* the entry keeps its last text; a 401 sends the page to the login screen anyway */
-  }
+  } catch { /* keeps last text */ }
 }
 
-/** The scheduled tasks, for the 定时任务 status line (next run). */
 async function loadFacts() {
   if (!canRead() || !modules().some((m) => m.id === 'tasks')) return;
   try {
     const d = await h.api('/api/tasks');
     center.tasks = { list: d.tasks || [], timezone: d.timezone || '' };
     if (dlg.open) render();
-  } catch { /* keeps the last status */ }
+  } catch { /* keeps last status */ }
 }
 
 export function openCenter(tab) {
   h.closeDrawer();
   center.prefs = readPrefs();
-  if (!tab && isMinimalCenter()) { h.open?.settings?.(); return; }
+  const activeMods = enabledWorkbenchModules();
+  if (!tab && activeMods.length === 0) return;
+  if (!tab && activeMods.length === 1 && activeMods[0].kind === 'dialog') {
+    h.open?.[activeMods[0].open]?.();
+    return;
+  }
   if (!dlg.open) { center.active = null; dlg.showModal(); }
   setTab(tab || center.prefs.defaultTab || center.tab);
   refreshCenter();
@@ -194,59 +194,10 @@ function dot(m, f) {
   return d;
 }
 
-function themeControl(m, { label }) {
-  const box = el('div', 'uc-theme');
-  if (label) box.append(el('span', 'uc-theme-label', m.title));
-  const seg = el('div', 'seg');
-  seg.setAttribute('role', 'radiogroup');
-  seg.setAttribute('aria-label', m.title);
-  const cur = h.getTheme();
-  const pick = (v) => {
-    h.setTheme(v);
-    for (const b of seg.children) {
-      const on = b.dataset.theme === v;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-    }
-  };
-  for (const [v, text] of THEMES) {
-    const b = el('button', '', text);
-    b.type = 'button';
-    b.dataset.theme = v;
-    b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String(v === cur));
-    b.tabIndex = v === cur ? 0 : -1;
-    b.addEventListener('click', () => pick(v));
-    seg.append(b);
-  }
-  seg.addEventListener('keydown', (e) => {
-    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-    e.preventDefault();
-    const i = THEMES.findIndex(([v]) => v === h.getTheme());
-    const next = THEMES[(i + (e.key === 'ArrowRight' ? 1 : THEMES.length - 1)) % THEMES.length][0];
-    pick(next);
-    seg.querySelector(`[data-theme="${next}"]`)?.focus();
-  });
-  box.append(seg);
-  return box;
-}
-
-function actionButton(m) {
-  const b = el('button', `uc-action${m.danger ? ' danger' : ''}`);
-  b.type = 'button';
-  b.dataset.module = m.id;
-  b.append(icon(m.icon, 18), el('span', '', m.title));
-  b.addEventListener('click', () => ACTIONS[m.action]?.());
-  return b;
-}
-
-const footItems = (items, opts) => items.map((m) => (m.action === 'theme' ? themeControl(m, opts) : actionButton(m)));
-
 function navItem(m, f) {
   const b = el('button', 'uc-nav-item');
   b.type = 'button';
   b.dataset.module = m.id;
-  // A click on this entry while a tool covers the right pane goes on to here (dialog-nav.js).
   b.dataset.navForward = '';
   if ((center.active || center.tab) === m.id) b.setAttribute('aria-current', 'page');
   if (m.kind === 'dialog') b.setAttribute('aria-haspopup', 'dialog');
@@ -265,19 +216,18 @@ function navItem(m, f) {
 function renderNav(mods, f) {
   const head = el('div', 'uc-nav-head');
   const avatar = el('span', 'uc-avatar');
-  avatar.append(icon('user', 18));
+  avatar.append(icon('layers', 18));
   const who = el('div', 'uc-nav-who');
-  who.append(el('strong', '', '用户中心'), el('span', 'uc-nav-summary', center.summary ? summaryText(center.summary) : '正在读取…'));
+  who.append(el('strong', '', '工作台'), el('span', 'uc-nav-summary', summaryBadgeText(center.summary) || '个人计划与 AI 工具'));
   head.append(avatar, who);
   const parts = [head];
   for (const g of GROUPS) {
     const items = mods.filter((m) => m.group === g.id);
     if (!items.length) continue;
-    const box = el('div', g.foot ? 'uc-nav-foot' : 'uc-nav-group');
+    const box = el('div', 'uc-nav-group');
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', g.title);
-    if (g.foot) box.append(...footItems(items, { label: true }));
-    else box.append(el('p', 'uc-nav-title', g.title), ...items.map((m) => navItem(m, f)));
+    box.append(el('p', 'uc-nav-title', g.title), ...items.map((m) => navItem(m, f)));
     parts.push(box);
   }
   $('uc-nav').replaceChildren(...parts);
@@ -307,7 +257,7 @@ function card(m, f) {
   top.append(icon(m.icon, 18));
   const d = dot(m, f);
   if (d) top.append(d);
-  b.append(top, el('span', 'uc-card-title', m.title), el('span', 'uc-card-sub', m.status?.(f) || ' '));
+  b.append(top, el('span', 'uc-card-title', m.title), el('span', 'uc-card-sub', m.status?.(f) || '\u00a0'));
   b.addEventListener('click', () => go(m));
   return b;
 }
@@ -323,22 +273,21 @@ function renderCompact(mods, f) {
   const cols = tools.length === 4 ? 2 : (Math.min(3, tools.length) || 1);
   grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
   grid.replaceChildren(...tools.map((m) => card(m, f)));
-  const foot = GROUPS.filter((g) => g.foot).flatMap((g) => mods.filter((m) => m.group === g.id));
-  $('uc-foot').hidden = !foot.length;
-  $('uc-foot').replaceChildren(...footItems(foot, { label: false }));
+  const foot = $('uc-foot');
+  if (foot) { foot.hidden = true; foot.replaceChildren(); }
 }
 
 function render() {
   if (!dlg) return;
   const a = document.activeElement;
-  const keep = dlg.contains(a) && !a.closest('.uc-panel') ? (a.dataset.module ? `[data-module="${a.dataset.module}"]` : a.dataset.theme ? `[data-theme="${a.dataset.theme}"]` : null) : null;
+  const keep = dlg.contains(a) && !a.closest('.uc-panel') ? (a.dataset.module ? `[data-module="${a.dataset.module}"]` : null) : null;
   const wide = layout() === 'wide';
   const f = facts();
   const mods = modules(f);
   dlg.dataset.layout = wide ? 'wide' : 'compact';
   $('uc-nav').hidden = !wide;
   if (wide) {
-    for (const id of ['uc-tabs', 'uc-tools', 'uc-foot']) { $(id).hidden = true; $(id).replaceChildren(); }
+    for (const id of ['uc-tabs', 'uc-tools', 'uc-foot']) { const n = $(id); if (n) { n.hidden = true; n.replaceChildren(); } }
     renderNav(mods, f);
   } else {
     $('uc-nav').replaceChildren();
@@ -346,7 +295,7 @@ function render() {
   }
   const tab = mods.find((m) => m.id === center.tab);
   const panels = mods.filter((m) => m.kind === 'panel');
-  $('center-title').textContent = wide && tab ? tab.title : '用户中心';
+  $('center-title').textContent = wide && tab ? tab.title : '工作台';
   const bodyEl = dlg.querySelector('.uc-body');
   if (bodyEl) bodyEl.hidden = panels.length === 0;
   for (const m of MODULES) {
@@ -395,13 +344,13 @@ export function initCenter(hooks) {
   initDaily(ctx, $('uc-daily'));
   initTodos(ctx, $('uc-todos'));
 
-  $('open-center').addEventListener('click', () => openCenter());
+  $('open-center')?.addEventListener('click', () => openCenter());
   dlg.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]') || e.target === dlg) dlg.close();
   });
   dlg.addEventListener('close', () => {
     center.active = null;
-    refreshCenter(); // skipped while signing out
+    refreshCenter();
   });
   $('uc-tabs').addEventListener('keydown', tabKeys);
   $('uc-nav').addEventListener('keydown', navKeys);

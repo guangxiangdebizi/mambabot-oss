@@ -17,7 +17,7 @@ export const LINE_BASELINE = {
   'src/browser.js': 700,
   'src/monitor.js': 705,
   'src/office.js': 750,
-  'public/app.js': 2570,
+  'public/app.js': 2400,
   'public/extras.js': 1055,
   'public/style.css': 1210,
 };

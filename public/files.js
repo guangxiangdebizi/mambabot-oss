@@ -91,8 +91,8 @@ export async function openRemote(machineId, root, path, label = '') {
   await openSource(remoteSource(machineId, root, path, label));
 }
 
-const treeUrl = (path) => (st.remote
-  ? `/api/machines/${encodeURIComponent(st.remote.machineId)}/tree?root=${encodeURIComponent(st.remote.root)}&path=${encodeURIComponent(path)}`
+const treeUrl = (path, force = false) => (st.remote
+  ? `/api/machines/${encodeURIComponent(st.remote.machineId)}/tree?root=${encodeURIComponent(st.remote.root)}&path=${encodeURIComponent(path)}${force ? '&force=1' : ''}`
   : `${base()}/tree${q(path)}`);
 const treeSource = (path) => (st.remote ? remoteSource(st.remote.machineId, st.remote.root, path, st.remote.label) : projectSource(st.key, path));
 const fromTree = (src) => (st.remote
@@ -117,10 +117,10 @@ export function closeFiles({ focus = true } = {}) {
   if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
 }
 
-async function fetchDir(path) {
+async function fetchDir(path, { force = false } = {}) {
   const seq = st.seq;
   try {
-    const data = await hooks.api(treeUrl(path));
+    const data = await hooks.api(treeUrl(path, force));
     if (seq !== st.seq) return;
     st.dir = st.remote ? data.rootDisplay : data.root;
     st.dirs.set(path, { entries: data.entries, truncated: data.truncated });
@@ -132,21 +132,21 @@ async function fetchDir(path) {
 }
 
 /** (Re)loads every expanded directory, and the open file. */
-async function load() {
+async function load({ force = false } = {}) {
   if (!st.key) return;
   renderTree();
-  await Promise.all([...st.open].map(fetchDir));
+  await Promise.all([...st.open].map((p) => fetchDir(p, { force })));
   renderRoot();
   renderTree();
   if (st.view && !st.view.loading) await loadView(st.view.src, { quiet: true, keepScroll: true });
 }
 
 let soon = null;
-/** Claude changed files: refresh once things settle, only while someone is looking. */
+/** AI changed files: refresh once things settle, only while someone is looking. */
 export function refreshFilesSoon() {
   if (!isFilesOpen()) return;
   clearTimeout(soon);
-  soon = setTimeout(load, 800);
+  soon = setTimeout(() => load({ force: true }), 800);
 }
 
 /**
@@ -397,7 +397,7 @@ export function initFiles(h) {
   ui.chip.addEventListener('click', () => (isFilesOpen() ? closeFiles() : openFiles()));
   ui.close.addEventListener('click', () => closeFiles());
   ui.back.addEventListener('click', () => closeFiles());
-  ui.refresh.addEventListener('click', load);
+  ui.refresh.addEventListener('click', () => load({ force: true }));
   ui.wide.addEventListener('click', () => setWide(!document.body.classList.contains('fp-wide')));
   ui.up.addEventListener('click', () => closeView());
   ui.source.addEventListener('click', () => {

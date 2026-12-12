@@ -225,7 +225,7 @@ export function createPanelRoutes({
     if (action === 'browse') return sendJson(res, 200, await machines.browseDir(id, url.searchParams.get('path') || ''));
     const root = url.searchParams.get('root') || '';
     const rel = url.searchParams.get('path') || '';
-    if (action === 'tree') return sendJson(res, 200, await machines.listDir(id, root, rel));
+    if (action === 'tree') return sendJson(res, 200, await machines.listDir(id, root, rel, { force: url.searchParams.get('force') === '1' }));
     if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { sheet: Number(url.searchParams.get('sheet')) || 0 }) });
     if (action === 'part') return sendPart(res, await machines.part(id, root, rel, url.searchParams.get('entry') || ''));
     const file = await machines.raw(id, root, rel);

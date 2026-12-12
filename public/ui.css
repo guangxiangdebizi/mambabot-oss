@@ -125,19 +125,31 @@
 :root[data-ui-search="off"] .sb-search { display: none; }
 :root[data-ui-perm="off"] #perm-chip { display: none !important; }
 :root[data-ui-model-label="off"] #composer-model { display: none; }
-:root[data-ui-hint="off"] .composer-hint { display: none; }
+:root[data-ui-hint="off"] .composer-hint:not([data-mode="steer"]) { display: none; }
 :root[data-ui-starters="off"] .empty-starters { display: none; }
 :root[data-ui-timestamps="off"] .msg-time { display: none; }
 :root[data-ui-model-badge="off"] .model-badge { display: none; }
 :root[data-ui-tools="off"] .activity { display: none; }
 
-/* 5. Empty-state AI discovery & customization starters */
+/* Hide empty pinned dropzone unless actively dragging a chat */
+#conv-groups:not(.sort-active) .pin-section-empty { display: none; }
+
+/* 5. Empty-state onboarding starters, project chip & single-line calm behavior strip */
+.empty-proj-chip {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 5px 12px;
+  border-radius: 999px; border: 1px solid var(--border-subtle, var(--border)); background: var(--surface-2);
+  color: var(--text-2); font-size: 12.5px; cursor: pointer; max-width: 100%;
+}
+.empty-proj-chip:hover { color: var(--text); border-color: var(--border-strong); }
+.empty-proj-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty-proj-note { margin-top: 10px; font-size: 13.5px; }
+
 .empty-starters {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin: 22px auto 0;
+  margin: 20px auto 0;
   max-width: 34rem;
 }
 .starter-pill {
@@ -147,8 +159,8 @@
   min-height: 36px;
   padding: 0 14px;
   border-radius: 999px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border: 1px solid var(--border);
+  background: transparent;
   color: var(--text-2);
   font-size: 13.5px;
   cursor: pointer;
@@ -156,10 +168,33 @@
 }
 .starter-pill:hover {
   background: var(--hover);
-  border-color: var(--text-3);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 .starter-pill .ico { width: 15px; height: 15px; color: var(--accent); }
+
+.bh-strip {
+  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px;
+  max-width: 36rem; margin: 16px auto 0; padding: 6px 8px 6px 12px;
+  border-radius: 999px; border: 1px solid var(--border-subtle, var(--border)); background: var(--surface-2);
+  font-size: 13px; color: var(--text-2);
+}
+.bh-strip-main { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.bh-strip-main .ico { color: var(--accent); flex: none; }
+.bh-strip-text { color: var(--text); font-weight: 500; }
+.bh-strip-acts { display: inline-flex; align-items: center; gap: 4px; }
+.bh-strip-btn {
+  border: 0; border-radius: 999px; padding: 4px 10px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+  background: transparent; color: var(--text-2);
+}
+.bh-strip-btn:hover { background: var(--hover); color: var(--text); }
+.bh-strip-btn.primary { background: var(--ink); color: var(--ink-text); }
+.bh-strip-btn.primary:hover { opacity: .88; }
+.bh-strip-close {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--text-3); cursor: pointer;
+}
+.bh-strip-close:hover { background: var(--hover); color: var(--text); }
 
 /* 6. Settings: UI Customizer ("界面与布局") & safe logout section */
 .ui-ai-banner {
@@ -191,7 +226,7 @@
   gap: 4px;
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle, var(--border));
   background: var(--surface-2);
   text-align: left;
   cursor: pointer;
@@ -199,9 +234,9 @@
 }
 .ui-preset-card:hover { border-color: var(--border-strong); }
 .ui-preset-card[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 1px var(--accent);
+  border-color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--ink);
 }
 .ui-preset-card strong { font-size: 14px; color: var(--text); }
 .ui-preset-card span { font-size: 12px; line-height: 1.4; color: var(--text-2); }

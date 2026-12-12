@@ -9,6 +9,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { HttpError, readBody, sendJson } from './http.js';
+import { APP_VERSION } from './version.js';
 import { MEMORY_TOOLS, MemoryError, MemoryHub, memoryToolCall, normalizeSlug } from './memory-hub.js';
 import { DISTILL_TOOL, MemoryDistiller } from './memory-distill.js';
 
@@ -167,7 +168,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
           result: {
             protocolVersion: MCP_PROTOCOL,
             capabilities: { tools: {} },
-            serverInfo: { name: 'mambabot-memory', version: '0.16.0' },
+            serverInfo: { name: 'mambabot-memory', version: APP_VERSION },
           },
         });
       }

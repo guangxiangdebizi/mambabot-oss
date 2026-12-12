@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
+import { sanitizeChildEnv } from './proc.js';
 
 // The owner's command line in the web page: one command at a time per root (a project or the
 // default directory), each in its own bash process and process group. No terminal emulation:
@@ -50,7 +51,7 @@ export class TerminalManager extends EventEmitter {
 
     const child = this.spawnImpl('bash', ['-c', SCRIPT, 'mambabot', cwd, command], {
       cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-      env: { ...process.env, TERM: 'dumb', NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat', SYSTEMD_PAGER: '' },
+      env: sanitizeChildEnv(process.env, { TERM: 'dumb', NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat', SYSTEMD_PAGER: '' }),
     });
     entry.child = child;
     child.stdin.on('error', () => {});

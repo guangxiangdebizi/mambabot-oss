@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
+import { closeChildTree, eachLine, managedSpawnOptions, sanitizeChildEnv } from './proc.js';
+import { APP_VERSION } from './version.js';
 import { historyText } from './gemini-protocol.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { pathTo } from './store.js';
@@ -24,7 +25,7 @@ function toml(value) {
 }
 
 export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual') {
-  const env = { ...process.env, CODEX_HOME: cfg.codexHome, NO_COLOR: '1' };
+  const env = sanitizeChildEnv(process.env, { CODEX_HOME: cfg.codexHome, NO_COLOR: '1' });
   for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']) delete env[key];
   const mcp = {};
   servers.forEach((server, index) => {
@@ -163,7 +164,7 @@ export class CodexClient {
     });
   }
   async open() {
-    this.info = await this.request('initialize', { clientInfo: { name: 'mambabot', title: 'MambaBot', version: '0.7.0' }, capabilities: { experimentalApi: true } });
+    this.info = await this.request('initialize', { clientInfo: { name: 'mambabot', title: 'MambaBot', version: APP_VERSION }, capabilities: { experimentalApi: true } });
     this.send({ method: 'initialized', params: {} });
     return this.info;
   }
@@ -280,14 +281,14 @@ export class CodexService {
     return this.probing;
   }
   async get({ force = false } = {}) { if (force || !this.account || Date.now() - Date.parse(this.fetchedAt) > 60000) await this.refresh(); return { account: this.account, usage: this.usage, version: this.version, fetchedAt: this.fetchedAt }; }
-  check() {
+  check({ force = false } = {}) {
     if (this.checking) return this.checking;
     if (this.remote) {
       this.checking = this.refresh().then(() => this.setAvailability('ready', 'Codex 连接正常'), (error) => this.noteFailure(error))
         .finally(() => { this.checking = null; });
       return this.checking;
     }
-    if (Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
+    if (!force && Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
     this.checking = (async () => {
       let text = '';
       const client = new CodexClient(this.cfg, { onNotification: (method, params) => { if (method === 'item/agentMessage/delta') text += params.delta; } });

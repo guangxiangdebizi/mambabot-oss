@@ -1,26 +1,22 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
 import { SessionStore, checkHost, checkOrigin, ensureCredentials } from './auth.js';
-import { ConversationStore, ID_RE, pathTo } from './store.js';
+import { ConversationStore, ID_RE } from './store.js';
 import { RunManager } from './runner.js';
 import { LocalRunHost } from './run-link.js';
 import { recoverRuns } from './run-recovery.js';
 import { RunTools } from './run-tools.js';
 import { LinkStats } from './link-stats.js';
 import { ModelCatalog } from './models.js';
-import { GeminiService, geminiContext, geminiSessionPlan } from './gemini.js';
-import { CodexService } from './codex.js';
-import { PROVIDERS, catalogKey, idOfRuntime, machineField, parseRuntime, runtimeId } from './runtimes.js';
-import { REMOTE_FEATURES, RemoteHosts, RemoteServices, TOOL_NAME, shortVersion } from './remote-runtimes.js';
+import { geminiContext, geminiSessionPlan } from './gemini.js';
+import { catalogKey, idOfRuntime } from './runtimes.js';
+import { createRuntimeManager } from './runtime-manager.js';
 import { UploadStore } from './uploads.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BrowserManager } from './browser.js';
-import { AccountService } from './account.js';
-import { sharesProjects } from './claude-accounts.js';
 import { ContextProbe } from './context.js';
 import { MediaMcp, snapshotReplyImages } from './media.js';
 import { TaskMcp, TaskScheduler } from './schedule.js';
@@ -34,6 +30,7 @@ import { Monitor } from './monitor.js';
 import { SideQuestions } from './sidequestion.js';
 import { AppEvents } from './events.js';
 import { createUiAdapter } from './ui-config.js';
+import { APP_VERSION, VersionService } from './version.js';
 import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createPanelRoutes } from './routes-panels.js';
@@ -44,14 +41,6 @@ import { createChatRoutes } from './routes-chat.js';
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const MAX_RUNS_CAP = 6;
 const REMOTE_IMAGE_MODES = ['auto', 'click'];
-const RECHECK_FAILED_MS = 10 * 60 * 1000;
-const RECHECK_ACCOUNT_MS = 30 * 1000;
-
-const FEATURES = {
-  claude: { compact: true, btw: true, context: true, commands: true },
-  codex: { compact: true, btw: true, context: true, commands: false },
-  gemini: { compact: true, btw: true, context: true, commands: false },
-};
 
 export async function createApp(cfg = loadConfig(), log = console) {
   const secretPath = await ensureCredentials(cfg.configDir, log);
@@ -64,277 +53,50 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const uploads = new UploadStore(cfg);
   await uploads.load();
   const prefsPath = join(cfg.dataDir, 'prefs.json');
-  let prefs = { model: 'default', effort: null, permissionMode: 'auto', maxRuns: cfg.maxRuns, remoteImages: 'auto', ...(await readJson(prefsPath, {})) };
+  const rawPrefs = await readJson(prefsPath, null);
+  const legacySeen = rawPrefs?.seenVersion || null;
+  const legacyDismissed = rawPrefs?.dismissedVersion || null;
+  const cleanRawPrefs = rawPrefs && typeof rawPrefs === 'object'
+    ? Object.fromEntries(Object.entries(rawPrefs).filter(([k]) => k !== 'seenVersion' && k !== 'dismissedVersion'))
+    : {};
+  let prefs = {
+    model: 'default', effort: null, permissionMode: 'auto', maxRuns: cfg.maxRuns, remoteImages: 'auto',
+    ...cleanRawPrefs,
+  };
   const events = new AppEvents();
   const setPrefs = async (next) => { prefs = next; await writeJsonAtomic(prefsPath, prefs); };
-  const geminiAccounts = cfg.geminiAccounts || [];
-  const geminiServices = new Map(geminiAccounts.map((a) => [a.id, new GeminiService(cfg, { dir: a.dir, accountId: a.id })]));
-  const gemini = geminiAccounts.length ? geminiServices.get(geminiAccounts[0].id) : new GeminiService(cfg);
-  const codex = new CodexService(cfg);
-  if (cfg.geminiBin) {
-    if (geminiAccounts.length) await Promise.all(geminiAccounts.map((a) => geminiServices.get(a.id).load()));
-    else await gemini.load();
-  }
-  if (cfg.codexBin) await codex.load();
-  const visibleGeminiAccounts = () => geminiAccounts.filter((a, i) => i === 0 || geminiServices.get(a.id)?.authState !== 'logged_out');
-  const geminiAccountById = (id) => visibleGeminiAccounts().find((a) => a.id === id) || null;
-  const activeGeminiAccount = () => geminiAccountById(prefs.geminiAccount) || visibleGeminiAccounts()[0] || null;
-  const geminiService = (accountId = null) => (geminiAccounts.length
-    ? (geminiServices.get((geminiAccountById(accountId) || activeGeminiAccount())?.id) || gemini)
-    : gemini);
-  const geminiDirOf = (accountId = null) => geminiService(accountId).dir;
-  const geminiBrand = gemini.flavor === 'gemini-cli' ? 'Gemini CLI' : 'Antigravity';
-  const provider = () => cfg.codexBin && prefs.provider === 'codex' ? 'codex' : cfg.geminiBin && prefs.provider === 'gemini' ? 'gemini' : 'claude';
-  const providerService = (id = provider()) => {
-    const s = String(id || '');
-    if (s === 'gemini' || s.startsWith('gemini:')) return geminiService(s.startsWith('gemini:') ? s.slice(7) : null);
-    if (s === 'codex') return codex;
-    return undefined;
-  };
-  const providerName = (id = provider()) => ({ claude: 'Claude', gemini: geminiBrand, codex: 'Codex' })[id];
-  catalog.provider = provider;
-  catalog.gemini = gemini;
-  catalog.geminiOf = (accountId) => geminiService(accountId);
-  catalog.codex = codex;
 
-  const remoteHosts = new RemoteHosts(cfg, log);
-  await remoteHosts.load();
-  const remoteSvcs = new RemoteServices({ cfg, log, hosts: remoteHosts });
-  catalog.remote = remoteSvcs;
-  if (cfg.remoteProbe !== false) remoteSvcs.refreshStale();
-  if (provider() !== 'claude') await providerService().refresh().catch((err) => log.warn(`${provider()} 初始化失败`, err.message));
-
-  const configured = PROVIDERS.filter((p) => p === 'claude' || (p === 'codex' && cfg.codexBin) || (p === 'gemini' && cfg.geminiBin));
-  const listsReady = Promise.allSettled([
-    ...(catalog.probing ? [catalog.probing] : []),
-    ...configured.filter((p) => p !== 'claude' && p !== provider())
-      .map((p) => providerService(p).refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message))),
-    ...(cfg.geminiBin ? visibleGeminiAccounts().slice(1).map((a) => geminiServices.get(a.id).refresh().catch(() => {})) : []),
-  ]);
-
-  function checkLocalServices() {
-    if (cfg.autoCheckServices === false) return;
-    const svcs = [];
-    for (const p of configured) {
-      if (p === 'gemini' && geminiAccounts.length) {
-        for (const a of visibleGeminiAccounts()) svcs.push(['gemini', geminiServices.get(a.id)]);
-      } else if (p !== 'claude') svcs.push([p, providerService(p)]);
-    }
-    for (const [p, svc] of svcs) {
-      if (!svc || svc.checking || svc.availability.state === 'ready') continue;
-      const age = Date.now() - Date.parse(svc.availability.checkedAt || 0);
-      if (svc.availability.state === 'unknown' || !(age < RECHECK_FAILED_MS)) {
-        svc.check().catch((err) => log.warn(`${p} 连接检查失败`, err.message));
-      }
-    }
-  }
-  checkLocalServices();
-
+  const rt = await createRuntimeManager({ cfg, log, catalog, getPrefs: () => prefs });
   const maxRuns = () => prefs.maxRuns || cfg.maxRuns;
   const linkStats = await new LinkStats(cfg.dataDir, log).load();
   const localHost = cfg.durableRuns ? new LocalRunHost(join(cfg.dataDir, 'run-host'), { timing: cfg.runLinkTiming }) : null;
   const runs = new RunManager({ cfg, store, log, catalog, localHost, stats: linkStats });
-  runs.provider = provider;
+  runs.provider = rt.provider;
   runs.handoffExtra = (await readFile(join(cfg.configDir, 'handoff.md'), 'utf8').catch(() => '')).trim();
   const browser = cfg.browserEnabled ? new BrowserManager({ cfg, log }) : null;
   await browser?.init();
 
-  // Claude accounts on this host: secondary slots that are logged out (no credentials / email)
-  // stay hidden from active menus until logged in, avoiding empty zombie entries.
-  const claudeAccounts = cfg.claudeAccounts || [];
-  for (const a of claudeAccounts) a.sharedHistory = await sharesProjects(a, homedir(), cfg.claudeProjectsDir);
-  const accountServices = new Map(claudeAccounts.map((a) => [a.id, new AccountService({ cfg, log, catalog, dir: a.dir })]));
-  const fallbackAccount = new AccountService({ cfg, log, catalog });
-  if (claudeAccounts.length) {
-    await Promise.race([
-      Promise.allSettled(claudeAccounts.map((a) => accountServices.get(a.id).get())),
-      new Promise((r) => setTimeout(r, 4000)),
-    ]);
-  }
-  let lastAccountCheck = Date.now();
-  function refreshClaudeAccountsLazy() {
-    if (!claudeAccounts.length || Date.now() - lastAccountCheck < RECHECK_ACCOUNT_MS) return;
-    lastAccountCheck = Date.now();
-    for (const [i, a] of claudeAccounts.entries()) {
-      const svc = accountServices.get(a.id);
-      if (i > 0 && svc && svc.authState !== 'ready' && !svc.probing) svc.get({ force: true }).catch(() => {});
-      else if (i === 0 && svc && !svc.data && !svc.probing) svc.get().catch(() => {});
-    }
-  }
-  // Primary account is always kept; secondary accounts appear unless confirmed logged out.
-  const visibleClaudeAccounts = () => claudeAccounts.filter((a, i) => i === 0 || accountServices.get(a.id)?.authState !== 'logged_out');
-  for (const a of visibleClaudeAccounts().filter((x) => !x.sharedHistory)) {
-    log.warn(`Claude 账号「${a.name}」没有和默认账号共享 projects 目录，切换到它后旧对话无法续接`);
-  }
-  const accountById = (id) => visibleClaudeAccounts().find((a) => a.id === id) || null;
-  const activeAccount = () => accountById(prefs.claudeAccount) || visibleClaudeAccounts()[0] || null;
-  const dirOf = (accountId = null) => {
-    if (!claudeAccounts.length) return undefined;
-    return (accountById(accountId) || activeAccount()).dir;
-  };
-  const claudeDir = () => dirOf(null);
-  const accountService = (accountId = null) => accountServices.get((accountById(accountId) || activeAccount())?.id) || fallbackAccount;
-  const claudeAccountLabel = (accountId = null) => {
-    const d = accountService(accountId).data?.account;
-    if (!d) return '';
-    return [d.email, d.plan].filter(Boolean).join(' · ');
-  };
-
-  function resolveRuntime(id) {
-    const rt = parseRuntime(id);
-    if (!rt) return null;
-    if (rt.machine) return remoteHosts.get(rt.machine)?.tools?.includes(rt.provider) ? rt : null;
-    if (!configured.includes(rt.provider)) return null;
-    if (rt.provider === 'gemini') {
-      if (!geminiAccounts.length) return rt.account ? null : { provider: 'gemini', account: null };
-      const a = rt.account ? geminiAccountById(rt.account) : activeGeminiAccount();
-      return a ? { provider: 'gemini', account: a.id } : null;
-    }
-    if (rt.provider !== 'claude') return { provider: rt.provider, account: null };
-    if (!claudeAccounts.length) return { provider: 'claude', account: null };
-    const a = rt.account ? accountById(rt.account) : activeAccount();
-    return a ? { provider: 'claude', account: a.id } : null;
-  }
-
-  const defaultRuntime = () => {
-    const remote = prefs.remoteRuntime && resolveRuntime(prefs.remoteRuntime);
-    if (remote) return remote;
-    const p = provider();
-    const account = p === 'claude' ? activeAccount()?.id ?? null : (p === 'gemini' ? activeGeminiAccount()?.id ?? null : null);
-    return { provider: p, account };
-  };
-  const serviceOf = (key) => (String(key).includes('@') ? remoteSvcs.service(key) : providerService(key));
-  const featuresOf = (rt) => (rt?.machine ? REMOTE_FEATURES[rt.provider] : FEATURES[rt?.provider]) || FEATURES.claude;
-  const defaultSel = (p) => {
-    const saved = p === provider() ? { model: prefs.model, effort: prefs.effort } : prefs.providerModels?.[p];
-    const list = catalog.modelsFor(p);
-    const m = saved?.model ? catalog.find(saved.model, p) : null;
-    if (m) {
-      const eff = saved.effort || m.inferredEffort || null;
-      return { model: m.value, effort: eff && m.efforts.includes(eff) ? eff : null };
-    }
-    const defModel = serviceOf(p)?.defaultModel || (String(p).startsWith('claude') ? 'default' : list[0]?.value) || 'default';
-    const defInfo = catalog.find(defModel, p);
-    return { model: defInfo?.value || defModel, effort: defInfo?.inferredEffort || serviceOf(p)?.defaultEffort || null };
-  };
-  const prefsView = () => {
-    const rt = defaultRuntime();
-    if (rt.machine) return { ...prefs, ...defaultSel(catalogKey(rt)) };
-    const m = catalog.find(prefs.model, rt.provider);
-    if (m && m.value !== prefs.model) {
-      const eff = prefs.effort || m.inferredEffort || null;
-      return { ...prefs, model: m.value, effort: eff && m.efforts.includes(eff) ? eff : null };
-    }
-    return prefs;
-  };
-  const sharedSessions = (a, b) => {
-    if (!claudeAccounts.length) return true;
-    const x = accountById(a) || visibleClaudeAccounts()[0];
-    const y = accountById(b) || visibleClaudeAccounts()[0];
-    return x === y || Boolean(x?.sharedHistory && y?.sharedHistory);
-  };
-
-  function runtimeOf(conv) {
-    const st = conv.settings || {};
-    if (st.provider) {
-      const rt = resolveRuntime(runtimeId(st.provider, st.account, st.machine));
-      if (rt) return rt;
-      // Fallback if a conversation was pinned to a secondary account that is now logged out.
-      if ((st.provider === 'claude' || st.provider === 'gemini') && !st.machine) {
-        const fb = resolveRuntime(st.provider);
-        if (fb) return fb;
-      }
-    }
-    const last = pathTo(conv, conv.leafId).filter((m) => m.role === 'assistant').at(-1);
-    const p = last?.provider || catalog.providerOf(st.model) || (last ? 'claude' : null);
-    const rt = p && resolveRuntime(runtimeId(p, p === 'claude' ? last?.account || visibleClaudeAccounts()[0]?.id || null : null));
-    if (rt && (last || st.model)) {
-      const { machine, ...rest } = st;
-      conv.settings = { ...rest, provider: rt.provider, account: rt.account };
-    }
-    return rt || defaultRuntime();
-  }
-
-  const providerOfTask = (t) => {
-    if (t.provider) return { provider: t.provider, account: t.account ?? null, ...machineField(t) };
-    const p = catalog.providerOf(t.model) || (t.model ? null : provider());
-    return p ? { provider: p, account: p === 'claude' ? visibleClaudeAccounts()[0]?.id ?? null : null } : null;
-  };
-
-  function runtimeList() {
-    const status = (key) => {
-      const a = providerService(key)?.availability;
-      return a ? { available: a.state === 'ready' || a.state === 'unknown', message: a.message } : { available: true, message: '' };
-    };
-    const entry = (p, account, name, detail, short = '') => {
-      const key = p === 'gemini' && account ? `gemini:${account}` : p;
-      return {
-        id: runtimeId(p, account), provider: p, account, name, ...(short ? { short } : {}), detail, ...status(key), features: FEATURES[p],
-        defaultModel: defaultSel(key), models: catalog.modelsFor(key),
-      };
-    };
-    const visible = visibleClaudeAccounts();
-    const list = visible.length
-      ? visible.map((a) => entry(
-        'claude', a.id, visible.length > 1 ? `Claude · ${a.name}` : 'Claude',
-        [claudeAccountLabel(a.id), a.sharedHistory ? '' : '没有共享对话记录和记忆'].filter(Boolean).join(' · '),
-      ))
-      : [entry('claude', null, 'Claude', claudeAccountLabel(null))];
-    if (configured.includes('codex')) {
-      list.push(entry('codex', null, 'Codex · ChatGPT', [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · ')));
-    }
-    if (configured.includes('gemini')) {
-      const visGem = visibleGeminiAccounts();
-      if (visGem.length) {
-        for (const a of visGem) {
-          const svc = geminiServices.get(a.id) || gemini;
-          list.push(entry(
-            'gemini', a.id, visGem.length > 1 ? `${geminiBrand} · ${a.name}` : `${geminiBrand} · Google AI`,
-            [svc.email, svc.plan].filter(Boolean).join(' · '),
-            visGem.length > 1 ? `${geminiBrand} ${a.name}` : geminiBrand,
-          ));
-        }
-      } else {
-        list.push(entry('gemini', null, `${geminiBrand} · Google AI`, [gemini.email, gemini.plan].filter(Boolean).join(' · '), geminiBrand));
-      }
-    }
-    for (const e of remoteSvcs.entries()) {
-      const svc = remoteSvcs.service(e.key);
-      const a = svc?.availability || {};
-      const who = e.provider === 'codex' ? svc?.account?.email : svc?.account?.data?.account?.email;
-      const version = remoteHosts.view(remoteHosts.get(e.host)).tools[e.provider]?.version;
-      list.push({
-        id: e.key, provider: e.provider, account: null, machine: e.host, machineName: e.name,
-        name: `${TOOL_NAME[e.provider]} · ${e.name}`, short: `${e.name} ${TOOL_NAME[e.provider]}`,
-        detail: ['在这台电脑上运行', who, version ? `v${shortVersion(version)}` : ''].filter(Boolean).join(' · '),
-        available: a.state === 'ready', message: a.state === 'unknown' || !a.state ? '正在连接这台电脑…' : a.message,
-        features: REMOTE_FEATURES[e.provider], defaultModel: defaultSel(e.key), models: catalog.modelsFor(e.key),
-      });
-    }
-    return list;
-  }
-
-  runs.claudeDir = claudeDir;
-  catalog.claudeDir = claudeDir;
+  runs.claudeDir = rt.claudeDir;
+  catalog.claudeDir = rt.claudeDir;
   const contextProbe = new ContextProbe({ cfg });
-  contextProbe.claudeDir = claudeDir;
+  contextProbe.claudeDir = rt.claudeDir;
   const scheduler = new TaskScheduler({ cfg, log });
   scheduler.validateModel = (model, effort, p = null) => {
-    const on = p || provider();
-    return catalog.validate(model || defaultSel(on).model, effort, on);
+    const on = p || rt.provider();
+    return catalog.validate(model || rt.defaultSel(on).model, effort, on);
   };
-  scheduler.resolveRuntime = (id) => resolveRuntime(String(id));
-  scheduler.defaultRuntime = () => idOfRuntime(defaultRuntime());
+  scheduler.resolveRuntime = (id) => rt.resolveRuntime(String(id));
+  scheduler.defaultRuntime = () => idOfRuntime(rt.defaultRuntime());
   await scheduler.load();
-  listsReady.then(() => scheduler.migrate(providerOfTask)).catch((err) => log.warn('定时任务迁移失败', err.message));
+  rt.listsReady.then(() => scheduler.migrate(rt.providerOfTask)).catch((err) => log.warn('定时任务迁移失败', err.message));
 
   const taskMcp = new TaskMcp({
     scheduler,
     info: () => ({
-      defaults: defaultSel(provider()),
+      defaults: rt.defaultSel(rt.provider()),
       models: catalog.modelsFor().map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
-      defaultRuntime: idOfRuntime(defaultRuntime()),
-      runtimes: runtimeList().map((r) => ({
+      defaultRuntime: idOfRuntime(rt.defaultRuntime()),
+      runtimes: rt.runtimeList().map((r) => ({
         runtime: r.id, name: r.name, available: r.available, defaultModel: r.defaultModel.model,
         models: r.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       })),
@@ -359,9 +121,19 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const monitor = new Monitor(cfg, log, {
     localRuns: () => [...runs.active.values()].filter((r) => r.child?.pid).map((r) => ({ pid: r.child.pid, title: r.conv?.title || '' })),
   });
-  const ui = await createUiAdapter({ cfg, runtimeList, events, version: '0.16.0' });
+  const ui = await createUiAdapter({ cfg, store, runtimeList: rt.runtimeList, events, version: APP_VERSION });
+  const versionService = new VersionService({
+    dataDir: cfg.dataDir,
+    current: APP_VERSION,
+    enabled: cfg.versionCheckEnabled !== false,
+    repo: cfg.updateRepo,
+    checkUrl: cfg.updateCheckUrl,
+    events,
+  });
+  await versionService.load({ hasPriorInstall: Boolean(rawPrefs), legacySeen, legacyDismissed });
+  if (cfg.autoCheckServices !== false) versionService.scheduleBackgroundCheck();
   const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events });
-  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary: memory.summary });
+  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, getMemorySummary: memory.summary });
   taskMcp.todos = center.todos;
   taskMcp.ui = ui;
   taskMcp.memory = memory;
@@ -372,7 +144,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     log.info(`旁路提问结束 conv=${conv.id} btw=${entry.id} status=${entry.status}`);
     if (store.get(conv.id) === conv) store.saveNow(conv).catch((err) => log.error('保存对话失败', conv.id, err.message));
   };
-  side.claudeDir = claudeDir;
+  side.claudeDir = rt.claudeDir;
   const cwdOf = (conv) => conv.cwd || cfg.claudeCwd;
   const terminal = new TerminalManager({ cfg, log });
   const shares = new ShareStore(cfg.dataDir);
@@ -380,13 +152,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser });
 
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
-
   runs.onRunEnd = (run) => runTools.revoke(run.id, run.conv.id);
 
   const serverZone = serverTimeZone();
   const panels = createPanelRoutes({
     cfg, log, sessions, store, runs, scheduler, serverZone, projects, machines,
-    remoteHosts, remoteSvcs, runtimeList,
+    remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs, runtimeList: rt.runtimeList,
     clearRemoteDefault: async (host) => {
       if (String(prefs.remoteRuntime || '').endsWith(`@${host}`)) {
         prefs = { ...prefs, remoteRuntime: null };
@@ -397,25 +168,37 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
 
   const chats = createChatRoutes({
-    cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
+    cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
     contextProbe, side, shares, runTools, linkStats,
-    getPrefs: () => prefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
-    serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
-    dirOf, geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan,
+    getPrefs: () => prefs, maxRuns, provider: rt.provider, providerName: rt.providerName,
+    resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime,
+    serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,
+    sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
+    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan,
   });
 
-  if (cfg.durableRuns) await recoverRuns(runs, { remoteOf: chats.remoteOf, serviceOf: (msg) => serviceOf(catalogKey(msg.requested)), restoreTools: (...a) => runTools.restore(...a) });
+  if (cfg.durableRuns) {
+    await recoverRuns(runs, {
+      remoteOf: chats.remoteOf,
+      serviceOf: (msg) => rt.serviceOf(catalogKey(msg.requested)),
+      restoreTools: (...a) => runTools.restore(...a),
+    });
+  }
   scheduler.fire = chats.fireScheduledTask;
   scheduler.start();
 
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
   const accounts = createAccountRoutes({
-    cfg, log, sessions, catalog, configured, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
-    codex, remoteSvcs, cookieFlags, ui, events,
-    getPrefs: () => prefs, setPrefs, prefsView, provider, providerService, providerName,
-    resolveRuntime, defaultRuntime, runtimeList, featuresOf,
-    refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
-    accountService, accountServices, claudeAccountLabel,
+    cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
+    geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
+    activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
+    codex: rt.codex, remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, cliVersions: rt.cliVersions,
+    getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
+    providerService: rt.providerService, providerName: rt.providerName,
+    resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
+    refreshClaudeAccountsLazy: rt.refreshClaudeAccountsLazy, visibleClaudeAccounts: rt.visibleClaudeAccounts,
+    activeAccount: rt.activeAccount, accountById: rt.accountById,
+    accountService: rt.accountService, accountServices: rt.accountServices, claudeAccountLabel: rt.claudeAccountLabel,
     maxRunsCap: MAX_RUNS_CAP, remoteImageModes: REMOTE_IMAGE_MODES,
   });
 
@@ -444,27 +227,28 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
     if (path === '/api/conversations/order' && method === 'PUT') return chats.orderPinned(req, res);
     const modelsPayload = () => ({
-      ...catalog.publicList(), prefs: prefsView(), runtimes: runtimeList(), defaultRuntime: idOfRuntime(defaultRuntime()),
-      uiConfig: ui.get(), serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false },
+      ...catalog.publicList(), prefs: rt.prefsView(), runtimes: rt.runtimeList(), defaultRuntime: idOfRuntime(rt.defaultRuntime()),
+      uiConfig: ui.get(), lifecycle: ui.lifecycle(), version: versionService.summary(),
+      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false },
     });
     if (path === '/api/models' && method === 'GET') {
-      if (cfg.remoteProbe !== false) remoteSvcs.refreshStale();
-      checkLocalServices();
-      refreshClaudeAccountsLazy();
+      if (cfg.remoteProbe !== false) rt.remoteSvcs.refreshStale();
+      rt.checkLocalServices();
+      rt.refreshClaudeAccountsLazy();
       return sendJson(res, 200, modelsPayload());
     }
     if (path === '/api/models/refresh' && method === 'POST') {
       const body = await readBody(req);
-      const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : null;
-      try { await catalog.refresh(rt ? catalogKey(rt) : undefined); } catch (err) { throw new HttpError(502, `刷新模型列表失败：${err.message}`); }
+      const target = typeof body.runtime === 'string' && body.runtime ? rt.resolveRuntime(body.runtime) : null;
+      try { await catalog.refresh(target ? catalogKey(target) : undefined); } catch (err) { throw new HttpError(502, `刷新模型列表失败：${err.message}`); }
       return sendJson(res, 200, modelsPayload());
     }
     if (path === '/api/prefs' && method === 'PUT') return accounts.updatePrefs(req, res);
     if (UI_API_PATH.test(path)) return accounts.uiApi(req, res, path, method);
     if (MEMORY_API_PATH.test(path)) return memory.ownerApi(req, res, url, method);
     if (path === '/api/providers' && method === 'GET') return accounts.providersApi(res);
-    if (path === '/api/providers/gemini/check' && method === 'POST') return accounts.checkProvider(res, 'gemini');
-    if (path === '/api/providers/codex/check' && method === 'POST') return accounts.checkProvider(res, 'codex');
+    if (path === '/api/providers/gemini/check' && method === 'POST') return accounts.checkProvider(req, res, 'gemini');
+    if (path === '/api/providers/codex/check' && method === 'POST') return accounts.checkProvider(req, res, 'codex');
     if (path === '/api/account-links' && method === 'GET') return sendJson(res, 200, { links: cfg.accountLinks || [] });
     if (path === '/api/claude-accounts' && method === 'GET') return accounts.claudeAccountsApi(res);
     if (path === '/api/gemini-accounts' && method === 'GET') return accounts.geminiAccountsApi(res);
@@ -514,11 +298,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     let url = null;
     const handle = async () => {
-      try {
-        url = new URL(req.url, 'http://local');
-      } catch {
-        throw new HttpError(400, '请求地址无效');
-      }
+      try { url = new URL(req.url, 'http://local'); } catch { throw new HttpError(400, '请求地址无效'); }
       if (!checkHost(req.headers.host, cfg.allowedHosts)) throw new HttpError(421, '不允许的主机名');
       const host = String(req.headers.host).toLowerCase();
       if (/^[a-z0-9.-]+(:\d{1,5})?$/.test(host)) res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("connect-src 'self'", `connect-src 'self' wss://${host} ws://${host}`));
@@ -547,8 +327,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   server.on('upgrade', panels.onUpgrade);
 
   return {
-    server, secretPath, accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
-    remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory,
+    server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
+    remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -556,6 +336,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       scheduler.stop();
       monitor.stop();
       memory.stop();
+      versionService.stop();
       events.closeAll();
       terminal.shutdown();
       side.shutdown();
@@ -570,11 +351,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
 async function main() {
   const cfg = loadConfig();
-  const log = {
-    info: (...a) => console.log(...a),
-    warn: (...a) => console.warn(...a),
-    error: (...a) => console.error(...a),
-  };
+  const log = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) };
   const app = await createApp(cfg, log);
   const addr = await app.listen();
   log.info(`assistant-web 已启动 http://${addr.address}:${addr.port}`);
@@ -592,8 +369,5 @@ async function main() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  main().catch((err) => {
-    console.error('启动失败', err);
-    process.exit(1);
-  });
+  main().catch((err) => { console.error('启动失败', err); process.exit(1); });
 }

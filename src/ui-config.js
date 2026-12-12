@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BehaviorStore } from './behavior.js';
 import { DISTILL_DAYS_OPTIONS } from './memory-hub.js';
+import { GUIDANCE_MODES, LIFECYCLE_STAGES } from './lifecycle.js';
 
 export const UI_PRESET_IDS = ['simple', 'standard', 'pro'];
 export const PROACTIVE_DAYS_OPTIONS = [0, 1, 3, 7, 14];
@@ -14,7 +15,7 @@ export const DENSITIES = ['compact', 'comfortable', 'spacious'];
 export const CHAT_WIDTHS = ['narrow', 'normal', 'wide', 'full'];
 export const CENTER_LAYOUTS = ['auto', 'wide', 'compact'];
 export const CENTER_TABS = ['auto', 'daily', 'todos'];
-export const CENTER_ORDER_IDS = ['daily', 'todos', 'memory', 'tasks', 'monitor', 'settings'];
+export const CENTER_ORDER_IDS = ['daily', 'todos', 'memory', 'tasks', 'monitor'];
 
 export const MODULE_DEFS = [
   {
@@ -68,13 +69,14 @@ export const PRESET_META = {
   },
   pro: {
     id: 'pro', name: '专业极客',
-    summary: '高密度宽屏工作台：右上角以纯图标常驻全部面板（悬停显字）、紧凑间距、宽对话栏与桌面双栏用户中心，适合高频多任务操作。',
+    summary: '高密度宽屏工作台：右上角以纯图标常驻全部面板（悬停显字）、紧凑间距、宽对话栏与桌面双栏工作台，适合高频多任务操作。',
   },
 };
 
 const DEFAULT_MEMORY_CFG = {
   enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true,
 };
+const DEFAULT_GUIDANCE_CFG = { mode: 'auto', stageOverride: null };
 
 export const UI_PRESETS = {
   simple: {
@@ -87,8 +89,9 @@ export const UI_PRESETS = {
     },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true },
-    composer: { showPermChip: false, showModelLabel: false, showHint: false, showStarters: true },
+    composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
+    guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },
     memory: { ...DEFAULT_MEMORY_CFG },
   },
@@ -102,8 +105,9 @@ export const UI_PRESETS = {
     },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
-    composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
+    composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+    guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },
     memory: { ...DEFAULT_MEMORY_CFG },
   },
@@ -117,8 +121,9 @@ export const UI_PRESETS = {
     },
     center: { layout: 'wide', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
-    composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: false },
+    composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+    guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },
     memory: { ...DEFAULT_MEMORY_CFG },
   },
@@ -142,8 +147,8 @@ export function defaultUiConfig() {
 function detectPreset(cfg) {
   for (const id of UI_PRESET_IDS) {
     const p = UI_PRESETS[id];
-    // Telemetry & memory engine preferences are independent of visual preset selection.
-    const cmp = { ...cfg, preset: id, telemetry: p.telemetry, memory: p.memory };
+    // Guidance, telemetry & memory preferences are orthogonal to visual preset selection.
+    const cmp = { ...cfg, preset: id, guidance: p.guidance, telemetry: p.telemetry, memory: p.memory };
     if (sameJson(cmp, p)) return id;
   }
   return 'custom';
@@ -177,6 +182,12 @@ function cleanBool(val, label, strict, fallback) {
   return fallback;
 }
 
+function cleanTriState(val, label, strict, fallback) {
+  if (val === 'auto' || typeof val === 'boolean') return val;
+  if (strict) throw new UiConfigError(400, `${label} 必须是 auto、true 或 false`);
+  return fallback;
+}
+
 function applyPatch(base, patch, { strict = false } = {}) {
   if (!isObj(patch)) {
     if (strict) throw new UiConfigError(400, '界面配置必须是 JSON 对象');
@@ -185,10 +196,12 @@ function applyPatch(base, patch, { strict = false } = {}) {
   let next = clone(base);
   if (patch.preset !== undefined) {
     if (typeof patch.preset === 'string' && UI_PRESET_IDS.includes(patch.preset)) {
-      // Preserve owner's telemetry & memory choices when switching visual presets.
+      // Preserve orthogonal guidance, telemetry & memory choices when switching visual presets.
+      const keepGuidance = clone(next.guidance);
       const keepTelemetry = clone(next.telemetry);
       const keepMemory = clone(next.memory);
       next = clone(UI_PRESETS[patch.preset]);
+      if (keepGuidance) next.guidance = keepGuidance;
       if (keepTelemetry) next.telemetry = keepTelemetry;
       if (keepMemory) next.memory = keepMemory;
     } else if (patch.preset !== 'custom' && strict) {
@@ -245,8 +258,22 @@ function applyPatch(base, patch, { strict = false } = {}) {
   if (patch.composer !== undefined) {
     if (!isObj(patch.composer)) { if (strict) throw new UiConfigError(400, 'composer 配置格式错误'); }
     else {
-      for (const k of ['showPermChip', 'showModelLabel', 'showHint', 'showStarters']) {
+      for (const k of ['showPermChip', 'showModelLabel']) {
         if (patch.composer[k] !== undefined) next.composer[k] = cleanBool(patch.composer[k], `composer.${k}`, strict, next.composer[k]);
+      }
+      for (const k of ['showHint', 'showStarters']) {
+        if (patch.composer[k] !== undefined) next.composer[k] = cleanTriState(patch.composer[k], `composer.${k}`, strict, next.composer[k]);
+      }
+    }
+  }
+
+  if (patch.guidance !== undefined) {
+    if (!isObj(patch.guidance)) { if (strict) throw new UiConfigError(400, 'guidance 配置格式错误'); }
+    else {
+      if (patch.guidance.mode !== undefined) next.guidance.mode = cleanEnum(patch.guidance.mode, GUIDANCE_MODES, 'guidance.mode', strict, next.guidance.mode);
+      if (patch.guidance.stageOverride !== undefined) {
+        if (patch.guidance.stageOverride === null || patch.guidance.stageOverride === '') next.guidance.stageOverride = null;
+        else next.guidance.stageOverride = cleanEnum(patch.guidance.stageOverride, LIFECYCLE_STAGES, 'guidance.stageOverride', strict, next.guidance.stageOverride);
       }
     }
   }
@@ -388,9 +415,9 @@ export const UI_TOOLS = [
         center: {
           type: 'object',
           properties: {
-            layout: { type: 'string', enum: CENTER_LAYOUTS, description: '用户中心布局：auto 按设备自动 / wide 桌面双栏 / compact 单手紧凑' },
+            layout: { type: 'string', enum: CENTER_LAYOUTS, description: '工作台布局：auto 按设备自动 / wide 桌面双栏 / compact 单手紧凑' },
             defaultTab: { type: 'string', enum: CENTER_TABS, description: '默认打开的标签：auto / daily / todos' },
-            order: { type: 'array', items: { type: 'string', enum: CENTER_ORDER_IDS }, description: '用户中心模块顺序' },
+            order: { type: 'array', items: { type: 'string', enum: CENTER_ORDER_IDS }, description: '工作台模块顺序' },
           },
           additionalProperties: false,
         },
@@ -408,8 +435,16 @@ export const UI_TOOLS = [
           properties: {
             showPermChip: { type: 'boolean', description: '输入栏显示权限模式徽章' },
             showModelLabel: { type: 'boolean', description: '输入栏显示当前模型与推理强度' },
-            showHint: { type: 'boolean', description: '输入框下方显示提示语' },
-            showStarters: { type: 'boolean', description: '新对话空白页显示快捷引导词' },
+            showHint: { oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['auto'] }], description: '输入框下方快捷键提示：auto(随成熟度自动退隐) / true / false' },
+            showStarters: { oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['auto'] }], description: '新对话空白页引导胶囊：auto(随成熟度自动退隐) / true / false' },
+          },
+          additionalProperties: false,
+        },
+        guidance: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', enum: GUIDANCE_MODES, description: '引导退隐策略：auto 自动随使用周期退隐 / always 始终显示引导 / quiet 始终极简无打扰' },
+            stageOverride: { oneOf: [{ type: 'null' }, { type: 'string', enum: LIFECYCLE_STAGES }], description: '可选：手动锁定成熟度阶段（onboarding/familiar/veteran 或 null 自动）' },
           },
           additionalProperties: false,
         },
@@ -472,23 +507,29 @@ export async function uiToolCall(adapter, name, args = {}) {
 }
 
 /** Coordinates persisted <dataDir>/ui-config.json & local behavior telemetry with live SSE broadcasts. */
-export async function createUiAdapter({ cfg, runtimeList, events, version = '' }) {
+export async function createUiAdapter({ cfg, store = null, runtimeList, events, version = '' }) {
   const file = join(cfg.dataDir, 'ui-config.json');
   let current = normalizeUiConfig(await readJson(file, null));
   const behaviorStore = new BehaviorStore(cfg.dataDir);
   await behaviorStore.load();
   const serverFeatures = () => ({ browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false });
+  const lifecycle = () => behaviorStore.lifecycle({ store, uiConfig: current });
   let writeChain = Promise.resolve();
   const save = (nextUi) => {
     current = nextUi;
-    events?.emit('ui', { uiConfig: current });
+    events?.emit('ui', { uiConfig: current, lifecycle: lifecycle() });
     const snapshot = clone(current);
     writeChain = writeChain.catch(() => {}).then(() => writeJsonAtomic(file, snapshot));
     return writeChain.then(() => snapshot);
   };
   const behavior = {
-    ingest: async (batch) => (current.telemetry?.enabled === false ? 0 : behaviorStore.ingest(batch)),
-    insights: () => behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }),
+    ingest: async (batch) => {
+      if (current.telemetry?.enabled === false) return 0;
+      const n = await behaviorStore.ingest(batch);
+      if (n > 0) events?.emit('lifecycle', { lifecycle: lifecycle() });
+      return n;
+    },
+    insights: () => ({ ...behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }), lifecycle: lifecycle() }),
     acknowledge: async (args) => {
       const st = await behaviorStore.acknowledge(args);
       events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
@@ -501,9 +542,14 @@ export async function createUiAdapter({ cfg, runtimeList, events, version = '' }
   };
   return {
     get: () => clone(current),
-    update: (patch) => save(mergeUiConfig(current, patch)),
+    lifecycle,
+    update: (patch) => { behaviorStore.recordCustomizedUi(); return save(mergeUiConfig(current, patch)); },
     reset: () => save(defaultUiConfig()),
-    capabilities: () => buildPlatformCapabilities({ cfg, runtimes: runtimeList(), uiConfig: current, version }),
+    resetGuidance: async () => {
+      await behaviorStore.resetGuidance();
+      return save(mergeUiConfig(current, { guidance: { mode: 'auto', stageOverride: 'onboarding' }, composer: { showHint: 'auto', showStarters: 'auto' } }));
+    },
+    capabilities: () => ({ ...buildPlatformCapabilities({ cfg, runtimes: runtimeList(), uiConfig: current, version }), lifecycle: lifecycle() }),
     behavior,
   };
 }

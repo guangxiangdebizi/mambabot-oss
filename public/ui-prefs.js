@@ -1,12 +1,12 @@
-// Client-side declarative UI preferences, live SSE sync (/api/events), and minimalist topbar
-// workspace controller. Drives layout attributes on <html> so every surface (topbar, panels,
-// sidebar, composer, messages, user center) updates reactively from one source of truth.
+// Client-side declarative UI preferences, lifecycle maturity state, live SSE sync (/api/events),
+// and minimalist topbar workspace controller. Drives data-* attributes on <html> so every surface
+// updates reactively from one source of truth with zero FOUC.
 import { openLive } from './live.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 
 export const PRESET_LIST = [
-  { id: 'simple', name: '极简对话', desc: '只留干净聊天与文档阅读，零复杂入口' },
+  { id: 'simple', name: '极简对话', desc: '只留干净聊天与文档阅读，隐藏进阶工作台' },
   { id: 'standard', name: '标准工作台', desc: '默认人体工学：右上角折叠为一颗按钮，能力齐全' },
   { id: 'pro', name: '专业极客', desc: '高密度宽屏 + 右上角纯图标快切' },
 ];
@@ -40,29 +40,52 @@ const DEFAULT_UI = {
   },
   center: { layout: 'auto', defaultTab: 'auto', order: [] },
   sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
-  composer: { showPermChip: true, showModelLabel: true, showHint: true, showStarters: true },
+  composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
   chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
+  guidance: { mode: 'auto', stageOverride: null },
   telemetry: { enabled: true, proactiveDays: 3 },
   memory: { enabled: true, autoInject: true, autoDistill: true, distillDays: 3, shareAcrossAgents: true, remoteSync: true },
 };
 
+const DEFAULT_LIFECYCLE = {
+  inferredStage: 'onboarding',
+  effectiveStage: 'onboarding',
+  mode: 'auto',
+  stageOverride: null,
+  reason: '初次上手期，保留清晰的操作与功能引导',
+  metrics: { firstSeenAt: null, accountAgeDays: 0, activeDays: 0, totalConversations: 0, totalMessages: 0 },
+  milestones: { customizedUi: false, usedSlash: false, steerCount: 0, editCount: 0, clickedStarters: [] },
+  effective: {
+    showComposerHint: true,
+    showEmptyStarters: true,
+    showEmptySubtitle: true,
+    showSteerHint: true,
+    showEditBranchNote: true,
+    allowProactiveNudge: false,
+    nudgeHighOnly: false,
+  },
+};
+
 const CACHE_KEY = 'aw.uiConfigCache';
+const LIFECYCLE_CACHE_KEY = 'aw.lifecycleCache';
 const LEGACY_UC_KEY = 'aw.ucPrefs';
 const $ = (id) => document.getElementById(id);
 
 let current = loadCached();
+let lifecycle = loadCachedLifecycle();
 let serverFeatures = { browser: true, planner: true, monitor: true };
 let hooks = {};
 let es = null;
 let dotObserver = null;
 const listeners = new Set();
+const lifecycleListeners = new Set();
 
 function mergeDeep(base, patch) {
   if (!patch || typeof patch !== 'object') return structuredClone(base);
   const out = structuredClone(base);
   if (typeof patch.preset === 'string') out.preset = patch.preset;
   if (typeof patch.density === 'string') out.density = patch.density;
-  for (const key of ['topbar', 'modules', 'center', 'sidebar', 'composer', 'chat', 'telemetry', 'memory']) {
+  for (const key of ['topbar', 'modules', 'center', 'sidebar', 'composer', 'chat', 'guidance', 'telemetry', 'memory']) {
     if (patch[key] && typeof patch[key] === 'object') Object.assign(out[key], patch[key]);
   }
   return out;
@@ -76,8 +99,16 @@ function loadCached() {
   return structuredClone(DEFAULT_UI);
 }
 
-function saveCached(cfg) {
-  try { localStorage.setItem(CACHE_KEY, JSON.stringify(cfg)); } catch { /* ignore */ }
+function loadCachedLifecycle() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIFECYCLE_CACHE_KEY) || 'null');
+    if (raw && typeof raw === 'object' && raw.effective) return { ...DEFAULT_LIFECYCLE, ...raw };
+  } catch { /* ignore */ }
+  return structuredClone(DEFAULT_LIFECYCLE);
+}
+
+function saveCached(key, val) {
+  try { localStorage.setItem(key, JSON.stringify(val)); } catch { /* ignore */ }
 }
 
 /** Reads legacy localStorage['aw.ucPrefs'] if present so v0.11.0 overrides keep working seamlessly. */
@@ -91,6 +122,7 @@ export function readLegacyCenterPrefs() {
 }
 
 export function getUiConfig() { return current; }
+export function getLifecycle() { return lifecycle; }
 export function getServerFeatures() { return serverFeatures; }
 
 export function setServerFeatures(features) {
@@ -116,26 +148,40 @@ export function onUiConfigChange(fn) {
   return () => listeners.delete(fn);
 }
 
+export function onLifecycleChange(fn) {
+  lifecycleListeners.add(fn);
+  return () => lifecycleListeners.delete(fn);
+}
+
 function notifyListeners(source) {
   for (const fn of listeners) {
     try { fn(current, source); } catch { /* ignore */ }
   }
 }
 
-/** Applies declarative config attributes to <html> and syncs topbar + workspace trigger. */
+function notifyLifecycle() {
+  for (const fn of lifecycleListeners) {
+    try { fn(lifecycle); } catch { /* ignore */ }
+  }
+}
+
+/** Applies declarative config + lifecycle stage attributes to <html> and syncs topbar. */
 export function applyUiToDom() {
   const root = document.documentElement;
   const c = current;
+  const eff = lifecycle.effective || DEFAULT_LIFECYCLE.effective;
   root.dataset.uiPreset = c.preset || 'standard';
   root.dataset.uiDensity = c.density || 'comfortable';
   root.dataset.uiWidth = c.chat?.width || 'normal';
   root.dataset.topbarStyle = c.topbar?.style || 'collapsed';
+  root.dataset.uiStage = lifecycle.effectiveStage || 'onboarding';
+  root.dataset.guidanceMode = c.guidance?.mode || 'auto';
   root.dataset.uiProjects = c.sidebar?.showProjects === false ? 'off' : 'on';
   root.dataset.uiSearch = c.sidebar?.showSearch === false ? 'off' : 'on';
   root.dataset.uiPerm = c.composer?.showPermChip === false ? 'off' : 'on';
-  root.dataset.uiModelLabel = c.composer?.showModelLabel === false ? 'off' : 'on';
-  root.dataset.uiHint = c.composer?.showHint === false ? 'off' : 'on';
-  root.dataset.uiStarters = c.composer?.showStarters === false ? 'off' : 'on';
+  root.dataset.uiModelLabel = c.composer?.showModelLabel === true ? 'on' : 'off';
+  root.dataset.uiHint = eff.showComposerHint ? 'on' : 'off';
+  root.dataset.uiStarters = eff.showEmptyStarters ? 'on' : 'off';
   root.dataset.uiTimestamps = c.chat?.showTimestamps === false ? 'off' : 'on';
   root.dataset.uiModelBadge = c.chat?.showModelBadge === false ? 'off' : 'on';
   root.dataset.uiTools = c.chat?.showToolDetails === false ? 'off' : 'on';
@@ -147,30 +193,51 @@ export function applyUiToDom() {
   syncWorkspaceDot();
 }
 
-export function setUiConfig(next, { source = 'local', quiet = false } = {}) {
+export function setLifecycle(next) {
+  if (!next || typeof next !== 'object' || !next.effective) return;
+  const merged = { ...DEFAULT_LIFECYCLE, ...next };
+  const changed = JSON.stringify(merged) !== JSON.stringify(lifecycle);
+  lifecycle = merged;
+  saveCached(LIFECYCLE_CACHE_KEY, lifecycle);
+  applyUiToDom();
+  if (changed) notifyLifecycle();
+}
+
+export function setUiConfig(next, { source = 'local', quiet = false, lifecycle: nextLc = null } = {}) {
   const normalized = mergeDeep(DEFAULT_UI, next);
   const changed = JSON.stringify(normalized) !== JSON.stringify(current);
   current = normalized;
-  saveCached(current);
+  saveCached(CACHE_KEY, current);
+  if (nextLc) lifecycle = { ...DEFAULT_LIFECYCLE, ...nextLc };
+  if (nextLc) saveCached(LIFECYCLE_CACHE_KEY, lifecycle);
   applyUiToDom();
   if (changed) notifyListeners(source);
+  if (nextLc) notifyLifecycle();
   if (changed && source === 'sse' && !quiet) hooks.toast?.('界面布局已更新');
 }
 
 export async function saveUiPatch(patch, { silent = false } = {}) {
   if (!hooks.api) return current;
-  const { uiConfig } = await hooks.api('/api/ui-config', { method: 'PUT', body: patch });
-  setUiConfig(uiConfig, { source: 'local', quiet: true });
+  const res = await hooks.api('/api/ui-config', { method: 'PUT', body: patch });
+  setUiConfig(res.uiConfig, { source: 'local', quiet: true, lifecycle: res.lifecycle || null });
   if (!silent) hooks.toast?.('界面配置已保存');
-  return uiConfig;
+  return res.uiConfig;
 }
 
 export async function resetUiConfig() {
   if (!hooks.api) return current;
-  const { uiConfig } = await hooks.api('/api/ui-config/reset', { method: 'POST', body: {} });
-  setUiConfig(uiConfig, { source: 'local', quiet: true });
+  const res = await hooks.api('/api/ui-config/reset', { method: 'POST', body: {} });
+  setUiConfig(res.uiConfig, { source: 'local', quiet: true, lifecycle: res.lifecycle || null });
   hooks.toast?.('已恢复默认界面布局');
-  return uiConfig;
+  return res.uiConfig;
+}
+
+export async function resetGuidance() {
+  if (!hooks.api) return current;
+  const res = await hooks.api('/api/ui-config/guidance/reset', { method: 'POST', body: {} });
+  setUiConfig(res.uiConfig, { source: 'local', quiet: true, lifecycle: res.lifecycle || null });
+  hooks.toast?.('已重新开启新手引导提示');
+  return res.uiConfig;
 }
 
 /* ---------------- topbar workspace controller ---------------- */
@@ -196,7 +263,6 @@ export function syncTopbarTools() {
     const active = tools.some((x) => x.id === t.id);
     const direct = active && (showAll ? (!pinnedSet.size || pinnedSet.has(t.id)) : pinnedSet.has(t.id));
     btn.dataset.topbarPin = direct ? 'on' : 'off';
-    // Strip browser native title when icon-only tooltip is active so no double tooltip appears.
     if (style !== 'labeled' && btn.dataset.tip) btn.removeAttribute('title');
     if (active && !direct) foldedCount += 1;
   }
@@ -284,7 +350,9 @@ export function startAppEvents() {
   };
   es = openLive(() => '/api/events', {
     events: {
-      ui: on((p) => { if (p?.uiConfig) setUiConfig(p.uiConfig, { source: 'sse' }); }),
+      ui: on((p) => { if (p?.uiConfig) setUiConfig(p.uiConfig, { source: 'sse', lifecycle: p.lifecycle || null }); }),
+      lifecycle: on((p) => { if (p?.lifecycle) setLifecycle(p.lifecycle); }),
+      version: on((p) => { if (p?.version) hooks.onVersionEvent?.(p.version); }),
       behavior: on((p) => { if (p?.insights) hooks.onBehaviorEvent?.(p.insights); }),
       memory: on((p) => { if (p) hooks.onMemoryEvent?.(p); }),
     },
@@ -297,33 +365,55 @@ export function stopAppEvents() {
   es = null;
 }
 
-/* ---------------- empty-state AI onboarding starters ---------------- */
+/* ---------------- lifecycle-aware empty-state starters ---------------- */
 
+/**
+ * Returns consumable onboarding pills only when lifecycle/guidance wants starters shown.
+ * Automatically fades clicked starters and omits destructive preset-overwriting actions.
+ */
 export function buildEmptyStarters() {
-  const wrap = el('div', 'empty-starters');
-  const simple = current.preset === 'simple';
-  const items = [
+  const eff = lifecycle.effective || DEFAULT_LIFECYCLE.effective;
+  if (!eff.showEmptyStarters) return null;
+  const clicked = new Set(lifecycle.milestones?.clickedStarters || []);
+  const forceAll = current.guidance?.mode === 'always' || current.composer?.showStarters === true;
+
+  const hasWorkbench = ['daily', 'todos', 'memory', 'tasks', 'monitor'].some((id) => isModuleEnabled(id));
+  const candidates = [
     {
+      id: 'discover',
       icon: 'sparkles',
-      label: '这个平台有哪些功能？',
+      label: '探索平台功能',
       run: () => hooks.askAi?.('介绍一下 MambaBot 当前有哪些功能，按日常高频和进阶工具帮我整理一下'),
     },
     {
+      id: 'customize',
       icon: 'sliders',
-      label: '对话帮我定制界面',
+      label: '对话定制界面',
       run: () => hooks.askAi?.('我想自定义一下 MambaBot 的界面布局，你可以先简单问问我的偏好（极简还是完整工作台、要不要待办清单/终端/浏览器等），再直接帮我改好'),
     },
-    {
-      icon: 'panels',
-      label: simple ? '切回标准工作台' : '体验极简对话模式',
-      run: () => saveUiPatch({ preset: simple ? 'standard' : 'simple' }, { silent: true })
-        .then(() => hooks.toast?.(simple ? '已切换为标准工作台' : '已切换为极简对话模式'))
-        .catch((err) => hooks.toast?.(err.message)),
-    },
+    hasWorkbench
+      ? {
+        id: 'workbench',
+        icon: 'layers',
+        label: '打开今日工作台',
+        run: () => hooks.openWorkbench?.(),
+      }
+      : {
+        id: 'reader',
+        icon: 'folder',
+        label: '打开文件与阅读器',
+        run: () => hooks.openPanel?.files?.(),
+      },
   ];
+
+  const items = forceAll ? candidates : candidates.filter((x) => !clicked.has(x.id));
+  if (!items.length) return null;
+
+  const wrap = el('div', 'empty-starters');
   for (const item of items) {
     const b = el('button', 'starter-pill');
     b.type = 'button';
+    b.dataset.starter = item.id;
     b.append(icon(item.icon, 15), el('span', '', item.label));
     b.addEventListener('click', item.run);
     wrap.append(b);
@@ -338,7 +428,6 @@ export function initUiPrefs(h) {
   applyUiToDom();
   const wsBtn = $('workspace-btn');
   if (wsBtn) wsBtn.addEventListener('click', () => openWorkspaceMenu(wsBtn));
-  // Observe live badge/expanded mutations on the underlying tool buttons so #workspace-btn reflects them.
   dotObserver?.disconnect();
   dotObserver = new MutationObserver(() => syncWorkspaceDot());
   for (const t of TOPBAR_TOOL_META) {

@@ -5,6 +5,23 @@
 
 const POSIX = process.platform !== 'win32';
 
+/**
+ * Copies `baseEnv` while stripping internal MambaBot control env vars (`AW_*`) so managed
+ * local CLIs and web terminal shells never inherit host management secrets or config overrides.
+ */
+export function sanitizeChildEnv(baseEnv = process.env, extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(baseEnv || {})) {
+    if (v === undefined || k.startsWith('AW_')) continue;
+    env[k] = v;
+  }
+  for (const [k, v] of Object.entries(extra || {})) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  return env;
+}
+
 /** Adds POSIX process-group isolation unless the caller explicitly configured `detached`. */
 export function managedSpawnOptions(opts = {}) {
   return POSIX && opts.detached === undefined ? { ...opts, detached: true } : opts;

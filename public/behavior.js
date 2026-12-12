@@ -1,9 +1,9 @@
-// Zero-PII client-side behavior collector & calm proactive AI UX optimization card.
+// Zero-PII client-side behavior collector & calm single-line proactive AI UX optimization strip.
 // Collects only allowlisted UI interaction slugs + coarse viewport/timing metrics, batched and
 // flushed to this host (/api/behavior/events). Never reads or sends chat text, paths or URLs.
 import { icon } from './icons.js';
 import { el } from './dom.js';
-import { getUiConfig, onUiConfigChange, saveUiPatch } from './ui-prefs.js';
+import { getLifecycle, getUiConfig, onUiConfigChange, saveUiPatch, setLifecycle } from './ui-prefs.js';
 
 const FLUSH_MS = 12000;
 const MAX_QUEUE = 20;
@@ -39,6 +39,7 @@ export function onBehaviorInsightsChange(fn) {
 
 export function setBehaviorInsights(next) {
   insights = next || null;
+  if (next?.lifecycle) setLifecycle(next.lifecycle);
   for (const fn of insightListeners) {
     try { fn(insights); } catch { /* ignore */ }
   }
@@ -74,7 +75,9 @@ export function flushEvents({ beacon = false } = {}) {
   fetch('/api/behavior/events', {
     method: 'POST', credentials: 'same-origin', keepalive: beacon,
     headers: { 'Content-Type': 'application/json' }, body: payload,
-  }).catch(() => { /* best effort */ });
+  }).then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (d?.lifecycle) setLifecycle(d.lifecycle); })
+    .catch(() => { /* best effort */ });
 }
 
 export async function loadBehaviorInsights() {
@@ -106,7 +109,6 @@ export function noteWorkspacePick() {
   lastWorkspaceMenuAt = Date.now();
 }
 
-/** Called once after successful auth so we record session_start and load proactive insights. */
 export function onBehaviorAuthed() {
   if (!sessionSent) {
     sessionSent = true;
@@ -121,35 +123,31 @@ export function onBehaviorLoggedOut() {
   setBehaviorInsights(null);
 }
 
-/** Calm, dismissible proactive optimization card shown on the blank New Chat screen after cooldown. */
+/**
+ * Calm, single-line neutral inline suggestion strip for familiar/veteran users.
+ * Suppressed during onboarding (avoids clashing with starters) and in quiet guidance mode.
+ */
 export function buildBehaviorNudge() {
+  const eff = getLifecycle()?.effective;
+  if (eff && !eff.allowProactiveNudge) return null;
   if (!insights?.shouldPrompt || !insights.suggestions?.length) return null;
-  const top = insights.suggestions[0];
-  const count = insights.suggestions.length;
-  const card = el('div', 'bh-nudge');
-  card.setAttribute('role', 'region');
-  card.setAttribute('aria-label', 'AI 界面优化建议');
+  const pool = eff?.nudgeHighOnly
+    ? insights.suggestions.filter((s) => s.confidence === 'high')
+    : insights.suggestions;
+  const top = pool[0];
+  if (!top) return null;
 
-  const head = el('div', 'bh-nudge-head');
-  head.append(
-    icon('sparkles', 16),
-    el('strong', '', count > 1 ? `AI 根据近期使用习惯，发现 ${count} 条可优化点` : 'AI 发现一条贴合你习惯的优化建议'),
-  );
-  const title = el('p', 'bh-nudge-title', top.title);
-  const reason = el('p', 'bh-nudge-reason', top.reason);
+  const strip = el('div', 'bh-strip');
+  strip.setAttribute('role', 'region');
+  strip.setAttribute('aria-label', '界面优化建议');
+  strip.title = top.reason;
 
-  const actions = el('div', 'bh-nudge-actions');
-  const chatBtn = el('button', 'btn btn-primary btn-sm');
-  chatBtn.type = 'button';
-  chatBtn.append(icon('sparkles', 14), el('span', '', '和 AI 聊聊优化'));
-  chatBtn.addEventListener('click', () => {
-    ackBehavior({ action: 'snooze_prompt' }).catch(() => {});
-    hooks.askAi?.('请读取我最近的本机使用习惯洞察（get_behavior_insights），结合数据逐条跟我说说哪些界面或功能值得开启、调整或精简，等我确认后你再帮我改');
-  });
-  actions.append(chatBtn);
+  const main = el('div', 'bh-strip-main');
+  main.append(icon('sparkles', 15), el('span', 'bh-strip-text', top.title));
 
+  const acts = el('div', 'bh-strip-acts');
   if (top.suggestedPatch) {
-    const applyBtn = el('button', 'btn btn-ghost btn-sm', '一键应用');
+    const applyBtn = el('button', 'bh-strip-btn primary', '应用');
     applyBtn.type = 'button';
     applyBtn.addEventListener('click', async () => {
       applyBtn.disabled = true;
@@ -162,19 +160,25 @@ export function buildBehaviorNudge() {
         if (err.status !== 401) hooks.toast?.(err.message);
       }
     });
-    actions.append(applyBtn);
+    acts.append(applyBtn);
   }
-
-  const snoozeBtn = el('button', 'link-btn', '暂不提醒');
-  snoozeBtn.type = 'button';
-  snoozeBtn.addEventListener('click', async () => {
-    card.remove();
+  const chatBtn = el('button', 'bh-strip-btn', '聊聊');
+  chatBtn.type = 'button';
+  chatBtn.addEventListener('click', () => {
+    ackBehavior({ action: 'snooze_prompt' }).catch(() => {});
+    hooks.askAi?.('请读取我最近的本机使用习惯洞察（get_behavior_insights），结合数据逐条跟我说说哪些界面或功能值得开启、调整或精简，等我确认后你再帮我改');
+  });
+  const dismissBtn = el('button', 'bh-strip-close');
+  dismissBtn.type = 'button';
+  dismissBtn.setAttribute('aria-label', '暂不提醒');
+  dismissBtn.append(icon('x', 14));
+  dismissBtn.addEventListener('click', async () => {
+    strip.remove();
     try { await ackBehavior({ action: 'snooze_prompt' }); } catch { /* ignore */ }
   });
-  actions.append(snoozeBtn);
-
-  card.append(head, title, reason, actions);
-  return card;
+  acts.append(chatBtn, dismissBtn);
+  strip.append(main, acts);
+  return strip;
 }
 
 /* ---------------- passive DOM instrumentation ---------------- */
@@ -183,7 +187,8 @@ const PANEL_MAP = [
   ['files-panel', 'files'], ['term-panel', 'terminal'], ['browser-panel', 'browser'], ['side-panel', 'side'],
 ];
 const DIALOG_MAP = [
-  ['center-dialog', 'center'], ['tasks-dialog', 'tasks'], ['monitor-dialog', 'monitor'], ['settings-dialog', 'settings'],
+  ['center-dialog', 'center'], ['tasks-dialog', 'tasks'], ['monitor-dialog', 'monitor'],
+  ['settings-dialog', 'settings'], ['usage-dialog', 'usage'],
 ];
 
 function watchSurfaces() {
@@ -214,6 +219,7 @@ function watchSurfaces() {
         if (open && !openTimes.has(name)) {
           openTimes.set(name, { at: Date.now(), interacted: false });
           if (name === 'center') trackEvent('center_open', 'center');
+          else if (name === 'usage') trackEvent('usage_open', 'usage');
         } else if (!open && openTimes.has(name)) {
           const rec = openTimes.get(name);
           openTimes.delete(name);
@@ -239,7 +245,6 @@ export function initBehavior(h) {
   document.addEventListener('click', (e) => {
     const t = e.target;
     if (!(t instanceof Element)) return;
-    // Mark open panel/dialog as interacted so normal fast reads aren't miscounted as quick_dismiss.
     const dlg = t.closest('dialog[open]');
     if (dlg && !t.closest('[data-close]') && t !== dlg) {
       const d = DIALOG_MAP.find(([id]) => id === dlg.id);
@@ -261,7 +266,8 @@ export function initBehavior(h) {
     if (act?.dataset.action === 'regenerate') trackEvent('message_regen', 'message');
     if (t.closest('#model-pop .model-opt')) trackEvent('model_switch', 'model');
     if (t.closest('#slash-pop .slash-opt')) trackEvent('slash_use', 'slash');
-    if (t.closest('.starter-pill')) trackEvent('starter_click', 'empty');
+    const starterBtn = t.closest('.starter-pill');
+    if (starterBtn) trackEvent('starter_click', starterBtn.dataset.starter || 'starter');
     if (t.closest('.path-link, a[data-upload]')) trackEvent('file_preview', 'reader');
   }, { capture: true, passive: true });
 

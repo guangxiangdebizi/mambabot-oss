@@ -1,5 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { sanitizeChildEnv } from './proc.js';
 
 // Several Claude accounts of the same owner on one host: each one is a Claude Code config
 // directory (CLAUDE_CONFIG_DIR) that was signed in with `claude`'s own /login. MambaBot only
@@ -43,8 +44,8 @@ export function parseGeminiAccounts(value, home) {
  * so scheduled tasks can stay in the owner's local time while Claude matches the host region.
  */
 export function claudeEnv(dir, extra = {}) {
-  const env = { ...process.env, NO_COLOR: '1', ...extra };
-  const claudeTz = (env.AW_CLAUDE_TZ || '').trim();
+  const claudeTz = (process.env.AW_CLAUDE_TZ || '').trim();
+  const env = sanitizeChildEnv(process.env, { NO_COLOR: '1', ...extra });
   if (!('TZ' in extra) && claudeTz) {
     if (/^(system|host)$/i.test(claudeTz)) delete env.TZ;
     else env.TZ = claudeTz;

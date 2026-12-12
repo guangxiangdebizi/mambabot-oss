@@ -127,10 +127,10 @@ function pinBadge() {
 function pinnedSection() {
   // `pinned` is checked here too: a server without pinning ignores ?pinned=1 and lists every chat.
   const chats = (state.pinnedConvs || []).filter((c) => c.pinned);
+  const box = el('div', `pin-section${chats.length ? '' : ' pin-section-empty'}`);
   const ul = el('ul', 'conv-list pin-list');
   ul.dataset.sortGroup = 'chats';
-  // Room to drop a chat into while none is pinned.
-  if (!chats.length) ul.append(el('li', 'pin-empty', '把对话拖到这里置顶，或用对话的 ⋯ 菜单'));
+  if (!chats.length) ul.append(el('li', 'pin-empty', '把对话拖到这里置顶'));
   for (const c of chats) {
     const li = convRow(c);
     li.dataset.sortId = c.id;
@@ -138,7 +138,8 @@ function pinnedSection() {
   }
   const title = el('h2', 'conv-group-title pin-title');
   title.append(icon('pin', 13), el('span', '', '置顶对话'));
-  return [title, ul];
+  box.append(title, ul);
+  return [box];
 }
 
 function convRow(c) {
