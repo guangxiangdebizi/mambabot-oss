@@ -125,6 +125,11 @@
 :root[data-ui-search="off"] .sb-search { display: none; }
 :root[data-ui-perm="off"] #perm-chip { display: none !important; }
 :root[data-ui-model-label="off"] #composer-model { display: none; }
+/* Mobile & touch screens keep the composer bar whisper-clean: model is already in top bar,
+   permission switching & context usage live inside the "+" menu with zero thumb mis-taps. */
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  #perm-chip, #composer-model { display: none !important; }
+}
 :root[data-ui-hint="off"] .composer-hint:not([data-mode="steer"]) { display: none; }
 :root[data-ui-starters="off"] .empty-starters { display: none; }
 :root[data-ui-timestamps="off"] .msg-time { display: none; }

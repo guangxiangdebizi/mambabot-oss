@@ -157,34 +157,22 @@ async function jumpFindHit(idx) {
   await h.jumpToMessage?.(hit.messageId, $('chat-find-input')?.value || '');
 }
 
-/* ---------------- 3. Context Meter Pill ---------------- */
+/* ---------------- 3. Context Meter State (surfaced calmly inside "+" menu) ---------------- */
 
-const fmtK = (n) => (n >= 1000000 ? `${(n / 1000000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+let latestMeter = null;
+
+export function getContextMeter() {
+  return latestMeter;
+}
 
 export function updateContextMeter(meter) {
+  latestMeter = (meter && meter.maxTokens) ? meter : null;
+  // Never clutter the bottom composer bar with wrapping context/compact pills beside Send;
+  // live percentage & deliberate /compact live cleanly inside the "+" menu and /status.
   const slot = $('ctx-meter');
-  if (!slot) return;
-  if (!meter || !meter.maxTokens) {
+  if (slot) {
     slot.hidden = true;
     slot.replaceChildren();
-    return;
-  }
-  const pct = Math.max(0, Math.min(100, Math.round(meter.pct || 0)));
-  const tone = pct >= 90 ? 'crit' : pct >= 75 ? 'warn' : 'ok';
-  slot.hidden = false;
-  slot.dataset.tone = tone;
-  slot.replaceChildren();
-  const pill = el('button', 'ctx-pill', `上下文 ${pct}%`);
-  pill.type = 'button';
-  pill.title = `当前分支上下文约 ${fmtK(meter.usedTokens)} / ${fmtK(meter.maxTokens)} tokens（点击查看详情 /status）`;
-  pill.addEventListener('click', () => h?.openStatus?.());
-  slot.append(pill);
-  if (pct >= 75) {
-    const cmp = el('button', 'ctx-compact-btn', '一键压缩');
-    cmp.type = 'button';
-    cmp.title = '立即发送 /compact 释放上下文空间';
-    cmp.addEventListener('click', () => h?.sendCommand?.('/compact'));
-    slot.append(cmp);
   }
 }
 

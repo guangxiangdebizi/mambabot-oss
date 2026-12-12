@@ -20,9 +20,19 @@ const PRIMARY = new Set(['default', 'opus', 'sonnet', 'fable', 'haiku']);
 export const PERM_LABEL = { manual: '逐条确认', acceptEdits: '自动改文件', auto: '自动判断', bypassPermissions: '完全放行' };
 
 let h = null;
+let prefsBound = false;
 
 export function initModelPicker(hooks) {
   h = hooks;
+  if (!prefsBound) {
+    prefsBound = true;
+    window.addEventListener('mambabot:prefs', (e) => {
+      if (e.detail && h?.state) {
+        h.state.prefs = { ...(h.state.prefs || {}), ...e.detail };
+        updatePermChip();
+      }
+    });
+  }
 }
 
 export function nearestEffort(effort, supported) {

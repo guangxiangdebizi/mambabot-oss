@@ -46,13 +46,10 @@
 .msg-hit-flash { animation: mbHitFlash 1.8s ease; }
 @keyframes mbHitFlash { 0%, 25% { background: color-mix(in srgb, var(--accent) 18%, transparent); border-radius: 12px; } 100% { background: transparent; } }
 
-/* --- Context Meter Pill & Composer Mentions --- */
-.ctx-meter { display: inline-flex; align-items: center; gap: 6px; }
-.ctx-meter[hidden] { display: none; }
-.ctx-pill { border: 1px solid var(--border); background: var(--surface-2); color: var(--fg-muted); border-radius: 999px; padding: 2px 9px; font-size: 12px; cursor: pointer; }
-.ctx-meter[data-tone="warn"] .ctx-pill { border-color: #d97706; color: #d97706; }
-.ctx-meter[data-tone="crit"] .ctx-pill { border-color: #e5484d; color: #e5484d; font-weight: 600; }
-.ctx-compact-btn { border: 0; background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; cursor: pointer; }
+/* --- Context Meter & Composer Bar Single-Line Guard --- */
+.composer-bar { flex-wrap: nowrap; min-height: 36px; }
+.ctx-meter { display: none !important; }
+.ctx-pill, .ctx-compact-btn, .steer-now-btn, .ask-mode button { white-space: nowrap; flex-shrink: 0; }
 .mention-pop { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 6px); max-height: 220px; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 4px; box-shadow: 0 10px 28px rgba(0,0,0,0.22); z-index: 20; }
 
 /* --- Notification Inbox & Push Channel Settings --- */

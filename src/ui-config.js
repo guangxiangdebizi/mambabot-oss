@@ -105,7 +105,7 @@ export const UI_PRESETS = {
     },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
     sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
-    composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
+    composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     guidance: { ...DEFAULT_GUIDANCE_CFG },
     telemetry: { enabled: true, proactiveDays: 3 },

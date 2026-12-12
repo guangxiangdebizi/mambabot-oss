@@ -10,6 +10,7 @@ import { isModuleEnabled } from './ui-prefs.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { showSystemNotification } from './notify-ui.js';
+import { getContextMeter } from './palette.js';
 
 export { openSettings, openTasks, openUsage };
 
@@ -449,12 +450,50 @@ function onKeydown(e) {
 
 /* ================= "+" menu (focused message-context actions) ================= */
 
+const PERM_CHOICES = [
+  ['manual', '逐条确认'],
+  ['acceptEdits', '自动改文件'],
+  ['auto', '自动判断'],
+  ['bypassPermissions', '完全放行'],
+];
+const PERM_TEXT = Object.fromEntries(PERM_CHOICES);
+
+function openPermSubmenu(anchor) {
+  const cur = h.prefs?.()?.permissionMode || 'auto';
+  const items = PERM_CHOICES.map(([value, label]) => ({
+    icon: value === cur ? 'check' : 'shield',
+    label: value === cur ? `${label}（当前）` : label,
+    danger: value === 'bypassPermissions',
+    run: async () => {
+      if (value === cur) return;
+      try {
+        const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: { permissionMode: value } });
+        window.dispatchEvent(new CustomEvent('mambabot:prefs', { detail: prefs }));
+        h.toast?.(`已切换为「${label}」，下一条回复生效`);
+      } catch (err) {
+        if (err.status !== 401) h.toast?.(err.message);
+      }
+    },
+  }));
+  // Re-open after closePops() tick so the submenu stays anchored cleanly on the "+" button.
+  setTimeout(() => h.openMenu(anchor, items), 0);
+}
+
 export function openPlusMenu(anchor) {
+  const curMode = h.prefs?.()?.permissionMode || 'auto';
+  const meter = getContextMeter();
+  const pct = meter ? Math.max(0, Math.min(100, Math.round(meter.pct || 0))) : null;
+  const curConv = h.currentConv?.();
+  const canCompact = Boolean(curConv?.id && !curConv.live && h.currentRuntime?.()?.features?.compact !== false);
   const items = [
     { icon: 'file', label: '上传文件或图片', run: () => h.pickFiles() },
     { icon: 'slash', label: '插入指令 (/)', run: () => h.setComposer('/') },
+    { icon: 'shield', label: `权限模式：${PERM_TEXT[curMode] || curMode} ›`, run: () => openPermSubmenu(anchor) },
     { icon: 'question', label: '旁路提问 (/btw)', mod: 'side', run: () => h.openSide() },
-    { icon: 'collapse', label: '上下文与花费', run: () => openStatus() },
+    { icon: 'collapse', label: pct !== null ? `上下文与花费（已用 ${pct}%）` : '上下文与花费', run: () => openStatus() },
+    ...(pct !== null && pct >= 75 && canCompact
+      ? [{ icon: 'layers', label: `压缩上下文 (/compact · ${pct}%)`, run: () => h.sendCommand('/compact') }]
+      : []),
     { icon: 'gauge', label: '额度与用量', run: () => openUsage() },
     { icon: 'settings', label: '设置', run: () => openSettings() },
   ].filter((x) => !x.mod || isModuleEnabled(x.mod));

@@ -40,7 +40,7 @@ const DEFAULT_UI = {
   },
   center: { layout: 'auto', defaultTab: 'auto', order: [] },
   sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true },
-  composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
+  composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
   chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
   guidance: { mode: 'auto', stageOverride: null },
   telemetry: { enabled: true, proactiveDays: 3 },

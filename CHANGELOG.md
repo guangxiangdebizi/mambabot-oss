@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-12 - v0.20.1: Clean Single-Row Mobile & Desktop Composer Bar, "+" Menu Permission Switcher & Mis-Tap Prevention
+
+- **彻底净化输入框底部工具栏（移动端零挤压、零误触）(`public/palette.js`, `public/palette.css`, `public/extras.js`, `public/ui.css`, `src/ui-config.js`)**:
+  - Removed the wrapping `上下文 XX%` and accidental-tap `一键压缩` pills from `.composer-bar` (fixing vertical character wrapping next to the Send button on mobile screens); live context percentage (`上下文与花费（已用 XX%）`) and deliberate `/compact` (only when idle, ≥75%, and supported by the active engine) now live safely inside the `+` menu.
+  - Moved Permission Mode switching (`逐条确认 / 自动改文件 / 自动判断 / 完全放行`) directly into the `+` menu as an inline 1-tap submenu (`权限模式：… ›`) instead of cluttering the composer bar.
+  - Changed the `standard` preset default to `composer.showPermChip: false` and hid both `#perm-chip` and redundant `#composer-model` on mobile/touch viewports (where the active model is already displayed in the top bar), with `flex-wrap: nowrap` / `white-space: nowrap` enforced across all composer bar items.
+
 ## 2026-12-12 - v0.20.0: Unified Devices & Watchers, Extensions/MCP/Skills Manager, Doctor Self-Healing, Usage Attribution Ledger, BrowserOS Native Toolbar, Sandboxed Artifacts, Table/Lightbox/Tail Reader & Complete PWA
 
 - **统一设备注册表、SSH Include 支持与离线盯梢提醒 (`src/ssh-config.js`, `src/devices.js`, `src/machines.js`, `src/remote-runtimes.js`, `src/monitor.js`, `public/monitor.js`)**:
