@@ -204,6 +204,24 @@ export function createChatActions({
     updateContextMeter(state.conv?.contextMeter || null);
   }
 
+  // Global quote bus (used by Doctor self-healing & Monitor AI diagnostics without bloating app.js)
+  window.addEventListener('mambabot:quote', (e) => {
+    const snippet = String(e.detail || '').trim();
+    if (!snippet || !ui.input) return;
+    ui.input.value = ui.input.value ? `${ui.input.value.trimEnd()}\n\n${snippet}` : snippet;
+    ui.input.dispatchEvent(new Event('input', { bubbles: true }));
+    ui.input.focus();
+  });
+
+  // PWA Web Share Target handler (?shared_title=...&shared_text=...&shared_url=...)
+  const params = new URLSearchParams(location.search);
+  const shared = [params.get('shared_title'), params.get('shared_text'), params.get('shared_url')].map((s) => (s || '').trim()).filter(Boolean);
+  if (shared.length && ui.input) {
+    ui.input.value = shared.join('\n');
+    ui.input.dispatchEvent(new Event('input', { bubbles: true }));
+    history.replaceState(null, '', `${location.pathname}${location.hash}`);
+  }
+
   return {
     forkConversation, deleteMessage, archiveConversation, moveConversationProject,
     openRegenerateMenu, jumpToMessage, handleLongPaste, onConvEvent, markCurrentRead, syncMeter,

@@ -154,7 +154,7 @@ export function createPanelRoutes({
     const rel = url.searchParams.get('path') || '';
     return wrap(async () => {
       if (action === 'tree') return sendJson(res, 200, { root: projects.rootDir(key), ...(await projects.listDir(key, rel)) });
-      if (action === 'file') return sendJson(res, 200, { file: await projects.preview(key, rel, { sheet: Number(url.searchParams.get('sheet')) || 0 }) });
+      if (action === 'file') return sendJson(res, 200, { file: await projects.preview(key, rel, { sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
       if (action === 'part') return sendPart(res, await projects.part(key, rel, url.searchParams.get('entry') || ''));
       const file = await projects.raw(key, rel);
       return sendFile(req, res, { ...file, download: url.searchParams.get('download') === '1', html: url.searchParams.get('render') === 'html' });
@@ -229,7 +229,7 @@ export function createPanelRoutes({
     const root = url.searchParams.get('root') || '';
     const rel = url.searchParams.get('path') || '';
     if (action === 'tree') return sendJson(res, 200, await machines.listDir(id, root, rel, { force: url.searchParams.get('force') === '1' }));
-    if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { sheet: Number(url.searchParams.get('sheet')) || 0 }) });
+    if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
     if (action === 'part') return sendPart(res, await machines.part(id, root, rel, url.searchParams.get('entry') || ''));
     const file = await machines.raw(id, root, rel);
     return sendFile(req, res, { ...file, download: url.searchParams.get('download') === '1', html: url.searchParams.get('render') === 'html' });
@@ -347,7 +347,7 @@ export function createPanelRoutes({
     const st = await stat(u.path).catch(() => null);
     if (!st?.isFile()) throw new HttpError(404, '附件已丢失');
     if (action === 'preview') {
-      const file = await buildPreview(u.path, { display: u.name, name: u.name, sheet: Number(url.searchParams.get('sheet')) || 0 });
+      const file = await buildPreview(u.path, { display: u.name, name: u.name, sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' });
       return sendJson(res, 200, { file });
     }
     if (action === 'part') return sendPart(res, await previewPart(u.path, url.searchParams.get('entry') || ''));
@@ -365,7 +365,7 @@ export function createPanelRoutes({
     const raw = url.searchParams.get('path') || '';
     if (action === 'file') {
       const real = await hostFiles.locate(raw, base);
-      const file = await buildPreview(real, { display: real, sheet: Number(url.searchParams.get('sheet')) || 0 });
+      const file = await buildPreview(real, { display: real, sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' });
       return sendJson(res, 200, { file: { ...file, absolute: true } });
     }
     const { real, size } = await hostFiles.file(raw, base);

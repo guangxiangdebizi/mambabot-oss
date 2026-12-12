@@ -7,6 +7,7 @@ import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { copyTimeout, lanes } from './lanes.js';
 import { browseDir, resolveProjectDir } from './machine-browse.js';
 import { buildPreview, previewPart, typeOf } from './preview.js';
+import { parseSshHostsText, readSshHosts } from './ssh-config.js';
 import {
   LIST_TTL_MS, MAX_ENTRIES, MachineError, displayPath, hasHiddenSegment, hiddenName, isDiskRoot, isHiddenDir,
   fold, joinRemote, parseLsLine, quote, relParts, remotePath, remoteWithin, unescapeSftp,
@@ -40,18 +41,8 @@ const CACHE_MAX_BYTES = 300 * 1024 * 1024;
 const MAX_MACHINES = 20;
 const MAX_ROOTS = 10;
 
-/** Host aliases (no wildcards) from an ssh_config file. `Include` is not followed. */
-export function sshHosts(text) {
-  const hosts = [];
-  for (const line of String(text || '').split('\n')) {
-    const m = line.match(/^\s*Host(?:\s*=\s*|\s+)(.+)$/i);
-    if (!m) continue;
-    for (const h of m[1].split(/\s+/)) {
-      if (h && ALIAS_RE.test(h) && !hosts.includes(h)) hosts.push(h);
-    }
-  }
-  return hosts;
-}
+/** Host aliases (no wildcards) from an ssh_config buffer. */
+export const sshHosts = parseSshHostsText;
 
 /** The connection itself failed (machine off, tunnel down, key refused), not a file operation. */
 function offline(res) {
@@ -161,11 +152,7 @@ export class MachineStore {
   }
 
   async hosts() {
-    try {
-      return sshHosts(await readFile(this.sshConfigPath, 'utf8'));
-    } catch {
-      return [];
-    }
+    return readSshHosts(this.sshConfigPath);
   }
 
   async validate(body, current = null) {
@@ -421,10 +408,10 @@ export class MachineStore {
     this.prune().catch(() => {});
   }
 
-  async preview(id, rootPath, raw, { sheet = 0 } = {}) {
+  async preview(id, rootPath, raw, { sheet = 0, tail = false } = {}) {
     const f = await this.fetch(id, rootPath, raw);
     if (f.dir) return { path: f.path, kind: 'dir', display: f.display };
-    const file = await buildPreview(f.path, { display: relParts(raw).join('/'), name: f.name, sheet });
+    const file = await buildPreview(f.path, { display: relParts(raw).join('/'), name: f.name, sheet, tail });
     return { ...file, mtime: f.mtime || file.mtime, remote: f.display };
   }
 

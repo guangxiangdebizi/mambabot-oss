@@ -69,3 +69,77 @@
 .dl-add-bar { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .dl-add-bar input { height: 32px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12.5px; }
 .dl-sched-sec { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; font-size: 12.5px; }
+
+/* Wave 3 (v0.20.0) UI: Extensions/Doctor/Analytics, Browser Toolbar, Artifact Sandbox, Table Tools, Lightbox & Share */
+.eco-box { display: grid; gap: 12px; }
+.eco-group { display: grid; gap: 6px; }
+.eco-h { margin: 0; font-size: 12.5px; color: var(--fg-muted); font-weight: 600; }
+.eco-list { display: grid; gap: 6px; }
+.eco-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+.eco-info { min-width: 0; flex: 1; }
+.eco-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.eco-name { font-size: 13px; word-break: break-word; }
+.eco-tag { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.eco-tag.muted { background: var(--surface-2); color: var(--fg-muted); }
+.eco-desc { margin: 3px 0 0; font-size: 12px; color: var(--fg-muted); word-break: break-word; }
+.eco-hint { margin: 4px 0 0; font-size: 12px; color: #b45309; }
+.doc-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.doc-pill, .doc-tag { font-size: 11.5px; padding: 2px 8px; border-radius: 99px; font-weight: 500; }
+.doc-pill.ok, .doc-tag.ok { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.doc-pill.warn, .doc-tag.warn { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+.doc-pill.fail, .doc-tag.fail { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.doc-tag.info { background: var(--surface-2); color: var(--fg-muted); }
+.doc-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.doc-dot.ok { background: #10b981; }
+.doc-dot.warn { background: #f59e0b; }
+.doc-dot.fail { background: #ef4444; }
+.doc-dot.info { background: var(--fg-muted); }
+
+/* --- Usage Attribution Analytics --- */
+.us-analytics { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); display: grid; gap: 10px; }
+.us-an-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.us-an-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; }
+.us-an-cell { padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); display: grid; gap: 2px; }
+.us-an-cell b { font-size: 16px; }
+.us-an-cell span { font-size: 11.5px; color: var(--fg-muted); }
+.us-an-cols { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.us-an-group { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
+.us-an-row { display: grid; gap: 3px; }
+.us-an-top { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.us-an-lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.us-an-val { color: var(--fg-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.us-an-bar { height: 5px; }
+
+/* --- BrowserOS Native Control Toolbar --- */
+.bp-toolbar { display: grid; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.bp-toolbar[hidden] { display: none; }
+.bp-tb-row { display: flex; align-items: center; gap: 4px; }
+.bp-tb-btn { width: 28px; height: 28px; flex-shrink: 0; }
+.bp-url-form { flex: 1; min-width: 0; display: flex; }
+.bp-url-input, .bp-tab-sel { width: 100%; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12px; }
+.bp-tab-sel { flex: 1; min-width: 0; }
+.bp-shot-btn { white-space: nowrap; flex-shrink: 0; }
+
+/* --- Artifact Sandbox & Interactive Tables & Tail Toggle --- */
+.code-run { margin-left: auto; margin-right: 4px; color: var(--accent); }
+.artifact-box { border-top: 1px solid var(--border); background: var(--surface); }
+.artifact-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
+.artifact-badge { margin-right: auto; color: var(--fg-muted); font-size: 11.5px; }
+.artifact-frame { width: 100%; border: 0; display: block; background: #fff; }
+.fp-html-bar, .fp-tail-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 8px 0; }
+.grid-interactive { display: grid; gap: 8px; }
+.grid-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grid-filter { flex: 1; min-width: 140px; height: 30px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.grid-count { font-size: 12px; color: var(--fg-muted); white-space: nowrap; }
+.grid-sort { cursor: pointer; user-select: none; }
+.grid-sort.active { color: var(--accent); }
+
+/* --- Image Lightbox Controls & Share Extras --- */
+.viewer-tools { display: inline-flex; align-items: center; gap: 4px; }
+#viewer-img { transition: transform 140ms ease; transform-origin: center center; }
+.share-exp-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 4px; font-size: 13px; }
+.share-exp-sel { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px; }
+.share-print-btn { margin-left: auto; }
+.share-files { display: grid; gap: 8px; margin-top: 10px; }
+.share-file-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; text-decoration: none; color: var(--fg); background: var(--surface-2); }
+@media print { .share-head .share-print-btn, .share-foot { display: none !important; } }

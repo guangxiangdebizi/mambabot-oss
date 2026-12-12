@@ -190,9 +190,9 @@ export class ProjectStore {
   }
 
   /** What the reader needs (see preview.js): text, tables, Office content, or just the kind. */
-  async preview(key, raw, { sheet = 0 } = {}) {
+  async preview(key, raw, { sheet = 0, tail = false } = {}) {
     const { real, rel } = await this.locate(key, raw);
-    return buildPreview(real, { display: rel, sheet });
+    return buildPreview(real, { display: rel, sheet, tail });
   }
 
   /** The file itself, for images, media, PDFs and downloads. */

@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#212121" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/center.css">
@@ -58,6 +59,10 @@
   <link rel="modulepreload" href="/ui-customizer.js">
   <link rel="modulepreload" href="/model-picker.js">
   <link rel="modulepreload" href="/tool-view.js">
+  <link rel="modulepreload" href="/ecosystem-ui.js">
+  <link rel="modulepreload" href="/browser-toolbar.js">
+  <link rel="modulepreload" href="/artifact-sandbox.js">
+  <link rel="modulepreload" href="/reader-table.js">
   <link rel="modulepreload" href="/notify-ui.js">
   <link rel="modulepreload" href="/palette.js">
   <link rel="modulepreload" href="/file-editor.js">
@@ -219,6 +224,7 @@
           <p id="bp-help-details" class="bp-help-details"></p>
         </div>
       </div>
+      <div id="bp-toolbar" class="bp-toolbar" hidden></div>
       <div id="bp-screen" class="bp-screen">
         <div id="bp-canvas" class="bp-canvas"></div>
         <div id="bp-overlay" class="bp-overlay">
@@ -517,6 +523,13 @@
     <div class="viewer-bar">
       <span id="viewer-name" class="viewer-name"></span>
       <span id="viewer-count" class="viewer-count" hidden></span>
+      <div class="viewer-tools" role="group" aria-label="图片缩放与旋转">
+        <button id="viewer-zoom-out" type="button" class="btn btn-ghost btn-sm" aria-label="缩小">−</button>
+        <button id="viewer-zoom-pct" type="button" class="btn btn-ghost btn-sm" title="恢复 100%">100%</button>
+        <button id="viewer-zoom-in" type="button" class="btn btn-ghost btn-sm" aria-label="放大">+</button>
+        <button id="viewer-rotate" type="button" class="btn btn-ghost btn-sm" title="旋转 90°">↻</button>
+      </div>
+      <a id="viewer-dl" class="link-btn" download>下载</a>
       <a id="viewer-open" class="link-btn" target="_blank" rel="noopener">原图</a>
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>

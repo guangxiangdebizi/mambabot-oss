@@ -144,5 +144,22 @@ export function createAttachments({ state, list, input, api, toast, kept, change
     changed();
   }
 
-  return { add, render };
+  function attachReady(att) {
+    if (!att?.id) return;
+    if (state.attachments.length >= MAX_FILES) { toast(`一次最多 ${MAX_FILES} 个附件`); return; }
+    if (state.attachments.some((x) => x.id === att.id)) return;
+    state.attachments.push({
+      key: ++serial, file: null, status: 'ready', id: att.id,
+      name: att.name || 'screenshot.png', type: att.type || 'image/png',
+      size: att.size || 0, image: Boolean(att.image),
+      url: att.image ? `/api/uploads/${encodeURIComponent(att.id)}` : null,
+      percent: 100, smaller: false, full: true,
+    });
+    render();
+    input?.focus();
+  }
+
+  window.addEventListener('mambabot:attach', (e) => attachReady(e.detail));
+
+  return { add, attachReady, render };
 }

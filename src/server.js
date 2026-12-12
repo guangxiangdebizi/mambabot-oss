@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadConfig } from './config.js';
@@ -50,6 +50,11 @@ import { createGitRoutes } from './routes-git.js';
 import { PolicyStore } from './policy.js';
 import { AuditLog } from './audit.js';
 import { SECURITY_PATH, createSecurityRoutes } from './routes-security.js';
+import { DeviceRegistry } from './devices.js';
+import { ExtensionRegistry } from './extensions.js';
+import { UsageLedger } from './usage-analytics.js';
+import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
+import { sendFile, typeOf } from './preview.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const MAX_RUNS_CAP = 6;
@@ -187,6 +192,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const audit = new AuditLog(cfg.dataDir);
   await audit.load();
   const pty = new PtySessionManager({ log });
+  const devices = new DeviceRegistry({
+    dataDir: cfg.dataDir, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs, monitor, linkStats, notifications,
+  });
+  await devices.load();
+  const extensions = new ExtensionRegistry(cfg);
+  await extensions.load();
+  const usageLedger = new UsageLedger(cfg.dataDir);
+  await usageLedger.load();
   taskMcp.todos = center.todos;
   taskMcp.planner = center.planner;
   taskMcp.ui = ui;
@@ -248,10 +261,19 @@ export async function createApp(cfg = loadConfig(), log = console) {
   runs.onRunSettled = (run, status, error) => {
     emitConv(run);
     const taskId = run.scheduledTaskId || run.msg?.scheduledTaskId || null;
+    const u = run.msg?.usage || {};
+    const cu = run.msg?.codexUsage || {};
+    const reqInfo = run.msg?.requested || {};
+    usageLedger.record({
+      convId: run.conv?.id || null, projectId: run.conv?.projectId || null,
+      provider: run.msg?.provider || reqInfo.provider || rt.provider(), model: run.msg?.model || reqInfo.model || 'default',
+      status, scheduledTaskId: taskId,
+      inputTokens: u.inputTokens ?? cu.inputTokens ?? 0, outputTokens: u.outputTokens ?? cu.outputTokens ?? 0,
+      cacheReadTokens: u.cacheReadTokens ?? cu.cachedInputTokens ?? 0, costUsd: u.costUsd ?? 0, durationMs: u.durationMs ?? 0,
+    }).catch(() => {});
     if (taskId) {
-      const u = run.msg?.usage;
-      const tokens = u ? (u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0) : null;
-      scheduler.recordRunResult(taskId, run.id, { status, error, costUsd: u?.costUsd ?? null, tokens }).catch(() => {});
+      const tokens = run.msg?.usage ? (u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0) : null;
+      scheduler.recordRunResult(taskId, run.id, { status, error, costUsd: u.costUsd ?? null, tokens }).catch(() => {});
     } else if (status === 'error' || status === 'timeout') {
       notifications.dispatch({
         kind: 'run_error', severity: 'high',
@@ -295,6 +317,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
   const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
+  const ecosystemRoutes = createEcosystemRoutes({
+    cfg, devices, extensions, usageLedger, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads,
+  });
 
   if (cfg.durableRuns) {
     await recoverRuns(runs, {
@@ -331,7 +356,18 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (pub && method === 'GET') {
       const s = shares.get(pub[1]);
       if (!s) throw new HttpError(404, '分享链接不存在或已失效');
-      return sendJson(res, 200, { title: s.title, updatedAt: s.updatedAt, messages: s.messages }, { 'X-Robots-Tag': 'noindex, nofollow' });
+      return sendJson(res, 200, { title: s.title, updatedAt: s.updatedAt, expiresAt: s.expiresAt || null, messages: s.messages }, { 'X-Robots-Tag': 'noindex, nofollow' });
+    }
+    const pubMedia = path.match(/^\/api\/share\/([^/]+)\/media\/([^/]+)$/);
+    if (pubMedia && (method === 'GET' || method === 'HEAD')) {
+      const [, shareTok, uploadId] = pubMedia;
+      if (!ID_RE.test(uploadId) || !shares.allowsMedia(shareTok, uploadId)) throw new HttpError(404, '文件不存在或分享已失效');
+      const u = uploads.get(uploadId);
+      const st = u ? await stat(u.path).catch(() => null) : null;
+      if (!u || !st?.isFile()) throw new HttpError(404, '文件已丢失');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      const type = typeOf(u.name) || (/^(image|audio|video)\//.test(u.type) ? u.type : null);
+      return sendFile(req, res, { path: u.path, name: u.name, size: st.size, type, download: url.searchParams.get('download') === '1', cache: 'public, max-age=3600' });
     }
 
     const token = readCookie(req, COOKIE);
@@ -341,6 +377,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
     if (path === '/api/logout' && method === 'POST') return accounts.logout(res, token);
     if (SECURITY_PATH.test(path)) return securityRoutes.api(req, res, url, method);
+    if (ECOSYSTEM_PATH.test(path)) return ecosystemRoutes.api(req, res, url, method);
     if (PTY_PATH.test(path)) return ptyRoutes.api(req, res, url, method);
     if (path === '/api/conversations') {
       if (method === 'GET') return chats.listConversations(res, url);
@@ -472,7 +509,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
     remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications,
-    pty, projectConfig, checkpoints, policy, audit,
+    pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -488,7 +525,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       server.close();
       await runs.shutdown();
       server.closeAllConnections();
-      await Promise.all([store.flushAll(), linkStats.save(), checkpoints.flush()]);
+      await Promise.all([store.flushAll(), linkStats.save(), checkpoints.flush(), usageLedger.flush()]);
       clearInterval(browser?.idleTimer);
     },
   };

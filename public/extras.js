@@ -81,6 +81,29 @@ export async function exportMarkdown(id) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
+export async function exportJson(id) {
+  let conv;
+  try { conv = (await h.api(`/api/conversations/${id}`)).conversation; } catch (err) {
+    if (err.status !== 401) h.toast(err.message);
+    return;
+  }
+  const title = conv.title || '新对话';
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    id: conv.id, title, projectId: conv.projectId || null,
+    settings: conv.settings || null, leafId: conv.leafId,
+    messages: conv.messages,
+  };
+  const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: 'application/json;charset=utf-8' });
+  const a = el('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) || 'chat'}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 /* ================= sharing ================= */
 
 const shareUrl = (token) => `${location.origin}/s/${token}`;
@@ -90,10 +113,11 @@ export async function openShare(convId) {
   const body = $('share-body');
   let share = null;
   let busy = false;
+  let expiryHours = '';
   const render = (error = '') => {
     body.replaceChildren();
     if (!share) {
-      body.append(el('p', 'dialog-text', '生成一个只读链接，拿到链接的人不用登录就能看到当前分支到此刻为止的对话文字。不含附件、工具输入输出与授权细节。'));
+      body.append(el('p', 'dialog-text', '生成一个只读链接，拿到链接的人不用登录就能看到当前分支的对话、内联图片与展示的文件。不含工具输入输出与授权细节。'));
     } else {
       const row = el('div', 'share-link');
       const input = el('input');
@@ -104,8 +128,26 @@ export async function openShare(convId) {
       row.append(input, button('复制', 'btn btn-primary btn-sm', async () => {
         try { await navigator.clipboard.writeText(input.value); h.toast('链接已复制'); } catch { input.select(); h.toast('请手动复制'); }
       }, 'copy'));
-      body.append(row, el('p', 'sheet-muted', `快照时间 ${when(share.updatedAt)} · ${share.messageCount} 条消息。之后有新内容可点“更新为当前内容”，链接不变。`));
+      const meta = [
+        `快照时间 ${when(share.updatedAt)}`,
+        `${share.messageCount} 条消息`,
+        share.mediaCount ? `${share.mediaCount} 个白名单媒体` : '',
+        share.expiresAt ? (share.expired ? '已过期' : `${when(share.expiresAt)} 过期`) : '永久有效',
+      ].filter(Boolean).join(' · ');
+      body.append(row, el('p', 'sheet-muted', `${meta}。之后有新内容可点“更新为当前内容”，链接不变。`));
     }
+    const expRow = el('label', 'share-exp-row');
+    expRow.append(el('span', '', '有效期'));
+    const sel = el('select', 'share-exp-sel');
+    for (const [v, lbl] of [['', '永不过期'], ['24', '24 小时后过期'], ['168', '7 天后过期'], ['720', '30 天后过期']]) {
+      const opt = el('option', '', lbl);
+      opt.value = v;
+      sel.append(opt);
+    }
+    sel.value = expiryHours;
+    sel.addEventListener('change', () => { expiryHours = sel.value; });
+    expRow.append(sel);
+    body.append(expRow);
     if (error) body.append(el('p', 'sheet-error', error));
     const actions = el('div', 'share-actions');
     if (share) {
@@ -122,7 +164,8 @@ export async function openShare(convId) {
     busy = true;
     render();
     try {
-      share = (await h.api(`/api/conversations/${convId}/share`, { method, body: method === 'POST' ? {} : undefined })).share;
+      const payload = method === 'POST' ? { expiresInHours: expiryHours ? Number(expiryHours) : null } : undefined;
+      share = (await h.api(`/api/conversations/${convId}/share`, { method, body: payload })).share;
       h.toast(okText);
       busy = false;
       render();
@@ -262,7 +305,10 @@ function renderStatusSheet() {
       : data.provider === 'gemini'
       ? 'Antigravity 回复按 Google AI 套餐额度消耗；实时配额可在「额度与用量」查看。'
       : '金额按 API 标价折算，订阅账号实际按套餐额度消耗。'));
-    spendSec.append(button('查看实时额度与用量 →', 'link-btn', () => { $('status-dialog').close(); openUsage(); }));
+    spendSec.append(
+      button('查看实时额度与用量 →', 'link-btn', () => { $('status-dialog').close(); openUsage(); }),
+      button('导出完整 JSON 备份', 'link-btn', () => status.convId && exportJson(status.convId)),
+    );
   } else {
     spendSec.append(el('p', 'sheet-muted', error ? '—' : '正在读取…'));
   }
@@ -285,6 +331,8 @@ const WEB_COMMANDS = [
   { name: 'settings', description: '打开系统设置（外观、AI、权限、连接、版本）', run: () => openSettings() },
   { name: 'ui', description: '打开「外观与布局」定制预设、引导退隐与模块开关', run: () => openSettings('appearance') },
   { name: 'changelog', description: '查看 MambaBot 版本更新日志与检查更新', run: () => openSettings('about') },
+  { name: 'doctor', description: '打开环境健康体检（诊断引擎、密钥与连接状态）', run: () => openSettings('about') },
+  { name: 'export-json', description: '导出当前对话完整 JSON 备份', run: () => h.currentConv()?.id && exportJson(h.currentConv().id) },
   { name: 'insights', description: '让 AI 结合本机使用习惯复盘并优化界面布局', run: () => h.askAi?.('请读取我最近的本机使用习惯洞察（get_behavior_insights），结合数据逐条跟我说说哪些界面或功能值得开启、调整或精简') },
   { name: 'help', description: '向 AI 询问 MambaBot 全部功能与定制方式', run: () => h.askAi?.('介绍一下 MambaBot 当前有哪些功能，以及怎么帮你定制界面布局') },
   { name: 'today', description: '打开每日任务（工作台）', mod: 'daily', run: () => openCenter('daily') },
@@ -426,7 +474,7 @@ export function initExtras(hooks) {
   input.form.addEventListener('keydown', onKeydown, true);
   const viewer = $('image-viewer');
   viewer.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close]') || !e.target.closest('.viewer-bar, .viewer-nav')) viewer.close();
+    if (e.target.closest('[data-close]') || !e.target.closest('.viewer-bar, .viewer-nav, #viewer-img')) viewer.close();
   });
   viewer.addEventListener('close', () => { $('viewer-img').removeAttribute('src'); });
   for (const id of ['tasks-dialog', 'status-dialog']) {

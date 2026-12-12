@@ -280,6 +280,14 @@ function renderBlocks(doc, parent, blocks, opts, tight = false) {
         const wrap = el(doc, 'div', 'code-block');
         const bar = el(doc, 'div', 'code-bar');
         bar.append(el(doc, 'span', 'code-lang', b.lang || '代码'));
+        const langLow = String(b.lang || '').toLowerCase();
+        if (langLow === 'html' || langLow === 'htm' || langLow === 'svg') {
+          const run = el(doc, 'button', 'code-copy code-run', '沙箱预览');
+          run.type = 'button';
+          run.dataset.action = 'run-artifact';
+          run.dataset.lang = langLow === 'svg' ? 'svg' : 'html';
+          bar.append(run);
+        }
         const copy = el(doc, 'button', 'code-copy', '复制');
         copy.type = 'button';
         copy.dataset.action = 'copy-code';

@@ -150,7 +150,7 @@ function friendly(fn) {
  * Reader data for the regular file at `path`. `info` gives the display path/name and the
  * options: `sheet` (workbook sheet index).
  */
-export async function buildPreview(path, { display = basename(path), name = basename(path), sheet = 0 } = {}) {
+export async function buildPreview(path, { display = basename(path), name = basename(path), sheet = 0, tail = false } = {}) {
   const st = await stat(path);
   if (st.isDirectory()) return { path: display, kind: 'dir' };
   if (!st.isFile()) throw new PreviewError(400, '这不是普通文件');
@@ -173,17 +173,27 @@ export async function buildPreview(path, { display = basename(path), name = base
     return { ...base, ...data };
   }
   // Everything else is text unless it looks binary.
+  const truncated = st.size > MAX_TEXT;
+  const tailMode = Boolean(tail && truncated);
   const fh = await open(path, 'r');
   let buf;
   try {
-    buf = Buffer.alloc(Math.min(st.size, MAX_TEXT));
-    await fh.read(buf, 0, buf.length, 0);
+    const len = Math.min(st.size, MAX_TEXT);
+    const offset = tailMode ? st.size - len : 0;
+    buf = Buffer.alloc(len);
+    await fh.read(buf, 0, len, offset);
   } finally {
     await fh.close();
   }
-  const truncated = st.size > MAX_TEXT;
   if (!isUtf16(buf) && buf.subarray(0, SNIFF).includes(0)) return { ...base, kind: 'binary' };
-  const text = decodeText(buf, truncated);
+  let slice = buf;
+  if (tailMode) {
+    // Skip UTF-8 continuation bytes at the start of a mid-file slice.
+    let skip = 0;
+    while (skip < 3 && skip < slice.length && (slice[skip] & 0xc0) === 0x80) skip += 1;
+    if (skip) slice = slice.subarray(skip);
+  }
+  const text = decodeText(slice, truncated && !tailMode);
   if (kind === 'table') {
     const table = parseDelimited(text, guessSeparator(text, ext));
     return { ...base, kind: 'table', table: { ...table, truncatedRows: table.truncatedRows || truncated } };
@@ -198,7 +208,7 @@ export async function buildPreview(path, { display = basename(path), name = base
       }
     }
   }
-  return { ...base, kind, text, truncated };
+  return { ...base, kind, text, truncated, ...(tailMode ? { tailMode: true } : {}) };
 }
 
 /** Jupyter notebook: Markdown and code cells, text outputs and PNG/JPEG outputs (as data: URLs). */

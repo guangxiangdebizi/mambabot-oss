@@ -513,8 +513,9 @@ export function createChatRoutes({
       const view = (s) => (s ? shares.summary(s) : null);
       if (method === 'GET') return sendJson(res, 200, { share: view(shares.forConv(conv.id)) });
       if (method === 'POST') {
+        const body = await readBody(req).catch(() => ({}));
         try {
-          return sendJson(res, 200, { share: view(await shares.upsert(conv)) });
+          return sendJson(res, 200, { share: view(await shares.upsert(conv, { expiresInHours: body?.expiresInHours })) });
         } catch (err) {
           throw new HttpError(400, err.message);
         }

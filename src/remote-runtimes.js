@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { copyTimeout, lanes } from './lanes.js';
-import { sshHosts } from './machines.js';
+import { readSshHosts } from './ssh-config.js';
 import { AccountService } from './account.js';
 import { isClaudeAuthenticated } from './claude-accounts.js';
 import { CodexService } from './codex.js';
@@ -100,7 +100,7 @@ export class RemoteHosts {
   }
 
   async sshAliases() {
-    try { return sshHosts(await readFile(this.sshConfigPath, 'utf8')); } catch { return []; }
+    return readSshHosts(this.sshConfigPath);
   }
 
   async add(host, name = '') {

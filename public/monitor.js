@@ -9,7 +9,7 @@ import { icon } from './icons.js';
 import { el } from './dom.js';
 
 let h = null;
-const mon = { data: null, error: '', poll: null, open: {}, refreshing: false, busy: new Set() };
+const mon = { data: null, devices: null, error: '', poll: null, open: {}, refreshing: false, busy: new Set() };
 
 const $ = (id) => document.getElementById(id);
 
@@ -33,13 +33,32 @@ export function openMonitor() {
 
 async function load() {
   try {
-    mon.data = await h.api('/api/monitor');
+    const [mData, dData] = await Promise.all([
+      h.api('/api/monitor'),
+      h.api('/api/devices').catch(() => null),
+    ]);
+    mon.data = mData;
+    if (dData) mon.devices = dData;
     mon.error = '';
   } catch (err) {
     if (err.status === 401) return;
     mon.error = err.message;
   }
   render();
+}
+
+async function toggleWatcher(m, watched) {
+  await act(m.id, async () => {
+    await h.api('/api/devices/watchers', { method: 'POST', body: { host: m.id, enabled: !watched, notifyOffline: true } });
+    mon.devices = await h.api('/api/devices').catch(() => mon.devices);
+    h.toast(!watched ? `已开启 ${m.label} 掉线提醒` : `已关闭 ${m.label} 掉线提醒`);
+  });
+}
+
+function askAiDiagnose(m) {
+  const details = `设备「${m.label}」（${m.id}）状态：${m.online === false ? `离线（${m.error || '未知原因'}）` : '在线'}。请帮我检查它的 SSH 连通性、进程状态或服务日志。`;
+  $('monitor-dialog')?.close();
+  window.dispatchEvent(new CustomEvent('mambabot:quote', { detail: details }));
 }
 
 async function refresh() {
@@ -205,6 +224,24 @@ function render() {
 
   for (const m of d.machines) body.append(machineCard(m));
 
+  const agy = mon.devices?.localAntigravity || [];
+  if (agy.length) {
+    const sec = el('section', 'mon-card');
+    sec.append(el('p', 'mon-sec', `本机 Antigravity 近期会话（${agy.length}）`));
+    const ul = el('ul', 'mon-list');
+    for (const s of agy) {
+      const li = el('li', `mon-item ${s.active ? 'working' : 'idle'}`);
+      const top = el('div', 'mon-item-top');
+      const nm = el('div', 'mon-item-name');
+      nm.append(stateDot(s.active ? 'working' : 'idle'), el('b', '', 'Antigravity CLI'), el('span', 'mon-tag', s.id.slice(0, 8)));
+      top.append(nm, el('span', `mon-state ${s.active ? 'working' : 'idle'}`, s.active ? '活跃' : '近期'));
+      li.append(top, el('p', 'mon-facts', `最近更新 ${ago(s.updatedAt)} · 日志 ${Math.max(1, Math.round((s.size || 0) / 1024))} KB`));
+      ul.append(li);
+    }
+    sec.append(ul);
+    body.append(sec);
+  }
+
   if (d.hidden?.length) {
     const box = el('div', 'mon-hidden');
     box.append(el('p', 'mon-sec', `已隐藏 ${d.hidden.length} 台（不连接、不扫描）`));
@@ -235,6 +272,8 @@ function render() {
 function cardActions(m) {
   const box = el('div', 'mon-actions');
   const ai = aiOf(m);
+  const devRec = (mon.devices?.devices || []).find((x) => x.host === m.id);
+  const watched = Boolean(devRec?.watcher);
   const busy = mon.busy.has(m.id);
   const btn = (label, fn, cls = 'btn btn-ghost btn-sm') => {
     const b = el('button', cls, label);
@@ -243,6 +282,8 @@ function cardActions(m) {
     b.addEventListener('click', fn);
     return b;
   };
+  const watchBtn = btn(watched ? '已开启掉线提醒' : '掉线提醒', () => toggleWatcher(m, watched));
+  const diagBtn = btn('AI 诊断', () => askAiDiagnose(m));
   if (ai) {
     const line = el('p', 'mon-ai');
     const tools = toolText(ai);
@@ -251,13 +292,13 @@ function cardActions(m) {
       : tools.length ? `模型选择里可用：${tools.join('、')}` : ai.online ? '没有找到 Claude Code 或 Codex' : '正在检查…'));
     box.append(line);
     const row = el('div', 'mon-btns');
-    row.append(btn('改名', () => renameAi(m, ai)), btn(busy ? '检查中…' : '重新检查', () => recheckAi(m, ai)), btn('取消接入', () => disconnectAi(m, ai)), btn('隐藏', () => setHidden(m, true)));
+    row.append(btn('改名', () => renameAi(m, ai)), btn(busy ? '检查中…' : '重新检查', () => recheckAi(m, ai)), watchBtn, diagBtn, btn('取消接入', () => disconnectAi(m, ai)), btn('隐藏', () => setHidden(m, true)));
     box.append(row);
   } else {
     const row = el('div', 'mon-btns');
     const connect = btn(busy ? '处理中…' : '接入 AI', () => connectAi(m));
     connect.title = '把这台电脑上的 Claude Code / Codex 加进模型选择，回复在这台电脑上运行，用它自己的账号和额度';
-    row.append(connect, btn('隐藏', () => setHidden(m, true)));
+    row.append(connect, watchBtn, diagBtn, btn('隐藏', () => setHidden(m, true)));
     box.append(row);
   }
   return box;

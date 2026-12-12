@@ -15,6 +15,7 @@ import {
 import { versionSettingsSection } from './version.js';
 import { pushChannelsSection } from './notify-ui.js';
 import { authSecuritySection, policyAuditSection } from './security-ui.js';
+import { doctorSection, extensionsSection } from './ecosystem-ui.js';
 import { trackEvent } from './behavior.js';
 
 const $ = (id) => document.getElementById(id);
@@ -47,7 +48,7 @@ const TABS = [
       const memOn = getUiConfig().memory?.enabled !== false;
       return `${def?.short || def?.name || '默认 AI'} · ${memOn ? '共享记忆开启' : '共享记忆关闭'}`;
     },
-    build: (sec, h) => [providersSection(sec, h), concurrencySection(sec, h), memorySettingsSection(sec, h)],
+    build: (sec, h) => [providersSection(sec, h), concurrencySection(sec, h), extensionsSection(sec, h), memorySettingsSection(sec, h)],
   },
   {
     id: 'security',
@@ -73,7 +74,7 @@ const TABS = [
       const b = versionBadgeText(v);
       return b || (v?.tag ? `${v.tag} · 更新日志与账户` : '版本信息、更新日志与退出');
     },
-    build: (sec, h) => [versionSettingsSection(sec, h), authSecuritySection(sec, h), logoutSafeSection(sec, h)],
+    build: (sec, h) => [versionSettingsSection(sec, h), doctorSection(sec, h), authSecuritySection(sec, h), logoutSafeSection(sec, h)],
   },
 ];
 

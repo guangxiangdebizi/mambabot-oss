@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
 import { whenInZone as when } from './tasks.js';
+import { analyticsBlock } from './ecosystem-ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -32,6 +33,7 @@ function until(iso) {
 }
 
 let h = null;
+let analyticsEl = null;
 const state = {
   runtime: null,
   data: null,
@@ -283,7 +285,10 @@ function renderUsage() {
   }
   body.append(panel);
 
-  // 4. Clean navigation bridge to /status and Settings › AI
+  // 4. Local 7d / 30d usage & cost attribution ledger
+  if (analyticsEl) body.append(analyticsEl);
+
+  // 5. Clean navigation bridge to /status and Settings › AI
   const footBar = el('div', 'us-links');
   const statusBtn = el('button', 'link-btn', '当前对话上下文与花费 (/status) →');
   statusBtn.type = 'button';
@@ -305,6 +310,8 @@ export function openUsage(targetRuntime = null) {
   const dlg = $('usage-dialog');
   if (!dlg) return;
   if (!dlg.open) dlg.showModal();
+  analyticsEl?._cleanup?.();
+  analyticsEl = analyticsBlock(h);
   state.runtime = targetRuntime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   loadUsage(false, state.runtime);
 }
@@ -316,5 +323,5 @@ export function initUsage(hooks) {
   dlg.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]') || e.target === dlg) dlg.close();
   });
-  dlg.addEventListener('close', () => { state.ctrl?.abort(); });
+  dlg.addEventListener('close', () => { state.ctrl?.abort(); analyticsEl?._cleanup?.(); analyticsEl = null; });
 }

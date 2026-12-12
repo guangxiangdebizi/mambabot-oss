@@ -29,6 +29,7 @@ const HTTP_LAYER = new Set([
   'src/routes-center.js',
   'src/routes-chat.js',
   'src/routes-chat-extra.js',
+  'src/routes-ecosystem.js',
   'src/routes-fileops.js',
   'src/routes-git.js',
   'src/routes-memory.js',

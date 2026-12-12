@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sshHosts } from './machines.js';
+import { readSshHosts } from './ssh-config.js';
 
 // Device monitor (设备监控): which of the owner's machines are reachable from this server and
 // which AI tools are working on each of them, on one page. Read-only: every scan runs one fixed
@@ -519,7 +519,7 @@ export class Monitor {
     if (this.targets && !force && Date.now() - this.targetsAt < RESOLVE_TTL_MS) return this.targets;
     const hiddenSet = await this.loadHidden();
     let aliases = [];
-    try { aliases = sshHosts(await readFile(this.sshConfigPath, 'utf8')); } catch { aliases = []; }
+    try { aliases = await readSshHosts(this.sshConfigPath); } catch { aliases = []; }
     const endpoint = async (alias) => {
       const res = await this.exec(this.sshBin, [...this.sshPrefixArgs, '-G', '--', alias], null, 5000);
       const get = (k) => (res.stdout.match(new RegExp(`^${k} (.+)$`, 'm')) || [])[1]?.trim() || '';

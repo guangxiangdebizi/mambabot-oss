@@ -5,6 +5,8 @@ import { renderMarkdown, safeHref } from './markdown.js';
 import { icon } from './icons.js';
 import { highlight, langOfFile } from './highlight.js';
 import { el } from './dom.js';
+import { buildSandboxPreview } from './artifact-sandbox.js';
+import { interactiveTable } from './reader-table.js';
 
 export const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const q = (params) => Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
@@ -243,53 +245,12 @@ function sheetView(file, ctx) {
     box.append(el('p', 'fp-note', '这个工作表是空的。'));
     return box;
   }
-  box.append(gridTable(t, { colLetters: true }));
+  box.append(interactiveTable(t, { colLetters: true }));
   const notes = [];
   if (t.truncatedRows) notes.push(`共约 ${t.totalRows || '很多'} 行，只显示前 ${t.rows.length} 行`);
   if (t.truncatedCols) notes.push('列太多，只显示前 60 列');
   if (notes.length) box.append(el('p', 'fp-note', `${notes.join('；')}。完整内容请下载。`));
   return box;
-}
-
-const colName = (i) => { let s = ''; for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
-
-/** Spreadsheet-style grid with row numbers; merges are [r0, c0, r1, c1]. */
-function gridTable(t, { colLetters = false, header = false } = {}) {
-  const wrap = el('div', 'grid-wrap');
-  const table = el('table', 'grid');
-  const covered = new Set();
-  const spans = new Map();
-  for (const [r0, c0, r1, c1] of t.merges || []) {
-    spans.set(`${r0},${c0}`, { rs: r1 - r0 + 1, cs: c1 - c0 + 1 });
-    for (let r = r0; r <= r1; r += 1) for (let c = c0; c <= c1; c += 1) if (r !== r0 || c !== c0) covered.add(`${r},${c}`);
-  }
-  if (colLetters) {
-    const thead = el('thead');
-    const tr = el('tr');
-    tr.append(el('th', 'grid-corner'));
-    for (let c = 0; c < t.cols; c += 1) tr.append(el('th', 'grid-col', colName(c)));
-    thead.append(tr);
-    table.append(thead);
-  }
-  const tbody = el('tbody');
-  t.rows.forEach((row, r) => {
-    const tr = el('tr');
-    if (header && r === 0) tr.className = 'grid-head';
-    tr.append(el('th', 'grid-row', String(r + 1)));
-    for (let c = 0; c < t.cols; c += 1) {
-      const key = `${r},${c}`;
-      if (covered.has(key)) continue;
-      const td = el('td', '', row[c] ?? '');
-      const span = spans.get(key);
-      if (span) { td.rowSpan = span.rs; td.colSpan = span.cs; }
-      if (/^-?[\d,]+(\.\d+)?%?$/.test(row[c] ?? '')) td.className = 'num';
-      tr.append(td);
-    }
-    tbody.append(tr);
-  });
-  table.append(tbody);
-  wrap.append(table);
-  return wrap;
 }
 
 function slidesView(file, ctx) {
@@ -429,12 +390,25 @@ export function renderPreview(body, file, src, ctx) {
     case 'html':
       if (ctx.showSource) body.append(lineView(file.text, 'html'));
       else {
+        const slot = el('div', 'fp-html-slot');
         const frame = el('iframe', 'fp-html');
         frame.setAttribute('sandbox', 'allow-same-origin');
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.title = file.name || 'HTML 预览';
         frame.src = src.raw({ render: 'html' });
-        body.append(frame, el('p', 'fp-note fp-html-note', '网页预览不运行脚本，也不加载外部资源；需要交互的页面请下载后用浏览器打开。'));
+        const bar = el('div', 'fp-html-bar');
+        const note = el('p', 'fp-note fp-html-note', '默认静态预览（不运行脚本）。需要运行页面交互脚本时可切换隔离沙箱：');
+        const toggle = el('button', 'btn btn-ghost btn-sm', '启用交互沙箱');
+        toggle.type = 'button';
+        let interactive = false;
+        toggle.addEventListener('click', () => {
+          interactive = !interactive;
+          toggle.textContent = interactive ? '切回静态预览' : '启用交互沙箱';
+          slot.replaceChildren(interactive ? buildSandboxPreview(file.text || '', 'html', { height: 500 }) : frame);
+        });
+        slot.append(frame);
+        bar.append(note, toggle);
+        body.append(bar, slot);
       }
       break;
     case 'text':
@@ -449,6 +423,19 @@ export function renderPreview(body, file, src, ctx) {
       img.alt = file.name || '';
       a.append(img);
       body.append(a);
+      if (/\.svg$/i.test(file.name || '')) {
+        const sBtn = el('button', 'btn btn-ghost btn-sm', '在隔离沙箱中交互预览 SVG');
+        sBtn.type = 'button';
+        sBtn.addEventListener('click', async () => {
+          sBtn.disabled = true;
+          try {
+            const r = await fetch(src.raw());
+            const svgText = await r.text();
+            sBtn.replaceWith(buildSandboxPreview(svgText, 'svg', { height: 420 }));
+          } catch { sBtn.disabled = false; }
+        });
+        body.append(sBtn);
+      }
       break;
     }
     case 'pdf': {
@@ -478,7 +465,7 @@ export function renderPreview(body, file, src, ctx) {
     case 'table': {
       const box = el('div', 'sheet-view');
       if (!file.table.rows.length) box.append(el('p', 'fp-note', '文件是空的。'));
-      else box.append(gridTable(file.table, { header: true }));
+      else box.append(interactiveTable(file.table, { header: true }));
       if (file.table.truncatedRows) box.append(el('p', 'fp-note', `只显示前 ${file.table.rows.length} 行，完整内容请下载。`));
       body.append(box);
       break;
@@ -503,7 +490,13 @@ export function renderPreview(body, file, src, ctx) {
       body.append(binaryCard(file, full));
   }
   if (file.truncated && (file.kind === 'text' || file.kind === 'markdown' || file.kind === 'html')) {
-    body.append(el('p', 'fp-note', `文件较大（${fmtSize(file.size)}），只显示前 512 KB，完整内容请下载。`));
+    const bar = el('div', 'fp-tail-bar');
+    bar.append(el('p', 'fp-note', `文件较大（${fmtSize(file.size)}），当前显示${file.tailMode ? '最后' : '前'} 512 KB。`));
+    const btn = el('button', 'btn btn-ghost btn-sm', file.tailMode ? '回到文件开头' : '查看尾部 (tail)');
+    btn.type = 'button';
+    btn.addEventListener('click', () => ctx.reload({ tail: file.tailMode ? '' : 1 }));
+    bar.append(btn);
+    body.append(bar);
   }
   return handle || { destroy() {} };
 }

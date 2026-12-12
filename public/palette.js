@@ -36,7 +36,9 @@ function staticCommands() {
     { id: 'open-center', group: '面板与工作台', icon: 'layers', label: '打开效率工作台（待办/每日/记忆）', run: () => h.openCenter?.() },
     { id: 'open-memory', group: '面板与工作台', icon: 'sparkles', label: '打开共享协作记忆中心', run: () => h.openMemory?.() },
     { id: 'open-tasks', group: '面板与工作台', icon: 'clock', label: '打开定时任务', run: () => h.openTasks?.() },
-    { id: 'open-usage', group: '账户与设置', icon: 'gauge', label: '查看实时额度与用量', run: () => h.openUsage?.() },
+    { id: 'open-usage', group: '账户与设置', icon: 'gauge', label: '查看实时额度、用量与归因账本', run: () => h.openUsage?.() },
+    { id: 'open-doctor', group: '账户与设置', icon: 'shield', label: '运行环境健康体检 (Doctor)', run: () => h.openSettings?.('about') },
+    { id: 'open-ext', group: '账户与设置', icon: 'sparkles', label: '管理扩展、MCP 服务与技能', run: () => h.openSettings?.('ai') },
     { id: 'open-settings', group: '账户与设置', icon: 'settings', label: '打开设置', run: () => h.openSettings?.() },
     { id: 'open-model', group: '账户与设置', icon: 'sliders', label: '切换 AI 服务 / 模型 / 推理强度', run: () => h.openModelPop?.() },
   ];

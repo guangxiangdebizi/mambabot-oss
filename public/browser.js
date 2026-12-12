@@ -2,12 +2,13 @@
 // hand-off states: agent working, waiting for the owner, owner in control, handed back.
 import { icon } from './icons.js';
 import { openLive } from './live.js';
+import { initBrowserToolbar } from './browser-toolbar.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
   panel: $('browser-panel'), chip: $('browser-btn'), dot: $('browser-dot'), back: $('bp-back'), close: $('bp-close'),
   status: $('bp-status'), fit: $('bp-fit'), power: $('bp-power'), help: $('bp-help'), helpReason: $('bp-help-reason'),
-  helpDetails: $('bp-help-details'), screen: $('bp-screen'), canvas: $('bp-canvas'), overlay: $('bp-overlay'),
+  helpDetails: $('bp-help-details'), toolbar: $('bp-toolbar'), screen: $('bp-screen'), canvas: $('bp-canvas'), overlay: $('bp-overlay'),
   overlayText: $('bp-overlay-text'), overlayBtn: $('bp-overlay-btn'), typebar: $('bp-typebar'), type: $('bp-type'),
   typeSend: $('bp-type-send'), keyEnter: $('bp-key-enter'), keyBack: $('bp-key-back'), footText: $('bp-foot-text'),
   action: $('bp-action'), drag: $('bp-drag'),
@@ -29,6 +30,7 @@ let fit = !window.matchMedia('(max-width: 767px)').matches;
 let pan = false;
 let wantOpen = false;
 let lastHelpKey = null;
+const toolbar = initBrowserToolbar({ container: ui.toolbar, getHooks: () => hooks, getState: () => snap });
 
 export function browserSnapshot() { return snap; }
 
@@ -172,6 +174,7 @@ function render() {
   ui.footText.textContent = foot;
   ui.action.hidden = !action;
   if (action) { ui.action.textContent = action[0]; ui.action.dataset.act = action[1]; }
+  toolbar.sync(snap, isOpen());
 }
 
 /* ---------- live view ---------- */

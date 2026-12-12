@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-12 - v0.20.0: Unified Devices & Watchers, Extensions/MCP/Skills Manager, Doctor Self-Healing, Usage Attribution Ledger, BrowserOS Native Toolbar, Sandboxed Artifacts, Table/Lightbox/Tail Reader & Complete PWA
+
+- **统一设备注册表、SSH Include 支持与离线盯梢提醒 (`src/ssh-config.js`, `src/devices.js`, `src/machines.js`, `src/remote-runtimes.js`, `src/monitor.js`, `public/monitor.js`)**:
+  - Replaced plain single-file SSH alias parsing across `machines`, `remote-runtimes`, and `monitor` with a cycle-safe recursive `Include` parser (`src/ssh-config.js`) supporting relative globs and `~` expansion.
+  - Built `DeviceRegistry` (`GET /api/devices`, `POST /api/devices/watchers`) unifying SFTP machines, remote AI runtimes, device monitor state, link health, local Antigravity CLI active sessions, 1-click 「掉线提醒」 (dispatched through `NotificationHub`), and 1-click 「AI 诊断」.
+- **跨引擎扩展、MCP 服务与技能发现管理 (`src/extensions.js`, `src/routes-ecosystem.js`, `public/ecosystem-ui.js`, `public/settings.js`)**:
+  - Auto-discovers builtin and user MCP servers, installed `SKILL.md` skills, and global rule files (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`) across Claude Code, Codex, and Antigravity with persistent enable/disable toggles (`GET /api/extensions`, `PUT /api/extensions/toggle`) inside Settings › AI 服务与记忆.
+- **环境健康体检与首次配置引导 (`src/doctor.js`, `public/ecosystem-ui.js`, `public/settings.js`)**:
+  - Added `GET /api/doctor` (also reachable via `/doctor` & `Cmd+K`) inspecting Node.js version, server free memory, ready AI engines (`needsSetup`), `initial-login-secret` hygiene, Python3 PTY support, BrowserOS, push channels, and SSH host discovery, with 1-click 「让 AI 协助排查」.
+- **7 天 / 30 天本地用量与花费归因账本 (`src/usage-analytics.js`, `public/ecosystem-ui.js`, `public/usage.js`)**:
+  - Persists every settled run's provider, model, project, tokens, costUsd, duration, and scheduled flag into `<dataDir>/usage-ledger.jsonl` (`GET /api/usage/analytics?days=7|30`) and renders KPI cards + provider/model/project attribution bars inside the Usage Dashboard.
+- **云端浏览器原生控制条与一键截屏发给 AI (`src/browser-control.js`, `public/browser-toolbar.js`, `public/browser.js`, `public/attachments.js`)**:
+  - Added native Back / Forward / Reload / Address bar / Tab switcher / New & Close tab controls over BrowserOS CDP (`/api/browser/control/*`), plus 1-click 「截屏发给 AI」 that captures the active page to PNG and injects it straight into the composer attachment bar.
+- **阅读器、隔离沙箱预览、分享与导出增强 (`public/artifact-sandbox.js`, `public/reader-table.js`, `public/reader.js`, `public/reader-lightbox.js`, `src/preview.js`, `src/shares.js`, `public/share.js`, `public/extras.js`)**:
+  - Added opaque-origin interactive Artifact Sandbox (`sandbox="allow-scripts allow-forms"`, strictly without `allow-same-origin`) for fenced `html`/`svg` code blocks in chat and HTML/SVG files in the File Reader.
+  - Upgraded CSV/TSV & Excel previews with live keyword row filtering and clickable numeric-aware column sorting (`public/reader-table.js`); upgraded `#image-viewer` with zoom (`+`/`-`/wheel/double-click), 90° rotate, and direct download; added `查看尾部 (tail)` 512 KB tail-read toggle for large log files (`?tail=1`).
+  - Upgraded read-only shares with expiration (`24h / 7d / 30d / permanent`), strict whitelisted media serving (`/api/share/:token/media/:uploadId`) for inline images and `show_file` attachments, Print/PDF export on `/s/:token`, and full conversation JSON export (`/export-json`).
+- **完整 PWA 体验 (`public/icon-192.png`, `public/icon-512.png`, `public/manifest.webmanifest`, `public/sw.js`, `public/chat-actions.js`)**:
+  - Added standard + maskable 192px/512px PNG app icons, `apple-touch-icon`, app shortcuts, Web Share Target (`?shared_title=&shared_text=&shared_url=` pre-filling the composer), and static shell caching in `sw.js` (strictly bypassing `/api/*` and live streams).
+
 ## 2026-12-12 - v0.19.0: Interactive PTY Terminal, Deep Projects + Git + Turn Checkpoints, Local Daily Planner & Todo Unification, Governed Memory Hub & Auth/Policy/Audit
 
 - **真实交互式 PTY 终端（本机与 SSH 远程）(`src/pty-session.js`, `src/routes-terminal-ws.js`, `public/term-pty.js`)**:
