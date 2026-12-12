@@ -14,6 +14,7 @@ import {
 } from './settings-sections.js';
 import { versionSettingsSection } from './version.js';
 import { pushChannelsSection } from './notify-ui.js';
+import { authSecuritySection, policyAuditSection } from './security-ui.js';
 import { trackEvent } from './behavior.js';
 
 const $ = (id) => document.getElementById(id);
@@ -52,8 +53,8 @@ const TABS = [
     id: 'security',
     title: '权限与安全',
     icon: 'shield',
-    summary: (h) => `权限：${PERM_NAMES[h.prefs?.().permissionMode || 'auto'] || '自动判断'} · 分享与隐私`,
-    build: (sec, h) => [permissionSection(sec, h), remoteImagesSection(sec, h), sharesSection(sec, h), behaviorSettingsSection(sec, h)],
+    summary: (h) => `权限：${PERM_NAMES[h.prefs?.().permissionMode || 'auto'] || '自动判断'} · 策略、审计与分享`,
+    build: (sec, h) => [permissionSection(sec, h), policyAuditSection(sec, h), remoteImagesSection(sec, h), sharesSection(sec, h), behaviorSettingsSection(sec, h)],
   },
   {
     id: 'connections',
@@ -72,7 +73,7 @@ const TABS = [
       const b = versionBadgeText(v);
       return b || (v?.tag ? `${v.tag} · 更新日志与账户` : '版本信息、更新日志与退出');
     },
-    build: (sec, h) => [versionSettingsSection(sec, h), logoutSafeSection(sec, h)],
+    build: (sec, h) => [versionSettingsSection(sec, h), authSecuritySection(sec, h), logoutSafeSection(sec, h)],
   },
 ];
 

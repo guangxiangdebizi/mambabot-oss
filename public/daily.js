@@ -13,7 +13,7 @@ const WEEK = '日一二三四五六';
 let ctx = null;
 let root = null;
 const st = {
-  enabled: null, today: '', date: '', day: null, loading: false, error: '',
+  enabled: null, mode: 'remote', today: '', date: '', day: null, scheduledTasks: [], loading: false, error: '',
   open: new Set(), notes: new Set(), drafts: new Map(), busy: new Set(), seq: 0,
   clock: null, // { offsetMin, skew }: the server's UTC offset, and its clock minus ours
 };
@@ -62,11 +62,30 @@ function button(cls, label, onClick, iconName) {
   return b;
 }
 
+function syncNowMarks() {
+  if (!root || !st.day) return;
+  const clock = serverNow();
+  const isToday = st.date === clock.date;
+  const t = clock.hm;
+  for (const li of root.querySelectorAll('.dl-block[data-start]')) {
+    const start = li.dataset.start;
+    const end = li.dataset.end;
+    const now = Boolean(isToday && start && end && start <= t && t < end);
+    const past = Boolean(isToday && end && end <= t);
+    li.classList.toggle('now', now);
+    li.classList.toggle('past', past);
+  }
+}
+
 export function initDaily(c, node) {
   ctx = c;
   root = node;
-  // Moves the 正在进行 mark along while the sheet is open.
-  setInterval(() => { if (root.closest('dialog')?.open && !document.hidden) render(); }, 60000);
+  // Updates .now/.past classes in-place every 60s without wiping DOM or interrupting note typing.
+  setInterval(() => { if (root.closest('dialog')?.open && !document.hidden) syncNowMarks(); }, 60000);
+}
+
+export function onDailyEvent() {
+  if (root?.closest('dialog')?.open && !root.hidden) loadDaily();
 }
 
 /** Loads a date (default: the one shown, or today). Answers out of order are dropped. */
@@ -80,9 +99,11 @@ export async function loadDaily(date = st.date || null) {
     const d = await ctx.api(`/api/daily${st.date ? `?date=${st.date}` : ''}`);
     if (seq !== st.seq) return;
     st.enabled = d.enabled;
+    st.mode = d.mode || 'remote';
     st.today = d.today || st.today;
     st.date = d.date || st.today;
     st.day = d.day || null;
+    st.scheduledTasks = d.scheduledTasks || [];
     st.error = '';
     setClock(d.now);
     if (st.day && st.date === st.today) {
@@ -285,6 +306,8 @@ function detail(t, status, busy) {
 function blockNode(b, { now, past }) {
   const tasks = b.tasks || [];
   const li = el('li', `dl-block${now ? ' now' : ''}${past ? ' past' : ''}${tasks.length ? '' : ' plain'}`);
+  if (b.start) li.dataset.start = b.start;
+  if (b.end) li.dataset.end = b.end;
   const time = el('div', 'dl-time');
   time.append(el('span', '', b.start || ''));
   if (b.end) time.append(el('span', 'dl-end', b.end));
@@ -327,23 +350,54 @@ function render() {
     return;
   }
   root.append(navBar());
+  if (st.mode === 'local') {
+    const addForm = el('form', 'dl-add-bar');
+    const stIn = el('input'); stIn.type = 'time'; stIn.value = '09:00'; stIn.setAttribute('aria-label', '开始时间');
+    const enIn = el('input'); enIn.type = 'time'; enIn.value = '10:30'; enIn.setAttribute('aria-label', '结束时间');
+    const ttl = el('input'); ttl.type = 'text'; ttl.placeholder = '添加时间块或任务（内置本地日计划）'; ttl.style.flex = '1';
+    const sub = el('button', 'btn btn-primary btn-sm', '+ 添加'); sub.type = 'submit';
+    addForm.append(stIn, enIn, ttl, sub);
+    addForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!ttl.value.trim()) return;
+      try {
+        const res = await ctx.api('/api/daily/blocks', {
+          method: 'POST',
+          body: { date: st.date, start: stIn.value, end: enIn.value, title: ttl.value.trim(), tasks: [ttl.value.trim()] },
+        });
+        st.day = res.day;
+        ctx.changed();
+        render();
+      } catch (err) { if (err.status !== 401) ctx.flash(err.message); }
+    });
+    root.append(addForm);
+  }
   if (st.error) root.append(el('p', 'sheet-error', st.error));
   if (!st.day) {
     if (st.loading && st.enabled === null) root.append(el('p', 'sheet-muted uc-loading', '正在读取…'));
-    else if (!st.error && !st.loading) root.append(empty('这一天还没有安排', st.date === st.today ? '每日规划排好以后会出现在这里。' : ''));
-    return;
+    else if (!st.error && !st.loading) root.append(empty('这一天还没有安排', st.mode === 'local' ? '用上方输入框添加今天的时间块，或直接让 AI 帮你安排今日计划。' : (st.date === st.today ? '每日规划排好以后会出现在这里。' : '')));
+  } else {
+    root.append(hero(st.day));
+    const ol = el('ol', 'dl-timeline');
+    const clock = serverNow();
+    const isToday = st.date === clock.date;
+    const t = clock.hm;
+    for (const b of st.day.blocks || []) {
+      const now = isToday && b.start && b.end && b.start <= t && t < b.end;
+      const past = isToday && b.end && b.end <= t;
+      ol.append(blockNode(b, { now, past }));
+    }
+    root.append(ol);
   }
-  root.append(hero(st.day));
-  const ol = el('ol', 'dl-timeline');
-  const clock = serverNow();
-  const isToday = st.date === clock.date;
-  const t = clock.hm;
-  for (const b of st.day.blocks || []) {
-    const now = isToday && b.start && b.end && b.start <= t && t < b.end;
-    const past = isToday && b.end && b.end <= t;
-    ol.append(blockNode(b, { now, past }));
+  if (st.scheduledTasks?.length) {
+    const sec = el('div', 'dl-sched-sec');
+    sec.append(el('strong', '', `当日自动定时任务（${st.scheduledTasks.length}）`));
+    for (const tk of st.scheduledTasks) {
+      const hm = tk.nextRunAt ? new Date(tk.nextRunAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+      sec.append(el('p', 'sheet-muted', `${hm} · ${tk.name}（${tk.scheduleText}）`));
+    }
+    root.append(sec);
   }
-  root.append(ol);
   if (scroller) scroller.scrollTop = top;
   if (focused) [...root.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label') === focused)?.focus({ preventScroll: true });
 }

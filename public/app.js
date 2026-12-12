@@ -57,6 +57,10 @@ import { closeChatFind, handleMentionKey, initPalette, openChatFind, updateConte
 import { createChatActions } from './chat-actions.js';
 import { galleryOf, initImageViewer, openViewer } from './reader-lightbox.js';
 import { onTasksEvent } from './tasks.js';
+import { onTodosEvent } from './todolist.js';
+import { onDailyEvent } from './daily.js';
+import { initProjectSettings, openProjectSettings } from './project-settings.js';
+import { initGitPanel, openGitPanel } from './git-panel.js';
 
 const conversationReads = new LatestRequest();
 const historyReads = new LatestRequest();
@@ -442,6 +446,7 @@ function convMenu(anchor, id) {
   openMenu(anchor, [
     { icon: 'share', label: '分享', run: () => openShare(id) },
     { icon: 'gauge', label: '上下文与花费', run: () => openStatus(id) },
+    { icon: 'undo', label: '文件快照与回滚', run: () => openGitPanel({ tab: 'checkpoints' }) },
     { icon: 'git-branch', label: '从此分叉为新对话', run: () => chatActions.forkConversation(id) },
     { icon: 'file', label: '导出 Markdown', run: () => exportMarkdown(id) },
     { icon: 'pin', label: c?.pinned ? '取消置顶' : '置顶', run: () => setChatPinned(id, !c?.pinned) },
@@ -2058,6 +2063,15 @@ initCenter({
   api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
   open: { memory: openMemory, tasks: openTasks, monitor: openMonitor },
   prefs: () => state.prefs || {},
+  openConversation: (cid) => openConversation(cid),
+  runTodoWithAi: (todo) => { newChat(todo.projectId || null); setComposer(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`); send(); },
+  todoToTask: (todo) => { openTasks(); toast(`请在新任务中粘贴：${todo.text.slice(0, 30)}`); },
+});
+initProjectSettings({ api, toast, findProject: (pid) => state.projects.find((p) => p.id === pid) || null });
+initGitPanel({
+  api, toast, confirm: confirmDialog, currentConvId: () => state.conv?.id || null,
+  currentProjectKey: () => currentProject()?.id || 'default',
+  findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
 });
 initMemory({ api, toast, confirm: confirmDialog, askAi: askAiPrompt, refreshCenter });
 initResizers();
@@ -2079,7 +2093,7 @@ initTerminal({ api, toast, claudeCommands, loadCommandIndex,
   }, closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeSide({ focus: false }); } });
 initSidebar({
   state, api, toast, showBanner, updateChrome, store, openMenu, askName, confirmDialog, newChat, openFiles, newProject,
-  openConversation, convMenu, render, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
+  openConversation, convMenu, render, openProjectSettings, openGitPanel, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
 });
 initSide({
   api, toast, announce, bring: bringBtw,
@@ -2100,6 +2114,7 @@ initUiPrefs({
   onWorkspacePick: noteWorkspacePick, onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
   onNotifyEvent, onConvEvent: chatActions.onConvEvent, onTasksEvent,
+  onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
 });
 initNotifyInbox({
   api, toast, showBanner, openSettings, currentConvId: () => state.conv?.id || null,
@@ -2112,7 +2127,7 @@ initPalette({
   newChat: () => newChat(currentProject()?.id || null),
   forkCurrent: () => chatActions.forkConversation(),
   sendCommand, openStatus, exportCurrent: () => state.conv?.id && exportMarkdown(state.conv.id),
-  openFiles, openTerminal, openSide, openCenter, openMemory, openTasks, openUsage, openSettings, openModelPop,
+  openFiles, openGitPanel, openTerminal, openSide, openCenter, openMemory, openTasks, openUsage, openSettings, openModelPop,
   openConversation: (id, opts) => { if (narrow.matches) setDrawer(false); openConversation(id, opts); },
   jumpToMessage: (mid) => chatActions.jumpToMessage(mid),
 });

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
+import { buildHandoffBriefWithMeta, resolveConflictOp, scoreMemoryCard } from './memory-ops.js';
 
 export const MEMORY_KINDS = ['profile', 'project', 'lesson', 'distilled', 'shared'];
 export const MEMORY_SCOPES = ['shared', 'private'];
@@ -68,6 +69,7 @@ function serializeCardMd(card) {
   const meta = {
     id: card.id, title: card.title, kind: card.kind, scope: card.scope, status: card.status,
     pinned: Boolean(card.pinned), tags: card.tags || [], links: card.links || [],
+    ...(card.projectId ? { projectId: card.projectId } : {}),
     rev: card.rev, version: card.version, createdAt: card.createdAt, updatedAt: card.updatedAt,
     validFrom: card.validFrom || card.createdAt, supersededBy: card.supersededBy || null,
     provenance: card.provenance || {},
@@ -186,25 +188,14 @@ export class MemoryHub {
     return c;
   }
 
-  search(query, { kind = null, limit = 12, external = false } = {}) {
-    const q = String(query || '').trim().toLowerCase();
-    const terms = q.split(/\s+/).filter(Boolean);
-    const pool = this.list({ kind, external });
-    if (!terms.length) return pool.slice(0, limit);
+  search(query, { kind = null, projectId = null, limit = 12, external = false } = {}) {
+    const q = String(query || '').trim();
+    const pool = this.list({ kind, external }).filter((c) => !projectId || !c.projectId || c.projectId === projectId);
+    if (!q) return pool.slice(0, limit);
     const scored = [];
     for (const c of pool) {
-      const hay = `${c.id} ${c.title} ${(c.tags || []).join(' ')} ${c.body}`.toLowerCase();
-      let score = 0;
-      for (const t of terms) {
-        if (c.id.toLowerCase().includes(t)) score += 6;
-        if (c.title.toLowerCase().includes(t)) score += 5;
-        if ((c.tags || []).some((tg) => tg.toLowerCase().includes(t))) score += 4;
-        if (hay.includes(t)) score += 2;
-      }
-      if (score > 0) {
-        if (c.pinned) score += 1;
-        scored.push({ card: c, score });
-      }
+      const score = scoreMemoryCard(c, q);
+      if (score > 0) scored.push({ card: c, score });
     }
     scored.sort((a, b) => b.score - a.score || Date.parse(b.card.updatedAt) - Date.parse(a.card.updatedAt));
     return scored.slice(0, Math.max(1, Math.min(30, limit))).map((x) => x.card);
@@ -219,8 +210,9 @@ export class MemoryHub {
     if (external && existing && existing.scope !== 'shared') {
       throw new MemoryError(403, '该记忆卡为仅本机私有，外部节点无权访问');
     }
-    if (!existing && this.cards.size >= MAX_CARDS) {
-      throw new MemoryError(400, `记忆卡数量已达上限（${MAX_CARDS} 张），请先归档或合并旧卡片`);
+    const nonArchivedCount = [...this.cards.values()].filter((c) => c.status !== 'archived').length;
+    if (!existing && nonArchivedCount >= MAX_CARDS) {
+      throw new MemoryError(400, `活跃记忆卡数量已达上限（${MAX_CARDS} 张），请先归档或合并旧卡片`);
     }
     const title = String(input.title ?? existing?.title ?? '').trim().slice(0, 120);
     if (!title) throw new MemoryError(400, '标题不能为空');
@@ -238,6 +230,7 @@ export class MemoryHub {
     const pinned = input.pinned !== undefined ? Boolean(input.pinned) : Boolean(existing?.pinned);
     const tags = input.tags !== undefined ? cleanTags(input.tags) : (existing?.tags || []);
     const links = input.links !== undefined ? cleanLinks(input.links) : (existing?.links || []);
+    const projectId = input.projectId !== undefined ? (input.projectId ? String(input.projectId).trim().slice(0, 64) : null) : (existing?.projectId || null);
 
     if (existing && input.baseRev && input.baseRev !== existing.rev) {
       throw new MemoryError(409, '记忆卡已被其他设备或会话更新，请先刷新最新版本后再保存', {
@@ -248,12 +241,17 @@ export class MemoryHub {
     const nowIso = new Date(this.now()).toISOString();
     const rev = cardHash({ title, kind, scope, body });
     const unchanged = Boolean(existing && existing.rev === rev && existing.status === status
-      && existing.pinned === pinned && JSON.stringify(existing.tags) === JSON.stringify(tags)
+      && existing.pinned === pinned && (existing.projectId || null) === projectId
+      && JSON.stringify(existing.tags) === JSON.stringify(tags)
       && JSON.stringify(existing.links) === JSON.stringify(links));
     if (unchanged) return { card: existing, unchanged: true };
 
     const history = existing
-      ? [{ rev: existing.rev, version: existing.version, updatedAt: existing.updatedAt, actor: existing.provenance?.actor || 'owner', device: existing.provenance?.device || 'local', title: existing.title }, ...(existing.history || [])].slice(0, MAX_HISTORY)
+      ? [{
+        rev: existing.rev, version: existing.version, updatedAt: existing.updatedAt,
+        actor: existing.provenance?.actor || 'owner', device: existing.provenance?.device || 'local',
+        title: existing.title, body: existing.body,
+      }, ...(existing.history || [])].slice(0, MAX_HISTORY)
       : [];
     const provenance = {
       source: ctx.source || existing?.provenance?.source || 'owner',
@@ -264,7 +262,7 @@ export class MemoryHub {
     };
 
     const card = {
-      id, title, kind, scope, status, pinned, tags, links, body, rev,
+      id, title, kind, scope, status, pinned, tags, links, ...(projectId ? { projectId } : {}), body, rev,
       version: existing ? (existing.version || 1) + 1 : 1,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
@@ -379,35 +377,27 @@ export class MemoryHub {
     return { nodeId: this.nodeId, applied, unchanged, conflicts, cards: this.list({ external: true }) };
   }
 
-  /** Compact Letta/MemGPT-style core memory brief injected into Claude/Codex/Antigravity handoff. */
-  buildHandoffBrief({ maxChars = 1700 } = {}) {
-    const active = this.list({ status: 'active' });
-    if (!active.length) return '';
-    const lines = [
-      '共享协作记忆中心（跨设备 / Claude · Codex · Antigravity 共享，由所有者在 MambaBot 平台管理）：',
-      '需要细节时先调用 assistant-tasks 的 memory_read / memory_search；所有者要求跨设备长期记住偏好、项目决策或经验教训时调用 memory_upsert（写入会自动同步给其他终端和模型）。',
-    ];
-    let budget = maxChars - lines.join('\n').length;
-    const pinned = active.filter((c) => c.pinned);
-    for (const c of pinned.slice(0, 4)) {
-      const snippet = c.body.replace(/\s+/g, ' ').trim().slice(0, 220);
-      const line = `- [置顶:${c.id}] ${c.title}：${snippet}`;
-      if (line.length + 2 > budget) break;
-      lines.push(line);
-      budget -= line.length + 1;
-    }
-    const rest = active.filter((c) => !c.pinned).slice(0, 12);
-    if (rest.length && budget > 120) {
-      lines.push('可用记忆索引（按需 memory_read）：');
-      for (const c of rest) {
-        const tagText = c.tags?.length ? ` #${c.tags.slice(0, 3).join(' #')}` : '';
-        const line = `- ${c.id}（${c.kind}${c.scope === 'private' ? '·仅本机' : ''}）：${c.title}${tagText}`;
-        if (line.length + 2 > budget) break;
-        lines.push(line);
-        budget -= line.length + 1;
-      }
-    }
-    return lines.join('\n');
+  /** Restores a previous body snapshot from card history (1-click rollback). */
+  async rollback(id, version, ctx = {}) {
+    const card = this.get(id);
+    if (!card) throw new MemoryError(404, '记忆卡不存在');
+    const snap = (card.history || []).find((h) => Number(h.version) === Number(version));
+    if (!snap || !snap.body) throw new MemoryError(404, '该历史版本没有正文快照，无法回滚');
+    return this.upsert({ id: card.id, title: snap.title || card.title, body: snap.body }, { ...ctx, source: 'owner' });
+  }
+
+  async resolveConflict(conflictId, opts = {}) {
+    try { return await resolveConflictOp(this, conflictId, opts); }
+    catch (err) { throw err instanceof MemoryError ? err : new MemoryError(err.status || 400, err.message); }
+  }
+
+  /** Compact Letta/MemGPT-style core memory brief + budget transparency metadata. */
+  buildHandoffBriefMeta(opts = {}) {
+    return buildHandoffBriefWithMeta(this.list({ status: 'active' }), opts);
+  }
+
+  buildHandoffBrief(opts = {}) {
+    return this.buildHandoffBriefMeta(opts).text;
   }
 
   /** Renders all active shared cards as a clean single Markdown bundle for external CLI file sync. */

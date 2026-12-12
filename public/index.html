@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/memory.css">
   <link rel="stylesheet" href="/transfer.css">
   <link rel="stylesheet" href="/palette.css">
+  <link rel="stylesheet" href="/wave2.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -62,6 +63,10 @@
   <link rel="modulepreload" href="/file-editor.js">
   <link rel="modulepreload" href="/chat-actions.js">
   <link rel="modulepreload" href="/reader-lightbox.js">
+  <link rel="modulepreload" href="/term-pty.js">
+  <link rel="modulepreload" href="/project-settings.js">
+  <link rel="modulepreload" href="/git-panel.js">
+  <link rel="modulepreload" href="/security-ui.js">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -288,6 +293,12 @@
         <button id="tm-clear" type="button" class="icon-btn" aria-label="清空我的命令记录" title="清空我的命令记录" data-icon="trash"></button>
         <button id="tm-close" type="button" class="icon-btn bp-close" aria-label="收起终端面板" title="收起" data-icon="x"></button>
       </div>
+      <div class="tm-mode-row">
+        <div id="tm-mode" class="seg" role="radiogroup" aria-label="终端模式">
+          <button type="button" role="radio" data-tmode="log" aria-checked="true">命令记录</button>
+          <button type="button" role="radio" data-tmode="pty" aria-checked="false">交互终端 (PTY)</button>
+        </div>
+      </div>
       <div class="tm-bar">
         <div id="tm-filter" class="seg tm-filter" role="radiogroup" aria-label="显示哪些命令">
           <button type="button" role="radio" data-filter="all" aria-checked="true">全部</button>
@@ -295,6 +306,15 @@
           <button type="button" role="radio" data-filter="claude" aria-checked="false">AI</button>
         </div>
         <span id="tm-root" class="tm-root"></span>
+      </div>
+      <div id="pty-box" class="pty-box" hidden>
+        <div id="pty-tabs" class="pty-tabs" role="tablist" aria-label="交互终端标签页"></div>
+        <pre id="pty-screen" class="pty-screen" tabindex="0" aria-label="交互式终端屏幕"></pre>
+        <div id="pty-vkbd" class="pty-vkbd" role="toolbar" aria-label="终端快捷按键"></div>
+        <form id="pty-line-form" class="pty-line-form" novalidate>
+          <input id="pty-line-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="移动端快捷输入整行并回车（桌面端可直接点击上方黑框键入）">
+          <button type="submit" class="btn btn-primary btn-sm">发送</button>
+        </form>
       </div>
       <div id="tm-feed" class="tm-feed" aria-live="off"></div>
       <form id="tm-form" class="tm-form" novalidate>
@@ -478,6 +498,20 @@
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
     <div id="status-body" class="sheet-body"></div>
+  </dialog>
+  <dialog id="project-config-dialog" class="dialog sheet" aria-labelledby="project-config-title">
+    <div class="sheet-head">
+      <h2 id="project-config-title" class="dialog-title">项目设置</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div id="project-config-body" class="sheet-body"></div>
+  </dialog>
+  <dialog id="git-dialog" class="dialog sheet" aria-labelledby="git-title">
+    <div class="sheet-head">
+      <h2 id="git-title" class="dialog-title">Git 与文件快照</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div id="git-body" class="sheet-body"></div>
   </dialog>
   <dialog id="image-viewer" class="viewer" aria-label="查看图片">
     <div class="viewer-bar">

@@ -340,7 +340,12 @@ export function initCenter(hooks) {
     const t = localStorage.getItem('aw.ucTab');
     if (MODULES.some((m) => m.kind === 'panel' && m.id === t)) center.tab = t;
   } catch { /* default */ }
-  const ctx = { api: h.api, confirm: h.confirm, flash, changed: refreshCenter, setCount };
+  const ctx = {
+    api: h.api, confirm: h.confirm, flash, changed: refreshCenter, setCount,
+    openConversation: (cid) => { dlg.close(); h.openConversation?.(cid); },
+    runTodoWithAi: (todo) => { dlg.close(); h.runTodoWithAi?.(todo); },
+    todoToTask: (todo) => { dlg.close(); h.todoToTask?.(todo); },
+  };
   initDaily(ctx, $('uc-daily'));
   initTodos(ctx, $('uc-todos'));
 

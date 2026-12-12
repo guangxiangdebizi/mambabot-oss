@@ -96,6 +96,7 @@ export function loadConfig(overrides = {}) {
     // token (src/planner.js). Off when the URL is empty.
     plannerUrl: env.AW_PLANNER_URL || '',
     plannerTokenFile: env.AW_PLANNER_TOKEN_FILE || '',
+    localPlanner: env.AW_LOCAL_PLANNER !== '0',
     // Optional non-blocking update check against GitHub releases/tags (set AW_VERSION_CHECK=0 offline).
     versionCheckEnabled: env.AW_VERSION_CHECK !== '0',
     updateRepo: (env.AW_UPDATE_REPO || 'guangxiangdebizi/mambabot-oss').trim(),

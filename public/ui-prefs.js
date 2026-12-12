@@ -358,6 +358,8 @@ export function startAppEvents() {
       notify: on((p) => { if (p) hooks.onNotifyEvent?.(p); }),
       conv: on((p) => { if (p) hooks.onConvEvent?.(p); }),
       tasks: on((p) => { if (p) hooks.onTasksEvent?.(p); }),
+      todos: on((p) => { if (p) hooks.onTodosEvent?.(p); }),
+      daily: on((p) => { if (p) hooks.onDailyEvent?.(p); }),
     },
     wanted: () => hooks.isAuthed?.(),
   });

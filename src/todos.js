@@ -33,10 +33,16 @@ function text(value, max, label, required) {
 }
 
 const valid = (t) => t && ID_RE.test(t.id) && typeof t.text === 'string' && t.text;
+const PRIORITIES = new Set(['low', 'normal', 'high']);
+function cleanTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  return [...new Set(tags.map((x) => String(x || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 8);
+}
 
 export class TodoStore {
-  constructor(dataDir) {
+  constructor(dataDir, { onChange = null } = {}) {
     this.path = join(dataDir, 'todos.json');
+    this.onChange = onChange;
     this.items = [];
     this.saving = Promise.resolve();
   }
@@ -46,6 +52,11 @@ export class TodoStore {
     this.items = (Array.isArray(saved?.items) ? saved.items : []).filter(valid).map((t) => ({
       id: t.id, text: t.text, note: t.note || '', done: Boolean(t.done), by: t.by === 'claude' ? 'claude' : 'owner',
       createdAt: t.createdAt || new Date().toISOString(), doneAt: t.done ? t.doneAt || null : null,
+      ...(PRIORITIES.has(t.priority) && t.priority !== 'normal' ? { priority: t.priority } : {}),
+      ...(t.projectId ? { projectId: String(t.projectId) } : {}),
+      ...(Array.isArray(t.tags) && t.tags.length ? { tags: cleanTags(t.tags) } : {}),
+      ...(t.sourceConvId ? { sourceConvId: String(t.sourceConvId) } : {}),
+      ...(Array.isArray(t.linkedConvIds) && t.linkedConvIds.length ? { linkedConvIds: [...new Set(t.linkedConvIds.map(String))].slice(0, 12) } : {}),
     }));
   }
 
@@ -53,6 +64,7 @@ export class TodoStore {
   save() {
     const items = this.items.map((t) => ({ ...t }));
     this.saving = this.saving.catch(() => {}).then(() => writeJsonAtomic(this.path, { items }));
+    this.onChange?.(this.summary());
     return this.saving;
   }
 
@@ -74,11 +86,17 @@ export class TodoStore {
     return t;
   }
 
-  async add({ text: t, note } = {}, by = 'owner') {
+  async add({ text: t, note, priority, projectId, tags, sourceConvId } = {}, by = 'owner') {
     if (this.items.length >= MAX_TODOS) throw new TodoError(400, `待办最多 ${MAX_TODOS} 条，先清掉一些已完成的`);
+    const p = PRIORITIES.has(priority) && priority !== 'normal' ? priority : null;
+    const cleanT = cleanTags(tags);
     const item = {
       id: randomUUID(), text: text(t, MAX_TEXT, '待办内容', true), note: text(note, MAX_NOTE, '备注', false),
       done: false, by: by === 'claude' ? 'claude' : 'owner', createdAt: new Date().toISOString(), doneAt: null,
+      ...(p ? { priority: p } : {}),
+      ...(projectId ? { projectId: String(projectId).slice(0, 64) } : {}),
+      ...(cleanT.length ? { tags: cleanT } : {}),
+      ...(sourceConvId ? { sourceConvId: String(sourceConvId).slice(0, 64) } : {}),
     };
     this.items.unshift(item);
     await this.save();
@@ -90,6 +108,22 @@ export class TodoStore {
     const next = { ...t };
     if (patch.text !== undefined) next.text = text(patch.text, MAX_TEXT, '待办内容', true);
     if (patch.note !== undefined) next.note = text(patch.note, MAX_NOTE, '备注', false);
+    if (patch.priority !== undefined) {
+      if (patch.priority === 'normal' || !patch.priority) delete next.priority;
+      else if (PRIORITIES.has(patch.priority)) next.priority = patch.priority;
+    }
+    if (patch.projectId !== undefined) {
+      if (patch.projectId) next.projectId = String(patch.projectId).slice(0, 64);
+      else delete next.projectId;
+    }
+    if (patch.tags !== undefined) {
+      const ct = cleanTags(patch.tags);
+      if (ct.length) next.tags = ct; else delete next.tags;
+    }
+    if (patch.linkConvId) {
+      const cid = String(patch.linkConvId).slice(0, 64);
+      next.linkedConvIds = [...new Set([...(next.linkedConvIds || []), cid])].slice(-12);
+    }
     if (patch.done !== undefined) {
       if (typeof patch.done !== 'boolean') throw new TodoError(400, 'done 必须是 true 或 false');
       if (patch.done !== t.done) {
@@ -156,6 +190,9 @@ export const TODO_TOOLS = [
       properties: {
         text: { type: 'string', description: '待办内容，一句话，最多 500 字' },
         note: { type: 'string', description: '可选：补充说明' },
+        priority: { type: 'string', enum: ['low', 'normal', 'high'], description: '可选：优先级' },
+        projectId: { type: 'string', description: '可选：关联项目 id' },
+        tags: { type: 'array', items: { type: 'string' }, description: '可选：标签' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -168,6 +205,7 @@ export const TODO_TOOLS = [
       type: 'object',
       properties: {
         id: { type: 'string' }, done: { type: 'boolean' }, text: { type: 'string' }, note: { type: 'string' },
+        priority: { type: 'string', enum: ['low', 'normal', 'high'] }, projectId: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
       },
       required: ['id'],
       additionalProperties: false,

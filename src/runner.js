@@ -169,7 +169,7 @@ export class RunManager {
 
   /** System prompt addition for one run; `provider` drops the lines only Claude Code needs. */
   handoff(mode, cwd = this.cfg.claudeCwd, project = null, provider = 'claude', remote = null) {
-    const mem = this.memoryBrief?.(provider) || '';
+    const mem = this.memoryBrief?.(provider, project) || '';
     const extra = [this.handoffExtra, mem].filter(Boolean).join('\n\n');
     return buildHandoff({
       mode, cwd, project, provider, remote,

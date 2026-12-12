@@ -1,5 +1,5 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { chmod, writeFile } from 'node:fs/promises';
+import { chmod, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
@@ -52,6 +52,23 @@ export function readAuthRecord(configDir) {
   return readJson(join(configDir, AUTH_FILE));
 }
 
+/** Verifies current secret, writes a new scrypt hash atomically, and removes plaintext initial-login-secret. */
+export async function changePassword(configDir, currentPassword, newPassword) {
+  const cur = String(currentPassword || '');
+  const next = String(newPassword || '');
+  if (next.length < 8 || next.length > 256) {
+    throw Object.assign(new Error('新登录密钥长度需在 8–256 位之间'), { status: 400 });
+  }
+  const record = await readAuthRecord(configDir);
+  if (!(await verifyPassword(cur, record))) {
+    throw Object.assign(new Error('当前登录密钥不正确'), { status: 401 });
+  }
+  const authPath = join(configDir, AUTH_FILE);
+  await writeJsonAtomic(authPath, await hashPassword(next));
+  await rm(join(configDir, SECRET_FILE), { force: true }).catch(() => {});
+  return true;
+}
+
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 
 /** Server-side sessions; only SHA-256 hashes of the cookie tokens are stored on disk. */
@@ -74,23 +91,79 @@ export class SessionStore {
     return writeJsonAtomic(this.path, Object.fromEntries(this.sessions));
   }
 
-  async create() {
+  async create(meta = {}) {
     const token = randomBytes(32).toString('base64url');
     const now = Date.now();
-    this.sessions.set(tokenHash(token), { createdAt: now, expiresAt: now + this.ttlMs });
+    const h = tokenHash(token);
+    this.sessions.set(h, {
+      createdAt: now,
+      expiresAt: now + this.ttlMs,
+      lastSeenAt: now,
+      ip: String(meta.ip || '').slice(0, 64),
+      ua: String(meta.ua || '').slice(0, 200),
+    });
     await this.persist();
     return token;
   }
 
-  validate(token) {
+  validate(token, meta = null) {
     if (!token) return false;
-    const s = this.sessions.get(tokenHash(token));
+    const h = tokenHash(token);
+    const s = this.sessions.get(h);
     if (!s) return false;
-    if (s.expiresAt <= Date.now()) {
-      this.sessions.delete(tokenHash(token));
+    const now = Date.now();
+    if (s.expiresAt <= now) {
+      this.sessions.delete(h);
       return false;
     }
+    if (meta && now - (s.lastSeenAt || 0) > 60000) {
+      s.lastSeenAt = now;
+      if (meta.ip) s.ip = String(meta.ip).slice(0, 64);
+      if (meta.ua) s.ua = String(meta.ua).slice(0, 200);
+      this.persist().catch(() => {});
+    }
     return true;
+  }
+
+  list(currentToken = null) {
+    const now = Date.now();
+    const curHash = currentToken ? tokenHash(currentToken) : null;
+    const out = [];
+    for (const [h, s] of this.sessions.entries()) {
+      if (s.expiresAt <= now) { this.sessions.delete(h); continue; }
+      out.push({
+        id: h.slice(0, 12),
+        current: h === curHash,
+        createdAt: new Date(s.createdAt).toISOString(),
+        lastSeenAt: new Date(s.lastSeenAt || s.createdAt).toISOString(),
+        expiresAt: new Date(s.expiresAt).toISOString(),
+        ip: s.ip || '',
+        ua: s.ua || '',
+      });
+    }
+    return out.sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.localeCompare(a.lastSeenAt));
+  }
+
+  async revokeById(id) {
+    const prefix = String(id || '');
+    for (const h of this.sessions.keys()) {
+      if (h.startsWith(prefix)) {
+        this.sessions.delete(h);
+        await this.persist();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async revokeOthers(currentToken) {
+    const curHash = currentToken ? tokenHash(currentToken) : null;
+    let removed = 0;
+    for (const h of [...this.sessions.keys()]) {
+      if (h !== curHash) { this.sessions.delete(h); removed += 1; }
+    }
+    if (removed) await this.persist();
+    return removed;
   }
 
   async destroy(token) {

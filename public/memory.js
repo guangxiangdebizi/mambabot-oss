@@ -16,7 +16,7 @@ const KIND_META = {
   distilled: { label: '对话蒸馏', desc: '从近期对话自动提炼' },
   shared: { label: '共享协作', desc: '跨设备跨模型共享背景' },
 };
-const KIND_KEYS = ['all', 'profile', 'project', 'lesson', 'distilled', 'shared'];
+const KIND_KEYS = ['all', 'profile', 'project', 'lesson', 'distilled', 'shared', 'archived'];
 const DISTILL_CADENCE = [['1', '每天'], ['3', '每 3 天'], ['7', '每周'], ['0', '仅手动']];
 
 let h = {};
@@ -81,7 +81,9 @@ export function refreshMemoryIfOpen() {
 async function loadMemory({ silent = false } = {}) {
   if (!silent) { loading = true; error = ''; render(); }
   try {
-    data = await h.api('/api/memory');
+    const qs = filterKind === 'archived' ? '?archived=1' : '';
+    const [m, inj] = await Promise.all([h.api(`/api/memory${qs}`), h.api('/api/memory/injection-preview').catch(() => null)]);
+    data = { ...m, injection: inj?.injection || null };
     error = '';
   } catch (err) {
     if (err.status !== 401) error = err.message;
@@ -145,13 +147,32 @@ function renderCardsTab(body) {
 
   const chips = el('div', 'mem-chips');
   for (const k of KIND_KEYS) {
-    const b = el('button', 'mem-chip', k === 'all' ? '全部' : KIND_META[k].label);
+    const label = k === 'all' ? '全部' : k === 'archived' ? `已归档 (${data?.stats?.archived ?? 0})` : KIND_META[k].label;
+    const b = el('button', 'mem-chip', label);
     b.type = 'button';
     b.setAttribute('aria-pressed', String(filterKind === k));
-    b.addEventListener('click', () => { filterKind = k; render(); });
+    b.addEventListener('click', () => {
+      const needReload = (filterKind === 'archived') !== (k === 'archived');
+      filterKind = k;
+      if (needReload) loadMemory({ silent: true });
+      else render();
+    });
     chips.append(b);
   }
   body.append(chips);
+
+  if (data?.injection) {
+    const inj = data.injection;
+    const barBox = el('div', 'mem-budget-bar');
+    const warnBits = [];
+    if (inj.omittedPinned?.length) warnBits.push(`${inj.omittedPinned.length} 张置顶超上限未注入`);
+    if (inj.truncatedCards?.length) warnBits.push(`${inj.truncatedCards.length} 张置顶内容超 220 字被截断`);
+    barBox.append(
+      el('span', '', `每次对话自动注入：${inj.injectedCards.length} 张卡 · ${inj.charCount}/${inj.maxChars} 字（约 ${inj.estTokens} tokens）`),
+      ...(warnBits.length ? [el('span', 'mem-warn', `⚠ ${warnBits.join('；')}`)] : []),
+    );
+    body.append(barBox);
+  }
 
   if (editingCard) body.append(buildCardEditor(editingCard === 'new' ? null : editingCard));
 
@@ -167,7 +188,8 @@ function renderListOnly() {
   wrap.replaceChildren();
   const q = searchText.trim().toLowerCase();
   const cards = (data?.cards || []).filter((c) => {
-    if (filterKind !== 'all' && c.kind !== filterKind) return false;
+    if (filterKind === 'archived') { if (c.status !== 'archived') return false; }
+    else { if (c.status === 'archived') return false; if (filterKind !== 'all' && c.kind !== filterKind) return false; }
     if (!q) return true;
     return `${c.id} ${c.title} ${(c.tags || []).join(' ')} ${c.body}`.toLowerCase().includes(q);
   });
@@ -202,25 +224,79 @@ function buildCardItem(c) {
   meta.append(el('span', '', `${c.id} · v${c.version || 1} · ${srcLabel} · ${fmtTime(c.updatedAt)}`));
 
   const acts = el('div', 'mem-card-acts');
-  if (c.status === 'candidate') {
+  const isConflict = c.status === 'candidate' && (c.tags || []).includes('conflict');
+  if (isConflict) {
+    const keepL = el('button', 'btn btn-ghost btn-sm', '保留本地版');
+    keepL.type = 'button';
+    keepL.addEventListener('click', () => resolveConflict(c.id, 'keep_local'));
+    const useR = el('button', 'btn btn-primary btn-sm', '采纳此冲突版');
+    useR.type = 'button';
+    useR.addEventListener('click', () => resolveConflict(c.id, 'accept_conflict'));
+    acts.append(keepL, useR);
+  } else if (c.status === 'candidate') {
     const ratify = el('button', 'btn btn-primary btn-sm', '确认生效');
     ratify.type = 'button';
     ratify.addEventListener('click', () => patchCard(c.id, { status: 'active', baseRev: c.rev }, '记忆卡已确认生效'));
     acts.append(ratify);
   }
-  const pinBtn = el('button', 'link-btn', c.pinned ? '取消置顶' : '置顶注入');
-  pinBtn.type = 'button';
-  pinBtn.addEventListener('click', () => patchCard(c.id, { pinned: !c.pinned, baseRev: c.rev }, c.pinned ? '已取消置顶' : '已置顶到每次对话核心记忆'));
-  const editBtn = el('button', 'link-btn', '编辑');
-  editBtn.type = 'button';
-  editBtn.addEventListener('click', () => { editingCard = c; render(); });
-  const delBtn = el('button', 'link-btn danger', '归档');
-  delBtn.type = 'button';
-  delBtn.addEventListener('click', () => archiveCard(c));
-  acts.append(pinBtn, editBtn, delBtn);
+  if (c.status === 'archived') {
+    const rest = el('button', 'link-btn', '恢复生效');
+    rest.type = 'button';
+    rest.addEventListener('click', () => patchCard(c.id, { status: 'active' }, '已恢复生效'));
+    const hardDel = el('button', 'link-btn danger', '彻底删除');
+    hardDel.type = 'button';
+    hardDel.addEventListener('click', async () => {
+      if (!(await h.confirm?.('彻底删除记忆卡？', `将永久删除“${c.title}”及其 Markdown 文件，不可恢复。`, '删除', true))) return;
+      await h.api(`/api/memory/cards/${encodeURIComponent(c.id)}?hard=1`, { method: 'DELETE' });
+      h.toast?.('已彻底删除');
+      await loadMemory({ silent: true });
+    });
+    acts.append(rest, hardDel);
+  } else {
+    const pinBtn = el('button', 'link-btn', c.pinned ? '取消置顶' : '置顶注入');
+    pinBtn.type = 'button';
+    pinBtn.addEventListener('click', () => patchCard(c.id, { pinned: !c.pinned, baseRev: c.rev }, c.pinned ? '已取消置顶' : '已置顶到每次对话核心记忆'));
+    const editBtn = el('button', 'link-btn', '编辑');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', () => { editingCard = c; render(); });
+    const delBtn = el('button', 'link-btn danger', '归档');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => archiveCard(c));
+    acts.append(pinBtn, editBtn, delBtn);
+  }
 
   item.append(head, preview, meta, acts);
+  if (c.history?.some((x) => x.body)) {
+    const det = el('details', 'mem-hist');
+    det.append(el('summary', '', `历史版本快照 (${c.history.filter((x) => x.body).length})`));
+    for (const ver of c.history.filter((x) => x.body)) {
+      const row = el('div', 'mem-hist-row');
+      row.append(el('span', 'sheet-muted', `v${ver.version} · ${fmtTime(ver.updatedAt)} · ${ver.actor || 'owner'}`));
+      const rb = el('button', 'link-btn', '一键回滚');
+      rb.type = 'button';
+      rb.addEventListener('click', () => rollbackCard(c.id, ver.version));
+      row.append(rb);
+      det.append(row);
+    }
+    item.append(det);
+  }
   return item;
+}
+
+async function rollbackCard(id, version) {
+  try {
+    await h.api(`/api/memory/cards/${encodeURIComponent(id)}/rollback`, { method: 'POST', body: { version } });
+    h.toast?.(`已回滚至 v${version}`);
+    await loadMemory({ silent: true });
+  } catch (err) { if (err.status !== 401) h.toast?.(err.message); }
+}
+
+async function resolveConflict(id, mode) {
+  try {
+    await h.api(`/api/memory/conflicts/${encodeURIComponent(id)}/resolve`, { method: 'POST', body: { mode } });
+    h.toast?.('冲突已合并解决');
+    await loadMemory({ silent: true });
+  } catch (err) { if (err.status !== 401) h.toast?.(err.message); }
 }
 
 function buildCardEditor(card) {

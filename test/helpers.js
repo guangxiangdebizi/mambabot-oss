@@ -24,7 +24,7 @@ export async function startApp(dirs, overrides = {}) {
     claudeBin: process.execPath, claudePrefixArgs: [FAKE], stopGraceMs: 300, browserEnabled: false,
     autoCheckServices: false, versionCheckEnabled: false,
     geminiBin: '', codexBin: '', claudeAccounts: [], geminiAccounts: [],
-    plannerUrl: '', plannerTokenFile: '', monitorExclude: [], monitorHosts: [], accountLinks: [],
+    plannerUrl: '', plannerTokenFile: '', localPlanner: false, monitorExclude: [], monitorHosts: [], accountLinks: [],
     ...overrides,
   });
   const app = await createApp(cfg, quiet);

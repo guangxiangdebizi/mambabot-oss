@@ -4,6 +4,7 @@
 import { openLive } from './live.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
+import { initPtyTerminal, onPtyPanelClosed, onPtyRootChanged } from './term-pty.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -45,6 +46,7 @@ export function setTerminalRoot(key, name) {
   if (key === st.key) { st.name = name; renderBar(); return; }
   Object.assign(st, { key, name, cwd: '', entries: [] });
   if (isTerminalOpen()) connect();
+  onPtyRootChanged();
   renderBar();
   renderFeed();
 }
@@ -69,6 +71,7 @@ export function closeTerminal({ focus = true } = {}) {
   // Keep streaming only while someone looks; a running command continues on the server.
   st.es?.close();
   st.es = null;
+  onPtyPanelClosed();
   if (focus) (ui.chip.dataset.topbarPin === 'off' ? $('workspace-btn') : ui.chip)?.focus();
 }
 
@@ -316,6 +319,7 @@ async function clearMine() {
 
 export function initTerminal(h) {
   hooks = h;
+  initPtyTerminal({ api: h.api, toast: h.toast, getRootKey: () => st.key || 'default' });
   try { st.history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { st.history = []; }
   renderBar();
   ui.chip.addEventListener('click', () => (isTerminalOpen() ? closeTerminal() : openTerminal()));

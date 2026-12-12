@@ -42,6 +42,14 @@ import { NOTIFY_PATH, createNotifyRoutes } from './routes-notify.js';
 import { createFileOpsRoutes } from './routes-fileops.js';
 import { createChatRoutes } from './routes-chat.js';
 import { createChatExtraRoutes } from './routes-chat-extra.js';
+import { PtySessionManager } from './pty-session.js';
+import { PTY_PATH, createTerminalWsRoutes } from './routes-terminal-ws.js';
+import { ProjectConfigStore } from './project-config.js';
+import { CheckpointStore } from './checkpoints.js';
+import { createGitRoutes } from './routes-git.js';
+import { PolicyStore } from './policy.js';
+import { AuditLog } from './audit.js';
+import { SECURITY_PATH, createSecurityRoutes } from './routes-security.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const MAX_RUNS_CAP = 6;
@@ -170,11 +178,23 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await versionService.load({ hasPriorInstall: Boolean(rawPrefs), legacySeen, legacyDismissed });
   if (cfg.autoCheckServices !== false) versionService.scheduleBackgroundCheck();
   const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events });
-  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, getMemorySummary: memory.summary });
+  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, getMemorySummary: memory.summary, events, scheduler });
+  const projectConfig = new ProjectConfigStore(cfg.dataDir);
+  await projectConfig.init();
+  const checkpoints = new CheckpointStore(cfg.dataDir);
+  const policy = new PolicyStore(cfg.dataDir);
+  await policy.load();
+  const audit = new AuditLog(cfg.dataDir);
+  await audit.load();
+  const pty = new PtySessionManager({ log });
   taskMcp.todos = center.todos;
+  taskMcp.planner = center.planner;
   taskMcp.ui = ui;
   taskMcp.memory = memory;
-  runs.memoryBrief = memory.handoffBrief;
+  runs.memoryBrief = (prov, proj) => [
+    memory.handoffBrief(prov, proj?.id || null),
+    projectConfig.getCachedContext(proj?.id || null),
+  ].filter(Boolean).join('\n\n');
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
     if (!done) return;
@@ -191,8 +211,25 @@ export async function createApp(cfg = loadConfig(), log = console) {
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
   runs.onRunEnd = (run) => runTools.revoke(run.id, run.conv.id);
   const emitConv = (run) => events.emit('conv', { action: 'state', conversation: conversationSummary(run.conv, runs) });
-  runs.onRunStart = (run) => emitConv(run);
-  runs.onApprovalChange = (run, _id, part) => {
+  runs.onRunStart = (run) => {
+    emitConv(run);
+    if (!run.remote && run.cwd && run.conv?.id && run.msg?.parentId) {
+      checkpoints.capture({ convId: run.conv.id, msgId: run.msg.parentId, cwd: run.cwd, label: run.conv.title || '' }).catch(() => {});
+    }
+  };
+  runs.onApprovalChange = (run, id, part) => {
+    if (part?.state === 'pending' && !part.safetyCheck) {
+      const evalRes = policy.evaluate({ tool: part.tool, summary: part.summary, detail: part.detail, projectId: run.conv?.projectId || null });
+      if (evalRes?.effect === 'allow' || evalRes?.effect === 'deny') {
+        const decision = evalRes.effect;
+        audit.record({
+          action: `policy_${decision}`, actor: 'policy', convId: run.conv?.id, projectId: run.conv?.projectId,
+          tool: part.tool, decision, summary: `规则命中(${evalRes.rule.pattern}): ${part.summary || part.tool}`,
+        }).catch(() => {});
+        queueMicrotask(() => runs.decide(run.conv.id, id, decision));
+        return;
+      }
+    }
     emitConv(run);
     if (part?.state === 'pending') {
       notifications.dispatch({
@@ -200,6 +237,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
         title: `等待授权：${run.conv?.title || '新对话'}`,
         body: `${part.tool || '工具'}${part.summary ? ` · ${part.summary}` : ''}`,
         convId: run.conv?.id || null,
+      }).catch(() => {});
+    } else if (part?.state) {
+      audit.record({
+        action: 'approval', actor: 'owner', convId: run.conv?.id, projectId: run.conv?.projectId,
+        tool: part.tool, decision: part.state, summary: part.summary || part.tool || '',
       }).catch(() => {});
     }
   };
@@ -242,7 +284,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   const chats = createChatRoutes({
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
-    contextProbe, side, shares, runTools, linkStats, events,
+    contextProbe, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
     getPrefs: () => prefs, maxRuns, provider: rt.provider, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime,
     serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,
@@ -250,6 +292,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
     dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan,
   });
   const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events });
+  const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
+  const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
+  const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
 
   if (cfg.durableRuns) {
     await recoverRuns(runs, {
@@ -290,11 +335,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
 
     const token = readCookie(req, COOKIE);
-    const authed = sessions.validate(token);
+    const authed = sessions.validate(token, { ip: req.headers['x-real-ip'] || req.socket?.remoteAddress || '', ua: req.headers['user-agent'] || '' });
     if (path === '/api/session' && method === 'GET') return sendJson(res, 200, { authenticated: authed });
     if (!authed) throw new HttpError(401, '未登录');
 
     if (path === '/api/logout' && method === 'POST') return accounts.logout(res, token);
+    if (SECURITY_PATH.test(path)) return securityRoutes.api(req, res, url, method);
+    if (PTY_PATH.test(path)) return ptyRoutes.api(req, res, url, method);
     if (path === '/api/conversations') {
       if (method === 'GET') return chats.listConversations(res, url);
       if (method === 'POST') return chats.createConversation(req, res);
@@ -304,7 +351,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs: rt.prefsView(), runtimes: rt.runtimeList(), defaultRuntime: idOfRuntime(rt.defaultRuntime()),
       uiConfig: ui.get(), lifecycle: ui.lifecycle(), version: versionService.summary(),
-      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(cfg.plannerUrl), monitor: cfg.monitorEnabled !== false },
+      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false },
     });
     if (path === '/api/models' && method === 'GET') {
       if (cfg.remoteProbe !== false) rt.remoteSvcs.refreshStale();
@@ -336,6 +383,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path.startsWith('/api/tasks')) return panels.tasksApi(req, res, path, method);
     const fop = path.match(/^\/api\/projects\/([^/]+)\/(fs|search)(?:\/([^/]+))?$/);
     if (fop && (ID_RE.test(fop[1]) || fop[1] === 'default')) return fileOps.handle(req, res, url, method, fop[1], fop[2], fop[3]);
+    const gop = path.match(/^\/api\/projects\/([^/]+)\/(config|git)(?:\/([^/]+))?$/);
+    if (gop && (ID_RE.test(gop[1]) || gop[1] === 'default')) return gitRoutes.handleProject(req, res, url, method, gop[1], gop[2], gop[3]);
     if (path === '/api/projects' || path.startsWith('/api/projects/')) return panels.projectsApi(req, res, url, method);
     if (path === '/api/machines' || path.startsWith('/api/machines/')) return panels.machinesApi(req, res, url, method);
     if (CENTER_PATH.test(path)) return center.api(req, res, url, method);
@@ -356,6 +405,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
       return sendJson(res, 200, { shares: shares.list() });
     }
 
+    const cpm = path.match(/^\/api\/conversations\/([^/]+)\/checkpoints(?:\/([^/]+)(?:\/(diff|revert))?)?$/);
+    if (cpm && ID_RE.test(cpm[1])) {
+      const conv = store.get(cpm[1]);
+      if (!conv) throw new HttpError(404, '对话不存在');
+      return gitRoutes.handleCheckpoints(req, res, method, conv, cpm[2], cpm[3]);
+    }
     const m = path.match(/^\/api\/conversations\/([^/]+)(?:\/(messages|commands|followups|regenerate|stop|steer|events|approvals|share|status|btw|fork|search|read)(?:\/([^/]+))?)?$/);
     if (!m || !ID_RE.test(m[1])) throw new HttpError(404, '接口不存在');
     const conv = store.get(m[1]);
@@ -409,11 +464,15 @@ export async function createApp(cfg = loadConfig(), log = console) {
     });
   });
   server.requestTimeout = 60000;
-  server.on('upgrade', panels.onUpgrade);
+  server.on('upgrade', (req, socket, head) => {
+    if (ptyRoutes.handleUpgrade(req, socket)) return;
+    panels.onUpgrade(req, socket, head);
+  });
 
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
     remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications,
+    pty, projectConfig, checkpoints, policy, audit,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -424,11 +483,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
       versionService.stop();
       events.closeAll();
       terminal.shutdown();
+      pty.shutdown();
       side.shutdown();
       server.close();
       await runs.shutdown();
       server.closeAllConnections();
-      await Promise.all([store.flushAll(), linkStats.save()]);
+      await Promise.all([store.flushAll(), linkStats.save(), checkpoints.flush()]);
       clearInterval(browser?.idleTimer);
     },
   };

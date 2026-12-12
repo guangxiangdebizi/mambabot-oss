@@ -9,7 +9,7 @@ import { makeSortable } from './sortable.js';
 let ctx = null;
 let root = null;
 const ui = {};
-const st = { list: [], loaded: false, error: '', editing: null, menu: null, showDone: false, busy: new Set(), seq: 0 };
+const st = { list: [], loaded: false, error: '', editing: null, menu: null, showDone: false, busy: new Set(), seq: 0, filter: '', prio: '' };
 
 function iconBtn(name, label, onClick, cls = 'icon-btn') {
   const b = el('button', cls);
@@ -38,6 +38,20 @@ export function initTodos(c, node) {
   ui.add.type = 'submit';
   ui.form.append(ui.input, ui.add);
   ui.form.addEventListener('submit', (e) => { e.preventDefault(); add(); });
+  ui.filterBar = el('div', 'td-filter-bar');
+  ui.filterIn = el('input');
+  ui.filterIn.type = 'search';
+  ui.filterIn.placeholder = '筛选待办…';
+  ui.filterIn.addEventListener('input', () => { st.filter = ui.filterIn.value; render(); });
+  ui.prioBtn = el('button', 'btn btn-ghost btn-sm', '仅高优');
+  ui.prioBtn.type = 'button';
+  ui.prioBtn.setAttribute('aria-pressed', 'false');
+  ui.prioBtn.addEventListener('click', () => {
+    st.prio = st.prio === 'high' ? '' : 'high';
+    ui.prioBtn.setAttribute('aria-pressed', String(st.prio === 'high'));
+    render();
+  });
+  ui.filterBar.append(ui.filterIn, ui.prioBtn);
   ui.error = el('p', 'sheet-error');
   ui.error.hidden = true;
   ui.open = el('ul', 'td-list');
@@ -54,7 +68,7 @@ export function initTodos(c, node) {
   ui.doneHead.append(ui.doneToggle, ui.clear);
   ui.done = el('ul', 'td-list td-done');
   ui.done.setAttribute('aria-label', '已完成');
-  root.append(ui.form, ui.error, ui.open, ui.empty, ui.doneHead, ui.done);
+  root.append(ui.form, ui.filterBar, ui.error, ui.open, ui.empty, ui.doneHead, ui.done);
   makeSortable(root, {
     handle: '.td-grip',
     scroller: root.closest('.sheet-body'),
@@ -75,6 +89,10 @@ export async function loadTodos() {
   }
   st.loaded = true;
   render();
+}
+
+export function onTodosEvent() {
+  if (root?.closest('dialog')?.open) loadTodos();
 }
 
 function apply(d) {
@@ -214,10 +232,18 @@ function item(t) {
   text.type = 'button';
   text.title = '编辑';
   text.addEventListener('click', () => { st.editing = t.id; render(); });
+  if (t.priority === 'high') main.append(el('span', 'td-prio-high', '高优'));
   main.append(text);
   if (t.note) main.append(el('p', 'td-note', t.note));
   if (t.by === 'claude') main.append(el('span', 'td-by', 'AI 记的'));
-  // With a mouse, 编辑 / 删除 appear on hover. On a touch screen (no hover) a visible ··· shows them.
+  if (t.sourceConvId || t.linkedConvIds?.length) {
+    const cid = t.sourceConvId || t.linkedConvIds[t.linkedConvIds.length - 1];
+    const lnk = el('button', 'link-btn', '查看关联对话');
+    lnk.type = 'button';
+    lnk.addEventListener('click', () => ctx.openConversation?.(cid));
+    main.append(lnk);
+  }
+  // With a mouse, 编辑 / 交给 AI / 删除 appear on hover. On a touch screen (no hover) a visible ··· shows them.
   const actions = el('div', 'td-actions');
   const menuOpen = st.menu === t.id;
   if (menuOpen) li.classList.add('menu-open');
@@ -225,6 +251,10 @@ function item(t) {
   more.setAttribute('aria-expanded', String(menuOpen));
   actions.append(
     more,
+    ...(!t.done ? [
+      iconBtn('sparkles', '交给 AI 执行', () => { st.menu = null; ctx.runTodoWithAi?.(t); }, 'icon-btn td-act'),
+      iconBtn('clock', '转为定时任务', () => { st.menu = null; ctx.todoToTask?.(t); }, 'icon-btn td-act'),
+    ] : []),
     iconBtn('pencil', '编辑', () => { st.editing = t.id; render(); }, 'icon-btn td-act'),
     iconBtn('trash', '删除', () => { st.menu = null; remove(t); }, 'icon-btn td-act'),
   );
@@ -243,8 +273,11 @@ function render() {
   if (!root) return;
   ui.error.textContent = st.error;
   ui.error.hidden = !st.error;
-  const open = st.list.filter((t) => !t.done);
-  const done = st.list.filter((t) => t.done);
+  const q = st.filter.trim().toLowerCase();
+  const match = (t) => (!q || `${t.text} ${t.note || ''}`.toLowerCase().includes(q)) && (!st.prio || t.priority === st.prio);
+  const open = st.list.filter((t) => !t.done && match(t));
+  const done = st.list.filter((t) => t.done && match(t));
+  if (ui.filterBar) ui.filterBar.hidden = st.list.length < 3 && !q && !st.prio;
   ui.open.replaceChildren(...open.map(item));
   ui.open.hidden = !open.length;
   ui.empty.hidden = !st.loaded || open.length > 0 || Boolean(st.error);

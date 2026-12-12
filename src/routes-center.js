@@ -1,5 +1,6 @@
 import { TodoError, TodoStore } from './todos.js';
 import { PlannerClient, PlannerError, dayProgress, localDate, serverClock } from './planner.js';
+import { LocalPlanner } from './local-planner.js';
 import { HttpError, readBody, sendJson } from './http.js';
 
 // User center (用户中心) routes: the todo list, the daily tasks of the owner's planner and the
@@ -10,11 +11,14 @@ const asHttp = (err) => {
   return err;
 };
 
-export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary = null }) {
-  const todos = new TodoStore(cfg.dataDir);
+export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary = null, events = null, scheduler = null }) {
+  const todos = new TodoStore(cfg.dataDir, { onChange: (counts) => events?.emit?.('todos', { counts }) });
   await todos.load();
-  const planner = new PlannerClient({ url: cfg.plannerUrl, tokenFile: cfg.plannerTokenFile });
-  if (planner.enabled) log.info(`每日任务：${planner.base}`);
+  const remotePlanner = new PlannerClient({ url: cfg.plannerUrl, tokenFile: cfg.plannerTokenFile });
+  const localPlanner = new LocalPlanner(cfg.dataDir, { onChange: (date) => events?.emit?.('daily', { date }) });
+  const planner = remotePlanner.enabled ? remotePlanner : (cfg.localPlanner ? localPlanner : remotePlanner);
+  if (remotePlanner.enabled) log.info(`每日任务：${remotePlanner.base}`);
+  else if (cfg.localPlanner) log.info('每日任务：已启用内置本地日计划');
 
   const todosPayload = () => ({ todos: todos.list(), counts: todos.summary() });
 
@@ -79,19 +83,47 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkS
     throw new HttpError(405, '不支持的请求方法');
   }
 
+  function tasksForDate(date) {
+    if (!scheduler) return [];
+    return scheduler.list().filter((t) => t.enabled && t.nextRunAt && localDate(new Date(t.nextRunAt)) === date).map((t) => ({
+      id: t.id, name: t.name, nextRunAt: t.nextRunAt, scheduleText: t.scheduleText, lastStatus: t.lastStatus,
+    }));
+  }
+
   async function dailyApi(req, res, url, method) {
     const path = url.pathname;
     const today = localDate();
+    const mode = planner.mode || 'remote';
     if (path === '/api/daily' && method === 'GET') {
       if (!planner.enabled) return sendJson(res, 200, { enabled: false, today, now: serverClock() });
       const date = url.searchParams.get('date') || today;
       const day = await planner.day(date);
-      return sendJson(res, 200, { enabled: true, today, date, day, now: serverClock() });
+      return sendJson(res, 200, { enabled: true, mode, today, date, day, scheduledTasks: tasksForDate(date), now: serverClock() });
     }
     if ((path === '/api/daily/checkin' || path === '/api/daily/comment') && method === 'POST') {
       const body = await readBody(req);
       const day = path.endsWith('checkin') ? await planner.checkin(body) : await planner.comment(body);
-      return sendJson(res, 200, { enabled: true, today, date: body.date, day, now: serverClock() });
+      return sendJson(res, 200, { enabled: true, mode, today, date: body.date, day, now: serverClock() });
+    }
+    if (path === '/api/daily/blocks') {
+      if (mode !== 'local') throw new HttpError(400, '外部规划服务不支持在网页直接增删时间块');
+      const body = await readBody(req);
+      const date = body.date || today;
+      if (method === 'POST') {
+        const day = await planner.addBlock({ ...body, date });
+        return sendJson(res, 201, { enabled: true, mode, today, date, day, now: serverClock() });
+      }
+      if (method === 'DELETE') {
+        const day = await planner.deleteBlock({ date, blockId: body.blockId });
+        return sendJson(res, 200, { enabled: true, mode, today, date, day, now: serverClock() });
+      }
+    }
+    if (path === '/api/daily/tasks' && method === 'POST') {
+      if (mode !== 'local') throw new HttpError(400, '外部规划服务不支持在网页直接添加任务');
+      const body = await readBody(req);
+      const date = body.date || today;
+      const day = await planner.addTask({ ...body, date });
+      return sendJson(res, 201, { enabled: true, mode, today, date, day, now: serverClock() });
     }
     throw new HttpError(404, '接口不存在');
   }

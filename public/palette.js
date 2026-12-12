@@ -29,6 +29,8 @@ function staticCommands() {
       { id: 'export-chat', group: '当前对话', icon: 'download', label: '导出当前对话为 Markdown', run: () => h.exportCurrent?.() },
     ] : []),
     { id: 'panel-files', group: '面板与工作台', icon: 'folder', label: '打开文件与阅读器', run: () => h.openFiles?.() },
+    { id: 'panel-git', group: '面板与工作台', icon: 'git-branch', label: 'Git 变更、提交与文件快照', run: () => h.openGitPanel?.({ tab: 'git' }) },
+    ...(convId ? [{ id: 'panel-cp', group: '当前对话', icon: 'undo', label: '查看对话文件快照与回滚', run: () => h.openGitPanel?.({ tab: 'checkpoints' }) }] : []),
     { id: 'panel-term', group: '面板与工作台', icon: 'terminal', label: '打开终端面板', run: () => h.openTerminal?.() },
     { id: 'panel-side', group: '面板与工作台', icon: 'message', label: '打开旁路提问 (/btw)', run: () => h.openSide?.() },
     { id: 'open-center', group: '面板与工作台', icon: 'layers', label: '打开效率工作台（待办/每日/记忆）', run: () => h.openCenter?.() },

@@ -4,6 +4,8 @@ import { readJson, writeJsonAtomic } from './fsutil.js';
 import { PERMISSION_MODES, runtimeId } from './runtimes.js';
 import { TaskRunLog } from './task-runs.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
+import { PLANNER_TOOLS, PLANNER_TOOL_NAMES, plannerToolCall } from './local-planner.js';
+import { localDate } from './planner.js';
 import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
 import { MEMORY_TOOLS, MEMORY_TOOL_NAMES } from './memory-hub.js';
@@ -513,6 +515,7 @@ export class TaskMcp {
       case 'list_task_runs': return { taskId: String(args.id || ''), runs: s.runsFor(String(args.id || ''), Number(args.limit) || 20) };
       default:
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
+        if (this.planner?.enabled && PLANNER_TOOL_NAMES.has(name)) return plannerToolCall(this.planner, localDate, name, args);
         if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);
         if (this.ui?.behavior && BEHAVIOR_TOOL_NAMES.has(name)) return behaviorToolCall(this.ui.behavior, name, args);
         if (this.memory && (MEMORY_TOOL_NAMES.has(name) || name === DISTILL_TOOL.name)) {
@@ -537,7 +540,8 @@ export class TaskMcp {
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
-        ...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.ui ? UI_TOOLS : []),
+        ...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.planner?.enabled ? PLANNER_TOOLS : []),
+        ...(this.ui ? UI_TOOLS : []),
         ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? [...MEMORY_TOOLS, DISTILL_TOOL] : []),
       ] })];
       case 'tools/call':

@@ -42,7 +42,7 @@ export function createAccountRoutes({
     }
     if (!ok) return sendJson(res, 401, { error: '登录密钥不正确' });
     limiter.succeed(key);
-    const token = await sessions.create();
+    const token = await sessions.create({ ip: key, ua: req.headers['user-agent'] || '' });
     const maxAge = Math.floor(cfg.sessionTtlMs / 1000);
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=${token}; Max-Age=${maxAge}; ${cookieFlags}` });
   }

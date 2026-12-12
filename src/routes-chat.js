@@ -22,7 +22,7 @@ const COMPACT_RE = /^\/compact(?:\s|$)/;
 
 export function createChatRoutes({
   cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
-  contextProbe, side, shares, runTools, linkStats, events,
+  contextProbe, side, shares, runTools, linkStats, events, projectConfig = null, memoryMeta = null,
   getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
   dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null,
@@ -201,7 +201,11 @@ export function createChatRoutes({
     clientId = null, permissionModeOverride = null, timeoutSec = 0, scheduledTaskId = null,
   }) {
     const prefs = getPrefs();
-    const effPerm = permissionModeOverride && permissionModeOverride !== 'inherit' ? permissionModeOverride : prefs.permissionMode;
+    const projObj = conv.projectId ? projects.get(conv.projectId) : null;
+    const projCfg = projObj && projectConfig ? await projectConfig.get(projObj.id) : null;
+    if (projObj && projectConfig) await projectConfig.preloadContext(projObj, projects);
+    const effPerm = (permissionModeOverride && permissionModeOverride !== 'inherit') ? permissionModeOverride
+      : (projCfg?.defaultPermissionMode && projCfg.defaultPermissionMode !== 'inherit' ? projCfg.defaultPermissionMode : prefs.permissionMode);
     const selectedProvider = sel.provider || provider();
     if (selectedProvider === 'claude' && carry) {
       const history = historyText(conv, parentId);
@@ -241,7 +245,7 @@ export function createChatRoutes({
     })) : [];
     const run = runs.start(conv, assistantMessage, content, {
       model: sel.model, effort: sel.effort, resume, runId, extraArgs, permissionMode: effPerm, timeoutSec,
-      cwd: cwdOf(conv), project: project && { name: project.name, remote: remoteInfo(project, offline) },
+      cwd: cwdOf(conv), project: project && { id: project.id, name: project.name, remote: remoteInfo(project, offline) },
       mcpServers, provider: selectedProvider, account: sel.account ?? null,
       claudeDir: selectedProvider === 'claude' ? dirOf(sel.account ?? null) : undefined,
       geminiDir: selectedProvider === 'gemini' ? geminiDirOf(sel.account ?? null) : undefined,
@@ -411,6 +415,7 @@ export function createChatRoutes({
     return sendJson(res, 200, await buildConversationStatus(conv, {
       cfg, catalog, runs, remoteSvcs, contextProbe, rt, sel, providerName,
       cwd: cwdOf(conv), dir: dirOf(rt.account), geminiContextOf, geminiPlanOf,
+      injectedMemory: memoryMeta?.(conv.projectId || null) || null,
     }));
   }
 

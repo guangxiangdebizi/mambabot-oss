@@ -224,6 +224,11 @@ function renderStatusSheet() {
   }
   if (data?.running) ctxSec.append(el('p', 'sheet-muted', '回复进行中：显示的是这条回复开始之前的上下文。'));
   if (data?.lastCompact) ctxSec.append(el('p', 'sheet-muted', `当前分支已压缩 ${data.compactions} 次，最近一次在${when(data.lastCompact.at)}。`));
+  if (data?.injectedMemory?.injectedCards?.length) {
+    const im = data.injectedMemory;
+    const names = im.injectedCards.map((c) => `${c.mode === 'pinned' ? '★' : ''}${c.title}`).join('、');
+    ctxSec.append(el('p', 'sheet-muted', `已注入共享记忆（${im.injectedCards.length} 张 · 约 ${im.estTokens} tokens）：${names}${im.omittedPinned?.length ? `（另有 ${im.omittedPinned.length} 张置顶未注入）` : ''}`));
+  }
   const cur = h.currentConv();
   const rtFeatures = (data?.runtime && runtimeOf(data.runtime)?.features) || h.currentRuntime()?.features;
   const canCompact = data?.hasSession && cur?.id === status.convId && !cur.live && !data.running && rtFeatures?.compact !== false;

@@ -1,0 +1,71 @@
+/* Wave 2 (v0.19.0) UI: Interactive PTY Terminal, Git & Checkpoints, Project Settings,
+   Memory Governance, Personal System Unification & Security/Policy/Audit. */
+
+/* --- Interactive PTY Terminal --- */
+.tm-mode-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px 0; }
+.pty-box { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.pty-box[hidden] { display: none; }
+.pty-tabs { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.pty-tab { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); font-size: 12px; }
+.pty-tab.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.pty-tab.dead { opacity: 0.6; }
+.pty-tab-btn { border: 0; background: transparent; color: var(--fg); padding: 4px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.pty-tab-x { border: 0; background: transparent; color: var(--fg-muted); padding: 4px 6px 4px 0; cursor: pointer; font-size: 13px; }
+.pty-tab-add { border: 1px dashed var(--border); background: transparent; color: var(--fg-muted); border-radius: 7px; padding: 4px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.pty-screen { flex: 1; margin: 0; padding: 10px 12px; background: #141518; color: #e5e7eb; font-family: var(--mono); font-size: 12.5px; line-height: 1.45; overflow: auto; white-space: pre-wrap; word-break: break-all; outline: none; }
+.pty-vkbd { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--surface-2); overflow-x: auto; }
+.pty-vk { border: 1px solid var(--border); background: var(--surface); color: var(--fg); border-radius: 6px; padding: 4px 8px; font-family: var(--mono); font-size: 11.5px; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.pty-vk:active { background: var(--accent); color: #fff; }
+.pty-line-form { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); }
+.pty-line-form input { flex: 1; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-family: var(--mono); font-size: 12.5px; }
+
+/* --- Git Panel & Checkpoints --- */
+.git-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.git-view { display: grid; gap: 12px; }
+.git-branch-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: 9px; background: var(--surface-2); font-size: 13px; }
+.git-sec { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+.git-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 12.5px; }
+.git-sec-head h4 { margin: 0; font-size: 13px; }
+.git-file-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.git-file-name { border: 0; background: transparent; color: var(--fg); font-family: var(--mono); font-size: 12px; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.git-file-name:hover { color: var(--accent); }
+.git-file-acts { display: flex; gap: 10px; flex-shrink: 0; font-size: 12px; }
+.git-commit-form { display: flex; gap: 8px; }
+.git-commit-form input { flex: 1; height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px; }
+.git-diff-pre { max-height: 340px; }
+.git-log summary { cursor: pointer; font-size: 13px; color: var(--fg-muted); }
+.git-log-list { list-style: none; padding: 6px 0 0; margin: 0; display: grid; gap: 5px; font-size: 12px; }
+.cp-info { display: flex; flex-direction: column; min-width: 0; font-size: 13px; }
+
+/* --- Project Settings --- */
+.pc-form { display: grid; gap: 8px; }
+.pc-textarea { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px; resize: vertical; }
+.pc-form select { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px; }
+
+/* --- Security, Policy & Audit --- */
+.sec-card { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.sec-card summary { cursor: pointer; font-size: 13.5px; font-weight: 500; }
+.sec-form { display: grid; gap: 8px; margin-top: 10px; }
+.sec-form input, .sec-rule-form input, .sec-rule-form select { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 13px; }
+.sec-rule-form { display: grid; grid-template-columns: 1fr 1.4fr auto auto; gap: 6px; margin: 8px 0; }
+@media (max-width: 640px) { .sec-rule-form { grid-template-columns: 1fr; } }
+.sec-sub-head { margin-top: 12px; }
+.sec-list { display: grid; gap: 6px; margin: 6px 0; }
+.sec-backup-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.sec-audit-list { display: grid; gap: 4px; margin-top: 8px; max-height: 240px; overflow: auto; font-size: 12px; }
+.sec-audit-row { display: grid; grid-template-columns: 86px 110px 1fr; gap: 8px; padding: 4px 0; border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
+.sec-audit-ts { color: var(--fg-muted); font-family: var(--mono); }
+.sec-audit-act { font-family: var(--mono); color: var(--accent); }
+.sec-audit-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* --- Memory Governance & Todo/Daily Enhancements --- */
+.mem-budget-bar { padding: 8px 10px; border-radius: 9px; background: var(--surface-2); margin-bottom: 10px; font-size: 12.5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mem-warn { color: #d97706; font-weight: 500; }
+.mem-hist { margin-top: 6px; font-size: 12px; border-top: 1px solid var(--border); padding-top: 6px; }
+.mem-hist-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.td-filter-bar { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
+.td-filter-bar input { flex: 1; min-width: 120px; height: 30px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.td-prio-high { font-size: 11px; color: #e5484d; font-weight: 600; margin-right: 6px; }
+.dl-add-bar { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.dl-add-bar input { height: 32px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.dl-sched-sec { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; font-size: 12.5px; }

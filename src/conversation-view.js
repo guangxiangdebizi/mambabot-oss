@@ -212,7 +212,7 @@ export function summarizeMessagesSpend(msgs) {
 
 export async function buildConversationStatus(conv, {
   cfg, catalog, runs, remoteSvcs, contextProbe, rt, sel, providerName, cwd, dir,
-  geminiContextOf = null, geminiPlanOf = null,
+  geminiContextOf = null, geminiPlanOf = null, injectedMemory = null,
 }) {
   const path = pathTo(conv, conv.leafId);
   const compacts = path.flatMap((m) => (m.role === 'assistant' ? m.parts.filter((p) => p.type === 'compact' && p.state === 'done').map((p) => ({ ...p, at: m.finishedAt })) : []));
@@ -257,7 +257,7 @@ export async function buildConversationStatus(conv, {
     model: { value: sel.model, effort: sel.effort || null, displayName: info?.displayName || sel.model, resolvedModel: info?.resolvedModel || null },
     running: runs.isRunning(conv.id),
     hasSession: Boolean(plan.ok && plan.resume),
-    context, contextError,
+    context, contextError, ...(injectedMemory ? { injectedMemory } : {}),
     spend: { branch: summarizeMessagesSpend(path), all: summarizeMessagesSpend(conv.messages), cli },
     compactions: compacts.length,
     lastCompact: compacts.length ? compacts[compacts.length - 1] : null,

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-12 - v0.19.0: Interactive PTY Terminal, Deep Projects + Git + Turn Checkpoints, Local Daily Planner & Todo Unification, Governed Memory Hub & Auth/Policy/Audit
+
+- **真实交互式 PTY 终端（本机与 SSH 远程）(`src/pty-session.js`, `src/routes-terminal-ws.js`, `public/term-pty.js`)**:
+  - Added genuine stateful PTY sessions over WebSocket (`/api/pty/:id/ws`) using a zero-dependency Python3 `pty`/`termios` bridge for local Linux shells (`TERM=xterm-256color`, live resize, persistent `export`/venv) and `ssh -tt` directly into remote projects' real hosts & directories.
+  - Built multi-tab PTY management inside the Terminal panel with ANSI color rendering, desktop keyboard capture, and a touch-friendly mobile virtual keybar (`Tab / Ctrl+C / Ctrl+D / Esc / ↑↓←→ / Ctrl+L`).
+- **深度项目配置、Git 工作区与 Turn 级文件快照回滚 (`src/project-config.js`, `src/project-git.js`, `src/checkpoints.js`, `src/routes-git.js`, `public/project-settings.js`, `public/git-panel.js`)**:
+  - Added per-project cross-engine Custom Instructions, Pinned Reference Files, and default permission mode stored cleanly in `<dataDir>/project-configs/` (zero repo dotfile pollution) and injected automatically across Claude, Codex, and Antigravity.
+  - Added Git branch/status/Unified Diff viewer, stage/unstage/discard, commit, and recent commit log directly from the sidebar project menu and `Cmd+K`.
+  - Added non-polluting Turn-level Checkpoints (`refs/mambabot/turn-<id>` for Git repos + content-addressed blob snapshots for non-Git folders) with Diff review and 1-click Revert (creating an automatic pre-revert safety backup).
+- **个人效率系统四方打通：内置本地日计划 + 增强待办 + 实时同步 (`src/local-planner.js`, `src/todos.js`, `src/routes-center.js`, `public/daily.js`, `public/todolist.js`)**:
+  - Shipped a zero-config built-in `LocalPlanner` (`<dataDir>/planner/YYYY-MM-DD.json`) with web time-block creation and `get_daily_plan` / `add_daily_block` / `checkin_daily_task` MCP tools so users without an external `AW_PLANNER_URL` get a complete Daily Planner out of the box; fixed the 60s full-DOM wipe bug in `daily.js` and surfaced same-day scheduled tasks.
+  - Upgraded Todos with priority, project/tags, source/linked conversation links, search/filter, 1-click 「交给 AI 执行」 / 「转为定时任务」, and real-time `todos` / `daily` SSE updates.
+- **共享协作记忆中心治理升级 (`src/memory-ops.js`, `src/memory-hub.js`, `src/routes-memory.js`, `public/memory.js`)**:
+  - Added CJK Bigram hybrid search, project-scoped memory cards, real body snapshots in version history with 1-click rollback, 3-way conflict resolution (`保留本地 / 采纳远端 / 合并`), injection budget visibility & >4-pinned/truncation warnings (surfaced in Memory Hub and `/status`), archived card management (excluded from the 400-card active cap), and `push` support in `memory-bridge.mjs`.
+- **认证主权、细粒度权限策略、操作审计与全量备份 (`src/auth.js`, `src/policy.js`, `src/audit.js`, `src/backup.js`, `src/routes-security.js`, `public/security-ui.js`)**:
+  - Added web login-secret rotation (`POST /api/auth/password`, automatically removing plaintext `initial-login-secret`), multi-device active session listing & remote kick, portable `.tar.gz` full data backup download (`GET /api/security/backup`), declarative scoped tool permission rules (`allow / ask / deny`), and append-only cross-conversation security audit logging (`audit.jsonl`).
+
 ## 2026-12-12 - v0.18.0: Notification & Push Hub, Scheduled Task Observability, Full-Text Search & Cmd+K, Unified Diff, Writable Project Files & Multi-Tab Sync
 
 - **统一通知中心与多通道服务端主动外推 (`src/notify.js`, `src/routes-notify.js`, `public/notify-ui.js`, `public/sw.js`)**:

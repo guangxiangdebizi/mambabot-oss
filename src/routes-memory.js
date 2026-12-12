@@ -28,9 +28,10 @@ function buildBridgeScript(origin) {
 // content-hashed managed block into ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.gemini/GEMINI.md.
 // Usage:
 //   MAMBAMEM_URL="${origin}" MAMBAMEM_TOKEN="mbm_..." node memory-bridge.mjs pull
+//   MAMBAMEM_URL="${origin}" MAMBAMEM_TOKEN="mbm_..." node memory-bridge.mjs push
 //   MAMBAMEM_URL="${origin}" MAMBAMEM_TOKEN="mbm_..." node memory-bridge.mjs apply-cli
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 
@@ -78,10 +79,35 @@ async function applyCli() {
   }
 }
 
+async function push() {
+  const idx = JSON.parse(await readFile(join(DIR, 'index.json'), 'utf8').catch(() => '{"cards":[]}'));
+  const prevById = new Map((idx.cards || []).map((c) => [c.id, c]));
+  const files = await readdir(join(DIR, 'cards')).catch(() => []);
+  const cards = [];
+  for (const name of files) {
+    if (!name.endsWith('.md')) continue;
+    const id = name.slice(0, -3);
+    const raw = (await readFile(join(DIR, 'cards', name), 'utf8')).replace(/\\r\\n/g, '\\n').trim();
+    const m = raw.match(/^#\\s+(.+)\\n+([\\s\\S]*)$/);
+    const title = m ? m[1].trim() : (prevById.get(id)?.title || id);
+    const body = m ? m[2].trim() : raw;
+    if (!body) continue;
+    cards.push({ id, title, body, baseRev: prevById.get(id)?.rev || undefined, kind: prevById.get(id)?.kind || 'shared' });
+  }
+  const res = await fetch(URL + '/api/memory/sync', {
+    method: 'POST', headers, body: JSON.stringify({ cards, device: hostname(), vendor: 'cli' }),
+  });
+  if (!res.ok) throw new Error('Push failed: ' + res.status + ' ' + await res.text());
+  const out = await res.json();
+  console.log('Pushed:', out.applied?.length || 0, 'applied,', out.unchanged?.length || 0, 'unchanged,', out.conflicts?.length || 0, 'conflicts');
+  return out;
+}
+
 const cmd = process.argv[2] || 'pull';
 if (cmd === 'pull') await pull();
+else if (cmd === 'push') await push();
 else if (cmd === 'apply-cli') { await pull(); await applyCli(); }
-else console.log('Usage: node memory-bridge.mjs [pull|apply-cli] (host=' + hostname() + ')');
+else console.log('Usage: node memory-bridge.mjs [pull|push|apply-cli] (host=' + hostname() + ')');
 `;
 }
 
@@ -243,10 +269,31 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
           },
         });
       }
+      if (path === '/api/memory/injection-preview' && method === 'GET') {
+        const projectId = url.searchParams.get('projectId') || null;
+        return sendJson(res, 200, { injection: hub.buildHandoffBriefMeta({ projectId }) });
+      }
       if (path === '/api/memory/cards' && method === 'POST') {
         const resCard = await hub.upsert(await readBody(req), { source: 'owner', actor: 'owner', provider: 'web', device: hub.nodeId });
         broadcastMemory();
         return sendJson(res, 200, { ...resCard, stats: hub.stats() });
+      }
+      const rb = path.match(/^\/api\/memory\/cards\/([a-z0-9][a-z0-9._-]{0,63})\/rollback$/);
+      if (rb && method === 'POST') {
+        const body = await readBody(req);
+        const resCard = await hub.rollback(rb[1], body.version, { actor: 'owner', provider: 'web', device: hub.nodeId });
+        broadcastMemory();
+        return sendJson(res, 200, { ...resCard, stats: hub.stats() });
+      }
+      const cf = path.match(/^\/api\/memory\/conflicts\/([a-z0-9][a-z0-9._-]{0,63})\/resolve$/);
+      if (cf && method === 'POST') {
+        const body = await readBody(req);
+        const resolved = await hub.resolveConflict(cf[1], {
+          mode: body.mode || 'keep_local', mergedBody: body.mergedBody || null,
+          ctx: { actor: 'owner', provider: 'web', device: hub.nodeId },
+        });
+        broadcastMemory();
+        return sendJson(res, 200, { ...resolved, stats: hub.stats() });
       }
       const cm = path.match(/^\/api\/memory\/cards\/([a-z0-9][a-z0-9._-]{0,63})$/);
       if (cm) {
@@ -291,11 +338,15 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     throw new HttpError(404, '接口不存在');
   }
 
-  const handoffBrief = () => {
+  const handoffBriefMeta = (projectId = null) => {
     const m = ui.get()?.memory || {};
-    if (m.enabled === false || m.autoInject === false || m.shareAcrossAgents === false) return '';
-    return hub.buildHandoffBrief();
+    if (m.enabled === false || m.autoInject === false || m.shareAcrossAgents === false) {
+      return { text: '', injectedCards: [], omittedPinned: [], truncatedCards: [], charCount: 0, maxChars: 1700, estTokens: 0 };
+    }
+    return hub.buildHandoffBriefMeta({ projectId });
   };
+
+  const handoffBrief = (_provider = null, projectId = null) => handoffBriefMeta(projectId).text;
 
   const mcpCall = async (name, args = {}, runtimeIdStr = '') => {
     if (!isMemoryEnabled()) throw new MemoryError(403, '所有者已在设置中关闭共享记忆功能');
@@ -323,6 +374,6 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
 
   return {
     externalApi, ownerApi, broadcastMemory, hub, distiller,
-    handoffBrief, mcpCall, summary, stop: () => distiller.stop(),
+    handoffBrief, handoffBriefMeta, mcpCall, summary, stop: () => distiller.stop(),
   };
 }
