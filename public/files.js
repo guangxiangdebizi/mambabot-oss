@@ -21,6 +21,7 @@ const ui = {
   path: $('fp-path'), source: $('fp-source'), download: $('fp-download'), body: $('fp-body'), wide: $('fp-wide'),
   src: $('fp-src'), toc: $('fp-toc'), tocList: $('fp-toc-list'),
   edit: $('fp-edit'), quote: $('fp-quote'), toolsRow: $('fp-tools-row'), searchResults: $('fp-search-results'),
+  newFile: $('fp-new-file'), newDir: $('fp-new-dir'),
 };
 const narrow = window.matchMedia('(max-width: 767px)');
 
@@ -103,6 +104,9 @@ const treeSource = (path) => (st.remote ? remoteSource(st.remote.machineId, st.r
 const fromTree = (src) => (st.remote
   ? src.type === 'remote' && src.machineId === st.remote.machineId && src.root === st.remote.root
   : src.type === 'project');
+// A folder on a remote machine can be changed only where the owner allowed writing (设置 › 远程机器).
+const remoteWritable = (r) => Boolean((hooks.machines?.() || []).find((m) => m.id === r.machineId)?.writable);
+const writable = () => !st.remote || remoteWritable(st.remote);
 
 export function openFiles() {
   hooks.closeOthers?.();
@@ -256,6 +260,8 @@ function renderRoot() {
     }
     ui.src.value = value;
   }
+  if (ui.newFile) ui.newFile.hidden = !writable();
+  if (ui.newDir) ui.newDir.hidden = !writable();
   ui.rootDir.textContent = st.dir ? `‎${st.dir}‎` : '';
   ui.rootDir.title = st.dir;
   const label = st.key && st.key !== 'default' ? `文件：${st.name}` : '文件与阅读器';
@@ -312,7 +318,7 @@ function branch(path, depth) {
       b.append(spacer, icon(kindIcon(e.name), 16), el('span', 'fp-name', e.name), el('span', 'fp-size', fmtSize(e.size)));
       li.append(b);
     }
-    if (!st.remote) {
+    if (writable()) {
       const more = iconButton('more', `“${e.name}”的操作`, 'icon-btn fp-item-more');
       more.dataset.itemPath = rel;
       b.append(more);
@@ -351,7 +357,8 @@ function renderView() {
   asDownload(ui.download, v.src.raw({ download: 1 }), { name: v.file?.name || v.src.name || String(v.src.path || '').split(/[\/]/).pop(), size: v.file?.size });
   ui.source.hidden = !hasSourceToggle(v.file);
   ui.source.textContent = v.showSource ? '预览' : '源码';
-  const canEdit = v.src.type === 'project' && v.file && !v.file.truncated && typeof v.file.text === 'string';
+  const canEdit = (v.src.type === 'project' || (v.src.type === 'remote' && remoteWritable(v.src)))
+    && v.file && !v.file.truncated && typeof v.file.text === 'string';
   if (ui.edit) ui.edit.hidden = !canEdit;
   if (ui.quote) ui.quote.hidden = !v.file;
   ui.body.replaceChildren();
@@ -475,8 +482,9 @@ export function initFiles(h) {
   });
   ui.edit?.addEventListener('click', () => {
     const v = st.view;
-    if (!v || v.src.type !== 'project' || typeof v.file?.text !== 'string') return;
-    openFileEditor({ key: st.key, path: v.src.path, text: v.file.text, mtimeMs: v.file.mtimeMs ?? null });
+    if (!v || !['project', 'remote'].includes(v.src.type) || typeof v.file?.text !== 'string') return;
+    const remote = v.src.type === 'remote' ? { machineId: v.src.machineId, root: v.src.root } : null;
+    openFileEditor({ key: st.key, remote, path: v.src.path, text: v.file.text, mtimeMs: v.file.mtimeMs ?? null, size: v.file.size ?? null });
   });
   ui.quote?.addEventListener('click', () => {
     const v = st.view;
@@ -494,6 +502,7 @@ export function initFiles(h) {
       if (dlg) dlg.onclose = async () => { await prev?.(); if (!resolved) resolve(''); };
     }),
     getState: () => st,
+    remoteWritable,
     openFilePath: (p) => loadView(treeSource(p)),
     reloadTree: () => load({ force: true }),
     reloadCurrentFile: () => (st.view ? loadView(st.view.src) : Promise.resolve()),

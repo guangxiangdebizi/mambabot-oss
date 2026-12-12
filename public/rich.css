@@ -1,0 +1,76 @@
+/* Math (KaTeX), Mermaid diagrams and the PDF reader's outline and search (v0.23). */
+
+/* ---------- math ---------- */
+.md .katex { font-size: 1.1em; }
+.md-math-block { margin: 0 0 14px; overflow-x: auto; overflow-y: hidden; }
+.md-math-block > .md-math, .md-math-ok[data-display] { display: block; }
+.md-math-block .katex-display { margin: .4em 0; }
+/* Source shown until KaTeX has drawn it, and kept when it cannot. */
+.md-math:not(.md-math-ok) { font-family: var(--mono); font-size: .9em; overflow-wrap: anywhere; }
+.md-math-block .md-math:not(.md-math-ok) { white-space: pre-wrap; color: var(--text-2); padding: 6px 0; }
+.md-math-bad { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; }
+.md-copy-box { position: fixed; left: -10000px; top: 0; width: 600px; white-space: pre-wrap; }
+
+/* ---------- mermaid ---------- */
+.md-mermaid .code-bar { justify-content: flex-start; gap: 6px; }
+.md-mermaid .code-lang { margin-right: auto; }
+.mermaid-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface-2); }
+.mermaid-seg[hidden] { display: none; }
+.mermaid-tab {
+  min-height: 32px; min-width: 44px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text-2); font-size: 12.5px; cursor: pointer;
+}
+.mermaid-tab[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+.mermaid-note { color: var(--warn); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mermaid-fig { display: none; padding: 14px; overflow-x: auto; text-align: center; background: var(--bg); }
+.md-mermaid[data-show="diagram"] .mermaid-fig { display: block; }
+.md-mermaid[data-show="diagram"] > pre { display: none; }
+.mermaid-zoom { display: inline-block; max-width: 100%; vertical-align: top; cursor: zoom-in; }
+.mermaid-zoom img { display: block; max-width: 100%; height: auto; }
+.mermaid-host { position: fixed; left: -10000px; top: 0; width: 1000px; height: 800px; border: 0; visibility: hidden; pointer-events: none; }
+#viewer-img[src^="blob:"] { background: #fff; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) #viewer-img[src^="blob:"] { background: #1c1c1c; } }
+:root[data-theme="dark"] #viewer-img[src^="blob:"] { background: #1c1c1c; }
+
+/* ---------- PDF: bar, outline, search ---------- */
+.pdf-head { position: sticky; top: 0; z-index: 3; }
+.pdf-bar { gap: 2px; padding-left: 8px; }
+.pdf-page { display: inline-flex; align-items: center; gap: 4px; margin: 0 2px; }
+.pdf-page-input {
+  min-width: 40px; height: 32px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 14px; text-align: center;
+}
+.pdf-page-input:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
+.pdf-page-total { font-size: 13px; color: var(--text-2); }
+.pdf-toc-btn { min-height: 32px; }
+.pdf-zoom, .pdf-find-btn, .pdf-find-step { min-width: 32px; min-height: 32px; }
+.pdf-find-btn[aria-expanded="true"], .pdf-toc-btn[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.pdf-zoom-text { min-height: 32px; min-width: 3.4em; padding: 0 6px; font-size: 13px; color: var(--text-2); }
+.pdf-find {
+  display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.pdf-find[hidden] { display: none; }
+.pdf-find-input {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--bg); color: var(--text); font: inherit; font-size: 14px;
+}
+.pdf-find-count { min-width: 3.5em; text-align: center; font-size: 13px; color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pdf-find-step:disabled { opacity: .35; cursor: default; }
+.pdf-toc {
+  position: absolute; top: calc(100% + 4px); left: 8px; width: min(380px, calc(100% - 16px)); max-height: min(60vh, 480px);
+  overflow-y: auto; overscroll-behavior: contain; padding: 4px 0; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); box-shadow: var(--shadow);
+}
+.pdf-toc[hidden] { display: none; }
+.pdf-toc-items { list-style: none; margin: 0; padding: 0; }
+.pdf-toc-item {
+  display: block; width: 100%; min-height: 36px; padding: 6px 12px; border: 0; background: none; color: var(--text);
+  font-size: 13.5px; line-height: 1.4; text-align: left; cursor: pointer; overflow-wrap: anywhere;
+}
+.pdf-toc-item:hover, .pdf-toc-item:focus-visible { background: var(--hover); }
+.pdf-toc-item[aria-current="true"] { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
+.pdf-toc-item:disabled { color: var(--text-3); cursor: default; }
+.textLayer .pdf-hit { position: static; border-radius: 2px; background: rgb(255 196 0 / .45); }
+.textLayer .pdf-hit.current { background: rgb(255 110 0 / .55); box-shadow: 0 0 0 1px rgb(255 110 0 / .9); }
+/* Phones: typing in a field under 16px makes iOS zoom the page. */
+@media (pointer: coarse) { .pdf-page-input, .pdf-find-input { font-size: 16px; } }

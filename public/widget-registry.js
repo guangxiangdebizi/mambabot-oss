@@ -38,10 +38,11 @@ const ALL = [...SLOT_IDS];
 export const WIDGET_DEFS = [
   { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'file', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['附件', '图片', '文件', 'upload'] },
   { id: 'slash', label: '插入指令 (/)', short: '指令', icon: 'slash', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['斜杠', '命令', 'slash'] },
-  { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', submenu: true, allowedSlots: ALL, slash: ['perm'], keywords: ['权限', '放行', '自动判断', 'permission'] },
+  { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', allowedSlots: ALL, slash: ['perm'], keywords: ['权限', '放行', '自动判断', 'permission'] },
   { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', allowedSlots: ALL, slash: ['status', 'context'], keywords: ['上下文', 'token', '花费', '窗口', 'context'] },
   { id: 'compact', label: '压缩上下文', short: '压缩', icon: 'collapse', category: 'composer', displayKind: 'action', runtimeFeature: 'compact', supportsRule: true, defaultWhen: 'conditional', defaultConditions: [{ fact: 'context_pct', op: '>=', value: 75 }, { fact: 'can_compact', op: '==', value: true }], allowedSlots: ALL, slash: ['compact'], keywords: ['压缩', '释放上下文', 'compact'] },
   { id: 'model', label: '模型与推理强度', short: '模型', icon: 'sliders', category: 'composer', displayKind: 'state', allowedSlots: ALL, slash: ['model'], keywords: ['切换模型', '服务', 'model'] },
+  { id: 'voice', label: '语音输入', short: '语音', icon: 'mic', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['语音', '说话', '麦克风', 'voice', 'mic'] },
   { id: 'files', label: '文件与阅读器', short: '文件', icon: 'folder', category: 'panel', displayKind: 'action', module: 'files', allowedSlots: ALL, slash: ['files'], keywords: ['目录', '阅读器', 'files'] },
   { id: 'terminal', label: '终端面板', short: '终端', icon: 'terminal', category: 'panel', displayKind: 'action', module: 'terminal', allowedSlots: ALL, slash: ['terminal', 'term'], keywords: ['命令行', 'pty', 'bash', 'terminal'] },
   { id: 'browser', label: '云端浏览器', short: '浏览器', icon: 'globe', category: 'panel', displayKind: 'action', module: 'browser', requires: 'browser', allowedSlots: ALL, slash: ['browser'], keywords: ['接管', '网页', 'browser'] },
@@ -60,48 +61,50 @@ export const WIDGET_DEFS = [
 
 export const WIDGET_MAP = Object.fromEntries(WIDGET_DEFS.map((w) => [w.id, w]));
 
-const it = (id) => ({ id });
+const it = (id, extra) => (extra ? { id, ...extra } : { id });
+// Each widget has one place per preset and surface: Settings and plan usage are reached from the
+// sidebar's 设置 row (not the + menu), panels from the top-right menu, and 旁路提问 from the + menu.
 export const DEFAULT_LAYOUTS = {
   simple: {
     desktop: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files')],
     },
     touch: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files')],
     },
   },
   standard: {
     desktop: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
-      topbar_menu: [it('files'), it('terminal'), it('browser'), it('side')],
+      topbar_menu: [it('files'), it('terminal'), it('browser')],
     },
     touch: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
-      topbar_menu: [it('files'), it('terminal'), it('browser'), it('side')],
+      topbar_menu: [it('files'), it('terminal'), it('browser')],
     },
   },
   pro: {
     desktop: {
-      composer_bar: [it('perm'), it('context'), it('compact')],
-      composer_plus: [it('upload'), it('slash'), it('git'), it('workbench'), it('usage'), it('settings')],
+      composer_bar: [it('perm'), it('context'), it('compact'), it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash')],
       topbar_tools: [it('files'), it('terminal'), it('browser'), it('side'), it('notify')],
       topbar_menu: [it('git'), it('tasks'), it('monitor')],
     },
     touch: {
-      composer_bar: [it('context')],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('compact'), it('git'), it('side'), it('usage'), it('settings')],
+      composer_bar: [it('context'), it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('compact'), it('side')],
       topbar_tools: [it('notify')],
-      topbar_menu: [it('files'), it('terminal'), it('browser'), it('side'), it('git')],
+      topbar_menu: [it('files'), it('terminal'), it('browser'), it('git')],
     },
   },
 };

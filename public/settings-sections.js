@@ -3,6 +3,7 @@
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { whenInZone as when } from './tasks.js';
+import { cliSettingsLink } from './cli-settings.js';
 
 const NOTIFY_KEY = 'aw.notify';
 const PER_RUN_MB = 400;
@@ -56,31 +57,33 @@ function linkBtn(text, cls, onClick) {
 
 /* ---------------- AI providers & default Claude accounts ---------------- */
 
-export function providersSection(section, h) {
+export function providersSection(section, h, nav = null) {
   const slot = el('div', 'set-slot');
+  // A CLI installed from 可以安装的 AI 服务 shows up here at once.
+  const onInstalled = () => { if (slot.isConnected) load(); else document.removeEventListener('mb-cli-installed', onInstalled); };
+  document.addEventListener('mb-cli-installed', onInstalled);
   const load = async () => {
     const frag = document.createDocumentFragment();
     try {
-      const { providers, active } = await h.api('/api/providers');
-      if (providers.length > 1) {
-        const sec = section('新对话默认的 AI 服务');
-        const group = el('div', 'perm-list');
-        group.setAttribute('role', 'radiogroup');
-        group.setAttribute('aria-label', 'AI 服务与账号');
+      const { providers } = await h.api('/api/providers');
+      if (providers.length) {
+        // A readout, not a second switch: which service new conversations use is chosen in the
+        // model picker at the top of the chat, the one place that also picks the model.
+        const sec = section(providers.length > 1 ? '已接入的 AI 服务' : '当前 AI 服务');
+        const list = el('div', 'perm-list');
         for (const p of providers) {
           const item = el('div', 'set-radio-item');
-          const opt = el('label', 'perm-opt');
-          const input = el('input');
-          input.type = 'radio'; input.name = 'ai-provider'; input.value = p.id; input.checked = p.active;
-          input.disabled = p.remote ? !p.remote.available && !p.active : Boolean(p.availability && !['ready', 'unknown'].includes(p.availability.state));
-          input.dataset.available = String(!input.disabled);
+          const row = el('div', `perm-opt set-provider${p.active ? ' is-default' : ''}`);
           const text = el('span', 'perm-text');
           const desc = p.remote && !p.remote.available ? p.remote.message || '暂不可用' : p.email || '本机已登录账号';
-          text.append(el('span', 'perm-label', p.name), el('span', 'perm-desc', desc));
+          const name = el('span', 'perm-label', p.name);
+          if (p.active && providers.length > 1) name.append(el('span', 'set-default-tag', '新对话默认'));
+          text.append(name, el('span', 'perm-desc', desc));
           // Its CLI's version, kept current by MambaBot (cli-updater.js): 「Codex 0.177.3 · 最新」.
           if (p.cli?.text) text.append(el('span', `perm-desc set-cli-line${p.cli.state === 'error' ? ' is-warn' : ''}`, p.cli.text));
-          opt.append(input, text);
-          item.append(opt);
+          row.append(text);
+          item.append(row);
+          const cli = cliSettingsLink(p.id, nav);
           if (p.availability) {
             const meta = el('div', 'set-radio-meta');
             const st = el('span', 'sheet-muted', p.availability.message);
@@ -103,37 +106,23 @@ export function providersSection(section, h) {
             web.href = p.webUrl; web.target = '_blank'; web.rel = 'noopener noreferrer';
             const acts = el('div', 'set-radio-acts');
             acts.append(check, web);
+            if (cli) acts.append(cli);
             meta.append(st, acts);
             item.append(meta);
+          } else if (cli) {
+            const meta = el('div', 'set-radio-meta set-radio-meta-end');
+            meta.append(cli);
+            item.append(meta);
           }
-          input.addEventListener('change', async () => {
-            if (!input.checked) return;
-            group.querySelectorAll('input').forEach((x) => { x.disabled = true; });
-            try {
-              const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: p.machine ? { runtime: p.id } : { provider: p.id } });
-              h.setPrefs?.(prefs);
-              await h.reloadModels?.();
-              h.toast?.(`新对话将默认使用 ${p.name}；已有对话和定时任务不变`);
-              load();
-            } catch (err) {
-              input.checked = false;
-              const old = group.querySelector(`input[value="${CSS.escape(active)}"]`);
-              if (old) old.checked = true;
-              group.querySelectorAll('input').forEach((x) => { x.disabled = x.dataset.available !== 'true'; });
-              if (err.status !== 401) h.toast?.(err.message);
-            }
-          });
-          group.append(item);
+          list.append(item);
         }
-        sec.append(group, el('p', 'sheet-muted', '仅决定新对话默认服务；已有对话与定时任务不受影响。'));
-        frag.append(sec);
-      } else if (providers.length === 1) {
-        const only = providers[0];
-        const sec = section('当前 AI 服务');
-        const dl = el('dl', 'kv');
-        dl.append(el('dt', '', '服务'), el('dd', '', only.name));
-        if (only.email) dl.append(el('dt', '', '当前账号'), el('dd', '', only.email));
-        sec.append(dl, el('p', 'sheet-muted', '实时额度与剩余重置时间可在侧栏左下角账户菜单 ›「额度与用量」中查看。'));
+        sec.append(list);
+        if (providers.length > 1) {
+          const foot = el('p', 'sheet-muted set-provider-foot');
+          foot.append(document.createTextNode('新对话默认用哪个服务，在对话顶部的模型选择器里切换。'));
+          if (h.openModelPop) foot.append(linkBtn('去切换 →', 'link-btn', () => h.openModelPop()));
+          sec.append(foot);
+        }
         frag.append(sec);
       }
     } catch { /* older servers */ }

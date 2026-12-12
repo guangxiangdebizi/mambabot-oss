@@ -1,0 +1,224 @@
+// What a branch takes along when it continues on another service, account or computer: the
+// visible text of each turn, a few lines on the tools each reply ran (commands with their exit
+// status, files changed, the last lines of an error) and the newest images, all within a fixed
+// budget. Turns are kept newest first, so a long branch loses its oldest turns, never its latest.
+
+import { readFile } from 'node:fs/promises';
+import { pathTo } from './store.js';
+import { idOfRuntime } from './runtimes.js';
+
+/** Characters of carried history (text, tool notes and image captions together). */
+export const CARRY_BUDGET = 120000;
+/** Newest images carried along, and their total size. */
+export const CARRY_IMAGES = 4;
+export const CARRY_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_MAX = 5 * 1024 * 1024; // what uploads.js sends inline at all
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const TOOLS_PER_TURN = 900;
+const LINE_MAX = 160;
+const TAIL_LINES = 3;
+const FILES_MAX = 8;
+const CAPTION_MAX = 80;
+const SEP = '\n\n';
+
+const COMMAND_TOOLS = new Set(['Bash', 'commandExecution']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'fileChange']);
+
+const oneLine = (s, n = LINE_MAX) => {
+  const str = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return str.length > n ? `${str.slice(0, n - 1)}…` : str;
+};
+
+/** The head and tail of an overlong message, `n` characters in all. */
+function clipMiddle(s, n) {
+  if (s.length <= n) return s;
+  if (n < 40) return s.slice(0, Math.max(0, n));
+  const mark = '\n…（中间省略）…\n';
+  const half = Math.floor((n - mark.length) / 2);
+  return `${s.slice(0, half)}${mark}${s.slice(s.length - (n - mark.length - half))}`;
+}
+
+const tailLines = (out) => String(out || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-TAIL_LINES).map((l) => oneLine(l));
+
+function exitOf(part) {
+  if (Number.isInteger(part.exitCode)) return part.exitCode;
+  const m = String(part.output || '').slice(0, 300).match(/\bexit code:?\s*(-?\d+)/i);
+  return m ? Number(m[1]) : null;
+}
+
+function commandOf(part) {
+  const fromDetail = part.name === 'Bash' && part.detail && !String(part.detail).startsWith('{') ? String(part.detail).split('\n')[0] : '';
+  return oneLine(fromDetail || part.summary || part.name, 120);
+}
+
+function filesOf(part) {
+  if (part.name === 'fileChange') {
+    const found = [...String(part.detail || '').matchAll(/"path"\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+    return found.length ? found : [];
+  }
+  const path = part.diff?.filePath || part.summary || '';
+  return path ? [path] : [];
+}
+
+/** A few lines on the tools of one reply; `count` is how many tool calls they describe. */
+export function toolNotes(parts = []) {
+  const lines = [];
+  const files = [];
+  let count = 0;
+  let others = 0;
+  for (const p of parts) {
+    if (p?.type !== 'tool') continue;
+    if (COMMAND_TOOLS.has(p.name)) {
+      const code = exitOf(p);
+      const how = p.state === 'running' || p.state === 'pending' ? '未完成'
+        : p.state === 'error' ? `失败${code !== null && code !== 0 ? `（退出码 ${code}）` : ''}`
+          : code ? `退出码 ${code}` : '成功';
+      lines.push(`- 运行 ${commandOf(p)}：${how}`);
+      if (p.state === 'error' || code) for (const l of tailLines(p.output)) lines.push(`  …${l}`);
+      count += 1;
+    } else if (EDIT_TOOLS.has(p.name)) {
+      for (const f of filesOf(p)) if (!files.includes(f)) files.push(f);
+      count += 1;
+      if (p.state === 'error') lines.push(`- 改动 ${oneLine(filesOf(p)[0] || p.name, 120)} 失败${tailLines(p.output).length ? `：${tailLines(p.output).at(-1)}` : ''}`);
+    } else if (p.state === 'error') {
+      lines.push(`- ${oneLine(p.name, 60)}${p.summary ? ` ${oneLine(p.summary, 80)}` : ''} 出错${tailLines(p.output).length ? `：${tailLines(p.output).at(-1)}` : ''}`);
+      count += 1;
+    } else {
+      others += 1;
+    }
+  }
+  if (files.length) {
+    const shown = files.slice(0, FILES_MAX).map((f) => oneLine(f, 100));
+    lines.push(`- 改动文件：${shown.join('、')}${files.length > FILES_MAX ? ` 等 ${files.length} 个` : ''}`);
+  }
+  if (others && lines.length) lines.push(`- 另有 ${others} 次读取、搜索等操作`);
+  if (!lines.length) return { text: '', count: 0 };
+  let text = `[本轮工具]\n${lines.join('\n')}`;
+  if (text.length > TOOLS_PER_TURN) text = `${text.slice(0, TOOLS_PER_TURN - 1)}…`;
+  return { text, count };
+}
+
+function imagesOf(m) {
+  const out = [];
+  for (const a of m.attachments || []) if (a?.image || IMAGE_TYPES.has(a?.type)) out.push(a);
+  for (const p of m.parts || []) if (p?.type === 'file' && (p.attachment?.image || IMAGE_TYPES.has(p.attachment?.type))) out.push(p.attachment);
+  return out.filter((a) => a?.id && (a.size || 0) <= IMAGE_MAX);
+}
+
+/** Id of the runtime that wrote a reply. */
+export const runtimeOfReply = (m) => (m ? idOfRuntime({ provider: m.provider || 'claude', account: m.account ?? null, machine: m.machine ?? null }) : null);
+
+/**
+ * The branch up to `parentId` within `budget` characters: { text, turns, tools, images, omitted,
+ * from }. `images` are the newest image attachments of the carried turns (metadata only, newest
+ * first); `from` is the runtime of the branch's last reply.
+ */
+export function carryContext(conv, parentId, { budget = CARRY_BUDGET, maxImages = CARRY_IMAGES, imageBytes = CARRY_IMAGE_BYTES } = {}) {
+  const full = pathTo(conv, parentId);
+  let startIdx = 0;
+  let compact = '';
+  for (let i = full.length - 1; i >= 0; i--) {
+    const m = full[i];
+    if (m.role !== 'assistant') continue;
+    const cp = (m.parts || []).find((p) => p.type === 'compact' && p.state === 'done' && p.summary);
+    if (cp) {
+      startIdx = i + 1;
+      compact = `[已压缩的前序对话摘要]\n${cp.summary}`;
+      break;
+    }
+  }
+  const items = full.slice(startIdx).map((m) => {
+    const text = (m.parts || []).filter((p) => p.type === 'text' || p.type === 'followup').map((p) => p.text || '').join('\n');
+    const files = (m.attachments || []).map((f) => f.name).join(', ');
+    const cut = m.role === 'assistant' && (m.status === 'stopped' || m.status === 'interrupted')
+      ? (text ? '\n[上一条回复在此处被用户打断]' : '[上一条回复在输出文字前被用户打断]')
+      : '';
+    return { m, text: `${m.role}: ${text}${cut}${files ? `\n附件：${files}` : ''}`, notes: m.role === 'assistant' ? toolNotes(m.parts) : null };
+  });
+  if (compact) items.unshift({ m: null, text: compact, notes: null });
+  const from = runtimeOfReply(full.filter((m) => m.role === 'assistant').at(-1));
+  if (!items.length || budget <= 0) return { text: '', turns: 0, tools: 0, images: [], omitted: 0, from };
+
+  // Visible text first, newest to oldest, until the budget runs out; then the tool notes.
+  const reserve = Math.min(60, Math.floor(budget / 4));
+  let left = budget - reserve;
+  const kept = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    const cost = items[i].text.length + (kept.length ? SEP.length : 0);
+    if (cost <= left) { kept.unshift({ ...items[i], body: items[i].text }); left -= cost; continue; }
+    if (!kept.length) { kept.unshift({ ...items[i], body: clipMiddle(items[i].text, left) }); left = 0; }
+    break;
+  }
+  const omitted = items.length - kept.length;
+  left += reserve;
+  const omitNote = omitted ? `[更早的 ${omitted} 条消息超出交接长度，未带上]` : '';
+  if (omitNote) left -= omitNote.length + SEP.length;
+  let tools = 0;
+  for (let i = kept.length - 1; i >= 0; i--) {
+    const n = kept[i].notes;
+    if (!n?.text || n.text.length + 1 > left) continue;
+    kept[i].body += `\n${n.text}`;
+    left -= n.text.length + 1;
+    tools += n.count;
+  }
+  let text = [omitNote, ...kept.map((k) => k.body)].filter(Boolean).join(SEP);
+  if (text.length > budget) text = text.slice(0, budget);
+
+  const images = [];
+  let bytes = 0;
+  for (let i = kept.length - 1; i >= 0 && images.length < maxImages; i--) {
+    if (!kept[i].m) continue;
+    for (const a of imagesOf(kept[i].m).reverse()) {
+      if (images.length >= maxImages || images.some((x) => x.id === a.id)) continue;
+      if (bytes + (a.size || 0) > imageBytes) continue;
+      bytes += a.size || 0;
+      images.push({ id: a.id, name: a.name, type: a.type, size: a.size || 0, role: kept[i].m.role });
+    }
+  }
+  return { text, turns: kept.filter((k) => k.m?.role === 'user').length, tools, images, omitted, from };
+}
+
+/** The branch's visible history as text, within the budget (see carryContext). */
+export const historyText = (conv, parentId, opts) => carryContext(conv, parentId, opts).text;
+
+/** Claude-style image blocks for carried images whose files are still there. */
+export async function carryImages(images, uploads) {
+  const out = [];
+  if (!uploads) return out;
+  for (const img of images) {
+    const u = uploads.get(img.id);
+    if (!u || !IMAGE_TYPES.has(u.type)) continue;
+    try {
+      const data = (await readFile(u.path)).toString('base64');
+      out.push({ img, block: { type: 'image', source: { type: 'base64', media_type: u.type, data } } });
+    } catch { /* the file is gone: carry the rest */ }
+  }
+  return out;
+}
+
+/**
+ * The opening of the first message on the new service: `header`, the carried history, the newest
+ * images (each with a one-line caption), then 当前消息：. Claude content blocks: Codex and ACP
+ * convert them with codexInput / acpContent. `part` is the marker shown at the switch point (only
+ * when the service, account or computer changes). Null when the branch has nothing to carry.
+ */
+export async function carryOver(conv, parentId, { uploads = null, header, to, toName, budget = CARRY_BUDGET, maxImages = CARRY_IMAGES } = {}) {
+  const ctx = carryContext(conv, parentId, { budget: Math.max(0, budget - maxImages * CAPTION_MAX), maxImages });
+  if (!ctx.text) return null;
+  const pics = await carryImages(ctx.images, uploads);
+  const blocks = [];
+  if (!pics.length) blocks.push({ type: 'text', text: `${header}\n${ctx.text}\n\n当前消息：` });
+  else {
+    blocks.push({ type: 'text', text: `${header}\n${ctx.text}` });
+    for (const { img, block } of pics.reverse()) {
+      blocks.push({ type: 'text', text: oneLine(`[随交接附上的图片：${img.name || '图片'}（${img.role === 'user' ? '所有者上传' : '回复中展示'}）]`, CAPTION_MAX) }, block);
+    }
+    blocks.push({ type: 'text', text: '当前消息：' });
+  }
+  const toId = idOfRuntime(to);
+  const part = ctx.from && ctx.from !== toId ? {
+    type: 'carry', from: ctx.from, to: toId, toName: toName || null,
+    turns: ctx.turns, tools: ctx.tools, images: pics.length, chars: ctx.text.length, omitted: ctx.omitted,
+  } : null;
+  return { blocks, part, ctx };
+}

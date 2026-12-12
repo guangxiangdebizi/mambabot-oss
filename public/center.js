@@ -321,7 +321,7 @@ function renderMobileDirectory(mods, f) {
   }
   const wrap = el('div', 'dd-view uc-dir-view');
   if (groups.length) wrap.append(...groups);
-  else wrap.append(el('p', 'sheet-muted uc-loading', '工作台模块已全部关闭，可在「设置 › 外观与布局」中重新开启。'));
+  else wrap.append(el('p', 'sheet-muted uc-loading', '工作台模块已全部关闭，可在「设置 › 外观与布局 › 布局密度与功能模块」中重新开启。'));
   dir.replaceChildren(wrap);
 }
 

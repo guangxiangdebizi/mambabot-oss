@@ -1,0 +1,44 @@
+/* 额度用完时自动换用 (failover.js): the card at the top of a reply that moved, and the chain editor in Settings. */
+.fo-card {
+  display: flex; align-items: flex-start; gap: 10px; margin: 2px 0 12px; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 14px; line-height: 1.5; min-width: 0;
+}
+.fo-card-ico {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.fo-card-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-top: 2px; }
+.fo-card-title { color: var(--text); }
+.fo-card-detail { color: var(--text-3); font-size: 12.5px; overflow-wrap: anywhere; }
+
+.fo-page { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.fo-page.is-busy { opacity: .7; pointer-events: none; }
+.fo-list {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; min-width: 0;
+  border: 1px solid var(--border-subtle, var(--border)); border-radius: 14px; background: var(--surface-2); overflow: hidden;
+}
+.fo-item { padding: 8px 6px 12px 12px; border-bottom: 1px solid var(--border-subtle, var(--border)); min-width: 0; }
+.fo-item:last-child { border-bottom: 0; }
+.fo-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fo-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fo-num {
+  flex: none; width: 22px; height: 22px; border-radius: 999px; display: grid; place-items: center;
+  font-size: 12px; font-weight: 600; background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
+}
+.fo-name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fo-tag { flex: none; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
+.fo-acts { flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.fo-acts .icon-btn { width: 36px; height: 36px; }
+.fo-pick { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; padding: 0 6px 0 30px; }
+.fo-select {
+  min-height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border-strong);
+  background: var(--bg); color: var(--text); min-width: 0; max-width: 100%;
+}
+.fo-pick .fo-select { flex: 1 1 160px; }
+.fo-pick .fo-effort { flex: 0 1 120px; }
+.fo-empty { padding: 14px 12px; color: var(--text-3); font-size: 14px; }
+.fo-add { width: 100%; min-height: 44px; border-style: dashed; color: var(--text-2); background: transparent; cursor: pointer; }
+@media (max-width: 480px) {
+  .fo-pick { padding-left: 0; }
+}

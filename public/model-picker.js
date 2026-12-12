@@ -6,7 +6,8 @@ import { el } from './dom.js';
 import { isConnectionError, reportLost, whenOnline } from './live.js';
 import { setLifecycle, setServerFeatures, setUiConfig } from './ui-prefs.js';
 import { setVersionState } from './version.js';
-import { renderAccountTrigger } from './account-menu.js';
+import { renderAccountTrigger } from './sidebar-footer.js';
+import { getCachedUsageGlance, onUsageCacheChange, prefetchGlances } from './usage.js';
 import { PERM_LABEL, PERM_SHORT, setWidgetState } from './widget-registry.js';
 import { setContextMeter } from './context-meter.js';
 
@@ -28,6 +29,7 @@ let prefsBound = false;
 
 export function initModelPicker(hooks) {
   h = hooks;
+  onUsageCacheChange(() => { if (!h.ui.modelPop.hidden) renderModelPop(); });
   if (!prefsBound) {
     prefsBound = true;
     window.addEventListener('mambabot:prefs', (e) => {
@@ -156,7 +158,7 @@ export function updatePermChip() {
     shortBadge: PERM_SHORT[mode] || mode,
     badgeTone: mode === 'bypassPermissions' ? 'danger' : '',
     dot: mode === 'bypassPermissions' ? 'danger' : 'none',
-    tip: `权限模式：${PERM_LABEL[mode] || mode}（点击切换）`,
+    tip: `权限模式：${PERM_LABEL[mode] || mode}（点击到设置里修改）`,
   });
 }
 
@@ -216,6 +218,7 @@ export function renderModelPop() {
     return b;
   };
   ui.runtimeBox.hidden = state.runtimes.length < 2;
+  if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available).map((r) => r.id));
   ui.runtimeList.replaceChildren(...state.runtimes.map((r) => {
     const b = el('button', 'model-opt');
     b.type = 'button';
@@ -226,7 +229,13 @@ export function renderModelPop() {
     const text = el('span', 'model-opt-text');
     text.append(el('span', 'model-opt-name', r.name));
     const desc = !r.available ? r.message : r.detail;
-    if (desc) text.append(el('span', 'model-opt-desc', desc));
+    // How much of the plan is left, where the owner picks a service (read lazily, see usage.js).
+    const glance = r.available ? getCachedUsageGlance(r.id) : null;
+    if (desc || glance) {
+      const d = el('span', 'model-opt-desc', desc || '');
+      if (glance) d.append(el('span', `model-opt-quota${glance.level === 'ok' ? '' : ` is-${glance.level}`}`, `${desc ? ' · ' : ''}额度${glance.label}`));
+      text.append(d);
+    }
     const check = el('span', 'model-opt-check');
     check.append(icon('check', 18));
     b.append(text, check);

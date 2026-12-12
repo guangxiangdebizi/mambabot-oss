@@ -9,12 +9,14 @@ import { readSshHosts } from './ssh-config.js';
 import { AccountService } from './account.js';
 import { isClaudeAuthenticated } from './claude-accounts.js';
 import { CodexService } from './codex.js';
+import { GeminiService } from './gemini.js';
 import { normalizeModels } from './models.js';
 import { launcherCommand, launcherInput } from './remote-launcher.js';
 import { DurableChild, HOST_VERSION, HostConnection } from './run-link.js';
+import { REMOTE_BIN, REMOTE_PROVIDERS } from './runtimes.js';
 
 // Remote runtimes (跨电脑运行): a reply can run on one of the owner's own computers instead of
-// this server, so the Claude Code / Codex logged in THERE does the work (its plan limits, its
+// this server, so the Claude Code / Codex / Antigravity logged in THERE does the work (its plan limits, its
 // files, its tools). The page still talks to this server; this server reaches the computer with
 // an SSH alias that already exists in ~/.ssh/config and relays the CLI's JSON stream both ways.
 //
@@ -26,14 +28,17 @@ import { DurableChild, HOST_VERSION, HostConnection } from './run-link.js';
 //
 // Which computers take part is the owner's choice (设备监控 → 接入 AI); which CLIs each offers is
 // found out by a probe (launcher `probe` mode): the CLIs on PATH (or npm's shims) and versions.
+// Services are named as here (`claude`, `codex`, `gemini`); the command there is REMOTE_BIN's.
 
-export const REMOTE_TOOLS = ['claude', 'codex'];
-export const TOOL_NAME = { claude: 'Claude', codex: 'Codex' };
+export const REMOTE_TOOLS = REMOTE_PROVIDERS;
+export const TOOL_NAME = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity' };
+const CLI_NAME = { claude: 'Claude Code', codex: 'Codex', gemini: 'Antigravity' };
 // What the page offers for a service on another computer: no /btw (a second process there) and
 // no live Claude context probe (it reads this server's session files).
 export const REMOTE_FEATURES = {
   claude: { compact: true, btw: false, context: false, commands: true },
   codex: { compact: true, btw: false, context: true, commands: false },
+  gemini: { compact: true, btw: false, context: true, commands: false },
 };
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROBE_TIMEOUT_MS = 60 * 1000;
@@ -46,13 +51,15 @@ const MAX_HOSTS = 20;
  * A reply that failed for a reason of that computer's account (logged out, no balance, plan
  * limit reached): the service there cannot take replies for now, whatever its CLI says at start-up.
  */
-export const ACCOUNT_FAILURE = /Failed to authenticate|Insufficient (account )?balance|credit balance|invalid api key|not logged in|unauthorized|usage limit|limit reached|out of credits|quota|API Error: 40[123]/i;
+export const ACCOUNT_FAILURE = /Failed to authenticate|Insufficient (account )?balance|credit balance|invalid api key|not logged in|unauthorized|usage limit|limit reached|hit your (?:\w+ )?limit|out of credits|quota|API Error: 40[123]/i;
 const FAILURE_HOLD_MS = 5 * 60 * 1000;
 
 /** Tool versions as the CLIs print them: `2.1.337 (Claude Code)`, `codex-cli 0.169.0`. */
 export const shortVersion = (v) => (String(v || '').match(/\d+\.\d+\.\d+[\w.-]*/) || [''])[0];
 
 const PLATFORM_OS = { win32: 'windows', linux: 'linux', darwin: 'macos', freebsd: 'linux' };
+/** Added to a remote `agy`'s environment: no update of itself while it serves a reply. */
+const AGY_ENV = { NO_COLOR: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1' };
 
 export class RemoteHosts {
   constructor(cfg, log = console, { spawnImpl = spawn } = {}) {
@@ -66,6 +73,8 @@ export class RemoteHosts {
     this.items = [];
     this.status = new Map(); // host → { at, online, error, os, home, hostname, tools, probing }
     this.onChange = null;
+    // This server's port, which a remote run's tunnel leads to (server.js knows the one in use).
+    this.tunnelPort = () => cfg.port;
   }
 
   async load() {
@@ -96,7 +105,7 @@ export class RemoteHosts {
     return {
       host: h.host, name: h.name, online: s.online ?? null, error: s.error || '', os: s.os || null,
       hostname: s.hostname || null, probing: Boolean(s.probing), checkedAt: s.at ? new Date(s.at).toISOString() : null,
-      tools: Object.fromEntries(REMOTE_TOOLS.map((t) => [t, s.tools?.[t] ? { version: shortVersion(s.tools[t].version), ok: s.tools[t].ok } : null])),
+      tools: Object.fromEntries(REMOTE_TOOLS.map((t) => [t, s.tools?.[t] ? { name: CLI_NAME[t], version: shortVersion(s.tools[t].version), ok: s.tools[t].ok } : null])),
     };
   }
 
@@ -156,7 +165,7 @@ export class RemoteHosts {
     });
     this.giveWay(host, child);
     child.stdin.on('error', () => {});
-    child.stdin.write(launcherInput({ mode: 'run', bin: tool, args, cwd: cwd || '', setEnv: env, unset }));
+    child.stdin.write(launcherInput({ mode: 'run', bin: REMOTE_BIN[tool] || tool, args, cwd: cwd || '', setEnv: env, unset }));
     return child;
   }
 
@@ -202,22 +211,25 @@ export class RemoteHosts {
 
   /** Attaches to a reply already running on `host` (after this server restarted). */
   attach(host, { id, version, from, ...rest }) {
-    return new DurableChild({ id, link: this.link(host, version), from, timing: this.cfg.runLinkTiming, ...rest });
+    return new DurableChild({ id, link: this.link(host, version), from, timing: this.cfg.runLinkTiming, tunnel: () => this.tunnelPort(), ...rest });
   }
 
   /**
    * A spawn function with the `(bin, args, opts)` shape the CLI wrappers use, bound to one tool.
    * `dropPrefix`: this server's own command prefix (claudePrefixArgs), removed when present.
-   * `durable`: the process survives a lost connection (see link).
+   * `durable`: the process survives a lost connection (see link) and has a tunnel back to this
+   * server (run-host.cjs), which its MCP servers go through. `opts.setEnv` adds to `env`.
    */
   spawner(host, tool, { dropPrefix = [], durable = false, ...extra } = {}) {
     return (_bin, args, opts = {}) => {
       const own = dropPrefix.length && dropPrefix.every((x, i) => args[i] === x) ? args.slice(dropPrefix.length) : args;
       const cwd = opts.remoteCwd ?? extra.cwd ?? '';
-      if (!durable) return this.spawn(host, tool, own, { ...extra, cwd, stdio: opts.stdio });
+      const env = { ...(tool === 'gemini' ? AGY_ENV : {}), ...(extra.env || {}), ...(opts.setEnv || {}) };
+      if (!durable) return this.spawn(host, tool, own, { ...extra, env, cwd, stdio: opts.stdio });
       return new DurableChild({
         id: opts.runId || randomUUID(), link: this.link(host), autoAck: opts.autoAck, timing: this.cfg.runLinkTiming,
-        spec: { bin: tool, args: own, cwd, setEnv: extra.env || {}, unset: extra.unset || [] },
+        tunnel: () => this.tunnelPort(),
+        spec: { bin: REMOTE_BIN[tool] || tool, args: own, cwd, setEnv: env, unset: extra.unset || [], tunnel: true },
       });
     };
   }
@@ -255,10 +267,12 @@ export class RemoteHosts {
       }
       lanes.copy(host, child, bytes);
       let stderr = '';
+      let stdout = '';
       let done = false;
-      const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code, stderr }); } };
+      const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code, stderr, stdout }); } };
       const timer = setTimeout(() => { child.kill('SIGKILL'); finish(-1); }, timeoutMs);
-      child.stdout.resume();
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (c) => { if (stdout.length < 4 * 1024 * 1024) stdout += c; });
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (c) => { if (stderr.length < 16384) stderr += c; });
       child.on('error', (e) => { stderr += e.message; finish(-1); });
@@ -282,7 +296,7 @@ export class RemoteHosts {
       // the owner's computers are Windows, then a POSIX shell.
       let res = null;
       for (const os of st.os ? [st.os] : ['windows', 'linux']) {
-        res = await this.exec(host, os, { mode: 'probe', tools: REMOTE_TOOLS });
+        res = await this.exec(host, os, { mode: 'probe', tools: REMOTE_TOOLS.map((t) => REMOTE_BIN[t]) });
         if (res.info || res.offline) break;
       }
       st.at = Date.now();
@@ -292,7 +306,7 @@ export class RemoteHosts {
         st.os = PLATFORM_OS[res.info.platform] || 'linux';
         st.home = res.info.home;
         st.hostname = res.info.host;
-        st.tools = res.info.tools || {};
+        st.tools = Object.fromEntries(REMOTE_TOOLS.map((t) => [t, res.info.tools?.[REMOTE_BIN[t]] || null]));
         const tools = REMOTE_TOOLS.filter((t) => st.tools[t]);
         if (this.get(host) && tools.join() !== (this.get(host).tools || []).join()) {
           this.get(host).tools = tools;
@@ -308,19 +322,29 @@ export class RemoteHosts {
   }
 
   /**
-   * Updates `tool` on `host` the way it was installed there (run-host.cjs `update`): its own
-   * updater, npm or Homebrew. Resolves to { ok, method, before, after, out } or { error }.
+   * Updates `tool` (the command, e.g. `agy`) on `host` the way it was installed there
+   * (run-host.cjs `update`): its own updater, npm or Homebrew; `busyOk`: its own updater may run
+   * while the CLI does. Resolves to { ok, method, before, after, out } or { error }.
    */
-  async updateTool(host, tool, { pkg = null, self = null, version = null, registries = [] } = {}) {
+  async updateTool(host, tool, { pkg = null, self = null, busyOk = false, version = null, registries = [] } = {}) {
     if (!this.get(host)) throw Object.assign(new Error('这台电脑没有接入'), { status: 404 });
     const os = this.osOf(host) || (await this.probe(host), this.osOf(host));
     if (!os) return { ok: false, error: '连不上这台电脑' };
-    const res = await this.exec(host, os, { mode: 'update', tool, pkg, self, version, registries }, UPDATE_TIMEOUT_MS);
+    const res = await this.exec(host, os, { mode: 'update', tool, pkg, self, busyOk, version, registries }, UPDATE_TIMEOUT_MS);
     if (!res.info) return { ok: false, error: res.error || '更新没有返回结果' };
     return res.info;
   }
 
-  /** One launcher call that prints a single JSON line (probe and update modes). */
+  /** Installs `tool` on `host` with npm (run-host.cjs `install`). Resolves to { ok, after, out } or { error }. */
+  async installTool(host, tool, { pkg, registries = [] } = {}) {
+    if (!this.get(host)) throw Object.assign(new Error('这台电脑没有接入'), { status: 404 });
+    const os = this.osOf(host) || (await this.probe(host), this.osOf(host));
+    if (!os) return { ok: false, error: '连不上这台电脑' };
+    const res = await this.exec(host, os, { mode: 'install', tool, pkg, registries }, UPDATE_TIMEOUT_MS);
+    return res.info || { ok: false, error: res.error || '安装没有返回结果' };
+  }
+
+  /** One launcher call that prints a single JSON line (probe, update and install modes). */
   exec(host, os, spec, timeoutMs = PROBE_TIMEOUT_MS) {
     return new Promise((resolve) => {
       let child;
@@ -467,7 +491,14 @@ export class RemoteServices {
     let s = this.services.get(key);
     if (!s) {
       if (provider === 'claude') s = new RemoteClaude(this, host);
-      else {
+      else if (provider === 'gemini') {
+        // That computer's own `agy` and login (no --gemini-dir); checked without a model call.
+        s = new GeminiService({
+          ...this.cfg, geminiBin: 'agy', geminiPrefixArgs: [], geminiFlavor: 'agy', geminiAuth: 'oauth', geminiEmail: '', geminiPlan: '',
+          geminiSpawn: this.hosts.spawner(host, 'gemini'), remoteCwd: () => this.hosts.homeOf(host) || '', remoteName: () => this.nameOf(host),
+          geminiExplain: (stderr, code) => explainRemote(this.nameOf(host), stderr, code),
+        }, { dir: '' });
+      } else {
         s = new CodexService({
           ...this.cfg, codexEmail: '',
           codexSpawn: this.hosts.spawner(host, 'codex', { dropPrefix: this.cfg.codexPrefixArgs || [], env: { NO_COLOR: '1' } }),

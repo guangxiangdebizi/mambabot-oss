@@ -19,7 +19,8 @@ import { UploadStore } from './uploads.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BrowserManager } from './browser.js';
 import { ContextProbe } from './context.js';
-import { MediaMcp, snapshotReplyImages } from './media.js';
+import { MediaMcp } from './media.js';
+import { fetchRunFile } from './remote-show-file.js';
 import { TaskMcp, TaskScheduler } from './schedule.js';
 import { ShareStore, TOKEN_RE } from './shares.js';
 import { ProjectStore } from './projects.js';
@@ -31,10 +32,10 @@ import { Monitor } from './monitor.js';
 import { SideQuestions } from './sidequestion.js';
 import { AppEvents } from './events.js';
 import { createUiAdapter } from './ui-config.js';
-import { isSafeUiMcpTool } from './ui-mcp.js';
 import { computeContextMeter } from './context-meter.js';
 import { APP_VERSION, VersionService } from './version.js';
 import { NotificationHub } from './notify.js';
+import { wireRunHooks, wireTaskNotices } from './run-hooks.js';
 import { conversationSummary } from './conversation-view.js';
 import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
@@ -56,7 +57,11 @@ import { SECURITY_PATH, createSecurityRoutes } from './routes-security.js';
 import { DeviceRegistry } from './devices.js';
 import { ExtensionRegistry } from './extensions.js';
 import { UsageLedger } from './usage-analytics.js';
+import { Failover } from './failover.js';
+import { QuotaWatch } from './quota-watch.js';
 import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
+import { SNIPPETS_PATH, createSnippetRoutes } from './routes-snippets.js';
+import { CLI_PATH, createCliRoutes } from './routes-cli.js';
 import { sendFile, typeOf } from './preview.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
@@ -92,7 +97,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const maxRuns = () => prefs.maxRuns || cfg.maxRuns;
   const linkStats = await new LinkStats(cfg.dataDir, log).load();
   const localHost = cfg.durableRuns ? new LocalRunHost(join(cfg.dataDir, 'run-host'), { timing: cfg.runLinkTiming }) : null;
-  const runs = new RunManager({ cfg, store, log, catalog, localHost, stats: linkStats });
+  const runs = new RunManager({ cfg, store, log, catalog, localHost, stats: linkStats, uploads });
   runs.provider = rt.provider;
   runs.handoffExtra = (await readFile(join(cfg.configDir, 'handoff.md'), 'utf8').catch(() => '')).trim();
   const browser = cfg.browserEnabled ? new BrowserManager({ cfg, log }) : null;
@@ -134,6 +139,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const remoteImages = new RemoteImages({ dataDir: cfg.dataDir, log, fakeIp: cfg.remoteFakeIp });
   const mediaMcp = new MediaMcp({
     cfg, uploads, hostFiles, show: async (runId, file) => runs.addFile(runId, file), cwdOf: (runId) => runs.cwdOf(runId),
+    fetchRemote: (runId, raw) => fetchRunFile(rt.remoteHosts, [...runs.active.values()].find((r) => r.id === runId)?.remote, raw),
   });
   const projects = new ProjectStore(cfg);
   await projects.load();
@@ -151,36 +157,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
     isBusy: (id) => [...runs.active.values()].some((r) => idOfRuntime(r.conv?.settings) === id),
   });
   clis.schedule();
-  const fileOps = createFileOpsRoutes({ projects });
+  const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp });
+  const fileOps = createFileOpsRoutes({ projects, machines });
   scheduler.projectExists = (id) => Boolean(projects.get(id));
   scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.list() });
-  scheduler.onTaskSettled = (task, rec) => {
-    const failed = rec?.status === 'error' || rec?.status === 'timeout';
-    if (task.notifyMode === 'never') return;
-    if (!failed && task.notifyMode !== 'always') return;
-    notifications.dispatch({
-      kind: failed ? 'task_failed' : 'task_done',
-      severity: failed ? 'high' : 'low',
-      title: failed ? `定时任务失败：${task.name}` : `定时任务完成：${task.name}`,
-      body: failed ? (rec?.error || '执行未完成') : '点击查看本次执行结果',
-      convId: rec?.conversationId || task.lastConversationId || null,
-      taskId: task.id,
-    }).catch(() => {});
-  };
-  let lastHelpId = null;
-  browser?.on('change', (snap) => {
-    if (snap?.help && snap.help.id !== lastHelpId) {
-      lastHelpId = snap.help.id;
-      const conv = snap.help.convId ? store.get(snap.help.convId) : null;
-      notifications.dispatch({
-        kind: 'human_help_required',
-        severity: 'urgent',
-        title: `需要你在浏览器中协助${conv?.title ? `（${conv.title}）` : ''}`,
-        body: snap.help.reason || '请打开内置浏览器完成扫码/登录/验证码操作',
-        convId: snap.help.convId || null,
-      }).catch(() => {});
-    } else if (!snap?.help) lastHelpId = null;
-  });
+  wireTaskNotices({ scheduler, browser, store, notifications });
   const versionService = new VersionService({
     dataDir: cfg.dataDir,
     current: APP_VERSION,
@@ -213,6 +194,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   taskMcp.planner = center.planner;
   taskMcp.ui = ui;
   taskMcp.memory = memory;
+  const snippets = await createSnippetRoutes({ cfg });
+  taskMcp.snippets = snippets.store;
   runs.memoryBrief = (prov, proj) => [
     memory.handoffBrief(prov, proj?.id || null),
     projectConfig.getCachedContext(proj?.id || null),
@@ -230,79 +213,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await shares.load();
   const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser });
 
-  runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
-  runs.onRunEnd = (run) => runTools.revoke(run.id, run.conv.id);
-  const emitConv = (run) => events.emit('conv', { action: 'state', conversation: conversationSummary(run.conv, runs) });
-  runs.onRunStart = (run) => {
-    emitConv(run);
-    if (!run.remote && run.cwd && run.conv?.id && run.msg?.parentId) {
-      checkpoints.capture({ convId: run.conv.id, msgId: run.msg.parentId, cwd: run.cwd, label: run.conv.title || '' }).catch(() => {});
-    }
-  };
-  runs.onApprovalChange = (run, id, part) => {
-    if (part?.state === 'pending' && !part.safetyCheck) {
-      if (isSafeUiMcpTool(part.tool)) {
-        queueMicrotask(() => runs.decide(run.conv.id, id, 'allow'));
-        return;
-      }
-      const evalRes = policy.evaluate({ tool: part.tool, summary: part.summary, detail: part.detail, projectId: run.conv?.projectId || null });
-      if (evalRes?.effect === 'allow' || evalRes?.effect === 'deny') {
-        const decision = evalRes.effect;
-        audit.record({
-          action: `policy_${decision}`, actor: 'policy', convId: run.conv?.id, projectId: run.conv?.projectId,
-          tool: part.tool, decision, summary: `规则命中(${evalRes.rule.pattern}): ${part.summary || part.tool}`,
-        }).catch(() => {});
-        queueMicrotask(() => runs.decide(run.conv.id, id, decision));
-        return;
-      }
-    }
-    emitConv(run);
-    if (part?.state === 'pending') {
-      notifications.dispatch({
-        kind: 'approval_required', severity: 'urgent',
-        title: `等待授权：${run.conv?.title || '新对话'}`,
-        body: `${part.tool || '工具'}${part.summary ? ` · ${part.summary}` : ''}`,
-        convId: run.conv?.id || null,
-      }).catch(() => {});
-    } else if (part?.state) {
-      audit.record({
-        action: 'approval', actor: 'owner', convId: run.conv?.id, projectId: run.conv?.projectId,
-        tool: part.tool, decision: part.state, summary: part.summary || part.tool || '',
-      }).catch(() => {});
-    }
-  };
-  runs.onRunSettled = (run, status, error) => {
-    emitConv(run);
-    const taskId = run.scheduledTaskId || run.msg?.scheduledTaskId || null;
-    const u = run.msg?.usage || {};
-    const cu = run.msg?.codexUsage || {};
-    const reqInfo = run.msg?.requested || {};
-    usageLedger.record({
-      convId: run.conv?.id || null, projectId: run.conv?.projectId || null,
-      provider: run.msg?.provider || reqInfo.provider || rt.provider(), model: run.msg?.model || reqInfo.model || 'default',
-      status, scheduledTaskId: taskId,
-      inputTokens: u.inputTokens ?? cu.inputTokens ?? 0, outputTokens: u.outputTokens ?? cu.outputTokens ?? 0,
-      cacheReadTokens: u.cacheReadTokens ?? cu.cachedInputTokens ?? 0, costUsd: u.costUsd ?? 0, durationMs: u.durationMs ?? 0,
-    }).catch(() => {});
-    if (taskId) {
-      const tokens = run.msg?.usage ? (u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0) : null;
-      scheduler.recordRunResult(taskId, run.id, { status, error, costUsd: u.costUsd ?? null, tokens }).catch(() => {});
-    } else if (status === 'error' || status === 'timeout') {
-      notifications.dispatch({
-        kind: 'run_error', severity: 'high',
-        title: `回复出错：${run.conv?.title || '对话'}`,
-        body: error || '运行异常结束',
-        convId: run.conv?.id || null,
-      }).catch(() => {});
-    } else if (status === 'done') {
-      notifications.dispatch({
-        kind: 'run_done', severity: 'normal',
-        title: `回复已完成：${run.conv?.title || '对话'}`,
-        body: '点击查看完整结果',
-        convId: run.conv?.id || null,
-      }).catch(() => {});
-    }
-  };
+  const failover = new Failover({ log, rt, catalog, runs, store, audit, notifications, scheduler, getPrefs: () => prefs, setPrefs });
+  wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, checkpoints, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
+  const quota = await new QuotaWatch({ dataDir: cfg.dataDir, rt, notifications, log, patrol: cfg.autoCheckServices !== false }).load();
 
   const serverZone = serverTimeZone();
   const panels = createPanelRoutes({
@@ -349,7 +262,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       restoreTools: (...a) => runTools.restore(...a),
     });
   }
-  scheduler.fire = chats.fireScheduledTask;
+  scheduler.fire = failover.attach(chats, taskMcp);
   scheduler.start();
 
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
@@ -357,7 +270,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
-    codex: rt.codex, remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions, clis,
+    codex: rt.codex, remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
     getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
@@ -399,6 +312,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/logout' && method === 'POST') return accounts.logout(res, token);
     if (SECURITY_PATH.test(path)) return securityRoutes.api(req, res, url, method);
     if (ECOSYSTEM_PATH.test(path)) return ecosystemRoutes.api(req, res, url, method);
+    if (SNIPPETS_PATH.test(path)) return snippets.api(req, res, url, method);
+    if (CLI_PATH.test(path)) return cliRoutes.api(req, res, url, method);
     if (PTY_PATH.test(path)) return ptyRoutes.api(req, res, url, method);
     if (path === '/api/conversations') {
       if (method === 'GET') return chats.listConversations(res, url);
@@ -445,6 +360,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const gop = path.match(/^\/api\/projects\/([^/]+)\/(config|git)(?:\/([^/]+))?$/);
     if (gop && (ID_RE.test(gop[1]) || gop[1] === 'default')) return gitRoutes.handleProject(req, res, url, method, gop[1], gop[2], gop[3]);
     if (path === '/api/projects' || path.startsWith('/api/projects/')) return panels.projectsApi(req, res, url, method);
+    const mfs = path.match(/^\/api\/machines\/([^/]+)\/fs(?:\/([^/]+))?$/);
+    if (mfs && ID_RE.test(mfs[1])) return fileOps.machine(req, res, url, method, mfs[1], mfs[2]);
     if (path === '/api/machines' || path.startsWith('/api/machines/')) return panels.machinesApi(req, res, url, method);
     if (CENTER_PATH.test(path)) return center.api(req, res, url, method);
     if (path === '/api/remote-hosts' || path.startsWith('/api/remote-hosts/')) return panels.remoteHostsApi(req, res, path, method);
@@ -523,6 +440,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     });
   });
   server.requestTimeout = 60000;
+  rt.remoteHosts.tunnelPort = () => server.address()?.port || cfg.port; // where remote runs' tunnels lead
   server.on('upgrade', (req, socket, head) => {
     if (ptyRoutes.handleUpgrade(req, socket)) return;
     panels.onUpgrade(req, socket, head);
@@ -531,7 +449,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
     remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications, clis,
-    pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger,
+    pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger, failover, quota,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -541,6 +459,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       memory.stop();
       versionService.stop();
       clis.stop();
+      quota.stop();
       events.closeAll();
       terminal.shutdown();
       pty.shutdown();

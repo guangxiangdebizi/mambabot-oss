@@ -1,10 +1,15 @@
-// HTTP routes for writable project filesystem operations & project-scoped search.
-import { mkdirSafe, moveSafe, trashSafe, uploadToDirSafe, writeFileSafe } from './file-ops.js';
+// HTTP routes for writable project filesystem operations & project-scoped search, and the same
+// operations on a writable folder of a remote machine (/api/machines/:id/fs…, `root` names it).
+import {
+  MAX_EDIT_BYTES, makeDir, mkdirSafe, moveItem, moveSafe, saveText, trashItem, trashSafe, uploadInto, uploadToDirSafe, writeFileSafe,
+} from './file-ops.js';
 import { findProjectFiles, grepProjectFiles } from './file-search.js';
 import { FileError } from './projects.js';
 import { HttpError, readBody, sendJson } from './http.js';
 
 const MAX_UPLOAD_BODY = 52 * 1024 * 1024;
+// A saved file travels as JSON text, escaped: room for the largest file the editor takes.
+const MAX_SAVE_BODY = MAX_EDIT_BYTES * 3 + 64 * 1024;
 
 async function readRawBuffer(req, maxBytes = MAX_UPLOAD_BODY) {
   const chunks = [];
@@ -17,7 +22,7 @@ async function readRawBuffer(req, maxBytes = MAX_UPLOAD_BODY) {
   return Buffer.concat(chunks);
 }
 
-export function createFileOpsRoutes({ projects }) {
+export function createFileOpsRoutes({ projects, machines }) {
   const wrap = async (fn) => {
     try {
       return await fn();
@@ -39,10 +44,11 @@ export function createFileOpsRoutes({ projects }) {
     if (action !== 'fs') throw new HttpError(404, '接口不存在');
 
     if (sub === 'file' && method === 'PUT') {
-      const body = await readBody(req);
+      const body = await readBody(req, MAX_SAVE_BODY);
       return wrap(async () => sendJson(res, 200, {
         file: await writeFileSafe(projects, key, body.path, body.content, {
           expectedMtimeMs: body.expectedMtimeMs ?? null,
+          expectedSize: body.expectedSize ?? null,
           createOnly: Boolean(body.createOnly),
         }),
       }));
@@ -68,5 +74,34 @@ export function createFileOpsRoutes({ projects }) {
     throw new HttpError(405, '不支持的请求方法');
   }
 
-  return { handle };
+  /** /api/machines/:id/fs[/sub]: the same operations on a folder of a writable remote machine. */
+  async function machine(req, res, url, method, id, sub) {
+    const on = (root, fn) => wrap(() => machines.write(id, root || '', fn));
+    if (sub === 'file' && method === 'PUT') {
+      const body = await readBody(req, MAX_SAVE_BODY);
+      return sendJson(res, 200, {
+        file: await on(body.root, (b) => saveText(b, body.path, body.content, {
+          expectedMtimeMs: body.expectedMtimeMs ?? null, expectedSize: body.expectedSize ?? null, createOnly: Boolean(body.createOnly),
+        })),
+      });
+    }
+    if (sub === 'mkdir' && method === 'POST') {
+      const body = await readBody(req);
+      return sendJson(res, 201, await on(body.root, (b) => makeDir(b, body.path)));
+    }
+    if (sub === 'move' && method === 'PATCH') {
+      const body = await readBody(req);
+      return sendJson(res, 200, await on(body.root, (b) => moveItem(b, body.from, body.to)));
+    }
+    const root = url.searchParams.get('root') || '';
+    if (!sub && method === 'DELETE') return sendJson(res, 200, await on(root, (b) => trashItem(b, url.searchParams.get('path') || '')));
+    if (sub === 'upload' && method === 'POST') {
+      const buf = await readRawBuffer(req);
+      const file = await on(root, (b) => uploadInto(b, url.searchParams.get('dir') || '', url.searchParams.get('name') || '', buf));
+      return sendJson(res, 201, { file });
+    }
+    throw new HttpError(405, '不支持的请求方法');
+  }
+
+  return { handle, machine };
 }

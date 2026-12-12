@@ -274,17 +274,6 @@
 .ui-more-details > summary:hover { color: var(--text); }
 .ui-more-details .ui-toggle-list { margin-top: 8px; }
 
-.ui-logout-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.ui-logout-row .sheet-muted { flex: 1 1 220px; margin: 0; }
-.ui-logout-btn { color: var(--text-2); }
-.ui-logout-btn:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border-strong)); background: var(--danger-soft); }
-
 /* 7. Proactive local-behavior UX optimization nudge & settings insights */
 .bh-nudge {
   max-width: 34rem;

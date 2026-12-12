@@ -51,7 +51,6 @@
 @media (max-width: 640px) { .sec-rule-form { grid-template-columns: minmax(0, 1fr); } }
 .sec-sub-head { margin-top: 12px; }
 .sec-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; min-width: 0; }
-.sec-backup-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
 .sec-audit-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 260px; overflow: auto; font-size: 12px; }
 .sec-audit-row { flex-shrink: 0; display: grid; grid-template-columns: 84px 104px minmax(0, 1fr); gap: 8px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
 @media (max-width: 600px) {

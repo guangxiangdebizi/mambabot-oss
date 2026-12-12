@@ -14,6 +14,10 @@ const PROVIDER_LABELS = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'An
 
 let currentMeter = null;
 const listeners = new Set();
+const popSections = [];
+
+/** Adds rows to the context popover (cli-settings.js: 「自动压缩」); `fn(meter)` → a node or null. */
+export function addContextPopSection(fn) { popSections.push(fn); }
 
 export const fmtTok = (n) => (n === null || n === undefined ? '—'
   : n >= 1e6 ? `${+(n / 1e6).toFixed(n >= 10e6 ? 1 : 2)}M`
@@ -207,6 +211,7 @@ export function openContextPopover(anchor, { onCompact, onOpenStatus, isLive } =
   });
   foot.append(statusBtn);
 
-  pop.replaceChildren(head, body, foot);
+  const extra = popSections.map((fn) => { try { return fn(m); } catch { return null; } }).filter(Boolean);
+  pop.replaceChildren(head, body, ...extra, foot);
   openPop(pop, anchor);
 }

@@ -2,54 +2,25 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { closeChildTree, eachLine, managedSpawnOptions, sanitizeChildEnv } from './proc.js';
+import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
 import { APP_VERSION } from './version.js';
-import { historyText } from './gemini-protocol.js';
+import { carryOver } from './handoff.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { pathTo } from './store.js';
 import { buildContextMeter, createMeterEmitter, extractCodexLastTokens } from './context-meter.js';
+import { codexInput, codexMcpConfig, codexProcessConfig } from './codex-config.js';
+
+export { codexInput, codexMcpConfig, codexProcessConfig };
 
 const MAX_LINE = 16 * 1024 * 1024;
 const TURN_START = new Set(['turn/start', 'thread/compact/start']);
-const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*required|token.*expired|401/i;
+export const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*required|token.*expired|401/i;
 const clip = value => String(value ?? '').slice(0, 16000);
 const safeJson = value => JSON.stringify(value, function (key, item) {
   if (/password|api.?key|access.?token|refresh.?token|authorization|secret/i.test(key)) return '[redacted]';
   if (this?.sensitive && ['value', 'text', 'fields'].includes(key)) return '[redacted]';
   return item;
 }, 2);
-
-function toml(value) {
-  if (Array.isArray(value)) return `[${value.map(toml).join(', ')}]`;
-  if (value && typeof value === 'object') return `{ ${Object.entries(value).map(([k, v]) => `${JSON.stringify(k)} = ${toml(v)}`).join(', ')} }`;
-  return JSON.stringify(value);
-}
-
-export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual') {
-  const env = sanitizeChildEnv(process.env, { CODEX_HOME: cfg.codexHome, NO_COLOR: '1' });
-  for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']) delete env[key];
-  const mcp = {};
-  servers.forEach((server, index) => {
-    const headers = {};
-    for (const [i, header] of (server.headers || []).entries()) {
-      const name = `AW_CODEX_MCP_${index}_${i}`;
-      env[name] = header.value; headers[header.name] = name;
-    }
-    mcp[server.name] = { url: server.url, env_http_headers: headers, required: true,
-      default_tools_approval_mode: permissionMode === 'bypassPermissions' ? 'auto' : permissionMode === 'auto' ? 'writes' : 'prompt' };
-  });
-  return { env, args: [...(cfg.codexPrefixArgs || []), '-c', 'cli_auth_credentials_store="file"',
-    '-c', `mcp_servers=${toml(mcp)}`, '-c', 'mcp_optional_startup_grace_ms=0', 'app-server', '--stdio'] };
-}
-
-export function codexInput(content) {
-  if (typeof content === 'string') return [{ type: 'text', text: content }];
-  return content.map(part => {
-    if (part.type === 'text') return { type: 'text', text: part.text };
-    if (part.type === 'image' && part.source?.type === 'base64') return { type: 'image', url: `data:${part.source.media_type};base64,${part.source.data}` };
-    throw new Error('Codex 暂不支持这个附件格式，请改用文本或图片');
-  });
-}
 
 export function codexModels(list) {
   return (list || []).filter(m => typeof m.model === 'string' && m.model).map(m => {
@@ -133,9 +104,10 @@ export class CodexClient {
     });
   }
   launch(cfg, { cwd, servers, permissionMode, runId, start }) {
-    // Codex on another computer (remote-runtimes.js): its own config, login and MCP servers;
-    // `cwd` is a path there (empty: that computer's home), never one of this server's.
-    if (cfg.codexSpawn) return cfg.codexSpawn(cfg.codexBin, ['app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'], runId, autoAck: false });
+    // Codex on another computer (remote-runtimes.js): its own config, login and MCP servers, plus
+    // this server's (through the run's tunnel); `cwd` is a path there (empty: that computer's home).
+    const mcp = cfg.codexSpawn && codexMcpConfig(servers, permissionMode, { merge: true });
+    if (mcp) return cfg.codexSpawn(cfg.codexBin, [...mcp.args, 'app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'], runId, autoAck: false, setEnv: mcp.env });
     const { env, args } = codexProcessConfig(cfg, servers, permissionMode);
     return start ? start(cfg.codexBin, args, { cwd, env }) : spawn(cfg.codexBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
   }
@@ -373,24 +345,31 @@ export class CodexRunner {
   }
   async execute(run, input, opts) {
     const manager = this.manager;
-    const client = this.connect(run, { servers: run.remote ? [] : opts.mcpServers || [], permissionMode: opts.permissionMode });
+    const client = this.connect(run, { servers: opts.mcpServers || [], permissionMode: opts.permissionMode });
     await client.open();
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const user = run.conv.messages.find(m => m.id === run.msg.parentId);
     const plan = opts.thread || codexThreadPlan(run.conv, user?.parentId, run.remote?.host || null);
     const base = { model: opts.model, cwd: run.cwd, ...codexPermissions(opts.permissionMode, { noSandbox: run.remote?.os === 'windows' }),
       developerInstructions: manager.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'codex', run.remote) + '\n你是 Codex。需要向所有者提问时，直接在回复里提出，不调用结构化 request_user_input。' };
+    // The owner's CLI settings (cli-settings.js); one this Codex version does not take never stops the reply.
+    const config = manager.cliSettings?.codexConfig();
+    const call = (fn, p) => fn(config ? { ...p, config } : p).catch((error) => {
+      if (!config || client.exited || !/configuration/i.test(error.message)) throw error;
+      run.translator.pushPart({ type: 'notice', text: `这一版 Codex 不接受 CLI 设置里的某一项，这条回复先不用：${error.message.split('\n')[0].slice(0, 200)}` });
+      return fn(p);
+    });
     let thread = null;
     try {
-      if (plan.mode === 'resume') thread = await client.resumeThread({ ...base, threadId: plan.threadId });
-      else if (plan.mode === 'fork') thread = await client.forkThread({ ...base, threadId: plan.threadId, lastTurnId: plan.lastTurnId, ephemeral: false });
+      if (plan.mode === 'resume') thread = await call((p) => client.resumeThread(p), { ...base, threadId: plan.threadId });
+      else if (plan.mode === 'fork') thread = await call((p) => client.forkThread(p), { ...base, threadId: plan.threadId, lastTurnId: plan.lastTurnId, ephemeral: false });
     } catch (error) {
       // The thread's file is gone (CODEX_HOME reset or another login): carry the history over instead.
       manager.log.warn(`Codex 线程无法续接 thread=${plan.threadId}: ${error.message}`);
       if (client.exited || client.failure) throw error;
     }
     const continued = Boolean(thread);
-    if (!thread) thread = await client.startThread({ ...base, ephemeral: false });
+    if (!thread) thread = await call((p) => client.startThread(p), { ...base, ephemeral: false });
     run.msg.codexThreadId = client.threadId; run.msg.codexPersistent = true;
     // This reply is now the newest in the thread: the next one on this branch resumes it.
     run.conv.tips = { ...(run.conv.tips || {}), [`codex:${client.threadId}`]: run.msg.id };
@@ -401,9 +380,9 @@ export class CodexRunner {
       run.compacting = true;
       turn = client.compact();
     } else {
-      const history = continued ? '' : historyText(run.conv, user?.parentId);
-      if (history.length > 2 * 1024 * 1024) throw new Error('当前分支历史过长，请新建 Codex 对话');
-      turn = this.turn(run, history ? [{ type: 'text', text: `以下是当前分支的可见文字历史：\n${history}\n\n当前消息：` }, ...input] : input);
+      const carried = continued ? null : await carryOver(run.conv, user?.parentId, { uploads: manager.uploads, header: '以下是当前分支的可见文字历史：', to: { provider: 'codex', machine: run.remote?.host || null }, toName: this.name });
+      if (carried?.part) run.translator.pushPart(carried.part);
+      turn = this.turn(run, carried ? [...codexInput(carried.blocks), ...input] : input);
     }
     // The first turn is on its way: from here on the reply outlives a restart of this server.
     startCheckpoint(manager, run);
@@ -517,6 +496,7 @@ export class CodexRunner {
         part.state = completed ? (['failed', 'declined'].includes(item.status) ? 'error' : 'done') : 'running';
         part.detail = clip(safeJson(item.arguments || item.changes || item.action || {}));
         part.output = clip(item.aggregatedOutput || item.error?.message || (item.result?.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n'));
+        if (Number.isInteger(item.exitCode)) part.exitCode = item.exitCode;
         run.translator.updatePart(index);
       }
     }

@@ -2,9 +2,11 @@
 // Persists a bounded inbox (<dataDir>/notifications.json) and pluggable outbound push channels
 // (<dataDir>/notify-config.json): Bark, ntfy, Telegram Bot, Feishu, DingTalk, WeCom, and generic
 // JSON webhooks — with severity routing, quiet hours, secret masking, and live SSE inbox broadcast.
+// Browsers that turned on 「这台设备接收系统通知」 get the same outbound items as Web Push (webpush.js).
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
+import { WebPush } from './webpush.js';
 
 export const CHANNEL_TYPES = ['bark', 'ntfy', 'telegram', 'feishu', 'dingtalk', 'wecom', 'webhook'];
 export const NOTIFY_LEVELS = ['all', 'important', 'urgent'];
@@ -162,6 +164,7 @@ export class NotificationHub {
     this.config = defaultNotifyConfig();
     this.inbox = [];
     this.saving = Promise.resolve();
+    this.webPush = new WebPush({ dataDir, fetchImpl, log, now: () => now().getTime(), subject: () => this.config.publicBaseUrl });
   }
 
   async load() {
@@ -180,6 +183,7 @@ export class NotificationHub {
     }
     const savedInbox = await readJson(this.inboxPath, null);
     if (Array.isArray(savedInbox?.items)) this.inbox = savedInbox.items.slice(0, MAX_INBOX);
+    await this.webPush.load();
     return this;
   }
 
@@ -205,6 +209,7 @@ export class NotificationHub {
         hasToken: Boolean(c.token),
         hasSecret: Boolean(c.secret),
       })),
+      pushDevices: this.webPush.count(),
     };
   }
 
@@ -307,6 +312,14 @@ export class NotificationHub {
     return this.sendToChannel(ch, sample);
   }
 
+  /** A test system notification to the browser that subscribed with `endpoint`. */
+  testDevice(endpoint) {
+    return this.webPush.test(endpoint, {
+      id: randomUUID(), ts: this.now().toISOString(), kind: 'test', severity: 'normal',
+      title: '测试通知', body: '这台设备已能收到 MambaBot 的系统通知。',
+    });
+  }
+
   /** Records an in-app notification, broadcasts live over SSE, and dispatches outbound channels. */
   async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null } = {}) {
     const sev = SEVERITIES.includes(severity) ? severity : 'normal';
@@ -328,11 +341,12 @@ export class NotificationHub {
 
     if (this.shouldPushOutbound(sev)) {
       const active = this.config.channels.filter((c) => c.enabled);
-      if (active.length) {
-        Promise.allSettled(active.map((ch) => this.sendToChannel(ch, item).then((r) => {
+      Promise.allSettled([
+        ...active.map((ch) => this.sendToChannel(ch, item).then((r) => {
           if (!r.ok) this.log.warn?.(`通知推送失败 channel=${ch.name}: ${r.error}`);
-        }))).catch(() => {});
-      }
+        })),
+        this.webPush.sendAll(item),
+      ]).catch(() => {});
     }
     return item;
   }

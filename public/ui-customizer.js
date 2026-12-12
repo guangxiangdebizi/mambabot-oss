@@ -8,7 +8,7 @@ import { drillGroup, drillRow } from './drilldown.js';
 import { layoutEditorPane } from './layout-editor.js';
 import { segControl, toggleRow } from './settings-sections.js';
 import {
-  MODULE_CATALOG, PRESET_LIST, getLifecycle, getUiConfig, isModuleAvailable,
+  CUSTOMIZE_PROMPT, MODULE_CATALOG, PRESET_LIST, getLifecycle, getUiConfig, isModuleAvailable,
   onLifecycleChange, onUiConfigChange, resetGuidance, resetUiConfig, saveUiPatch,
 } from './ui-prefs.js';
 import {
@@ -73,19 +73,13 @@ export function appearanceSection(section, h, nav) {
     const aiText = el('div', 'ui-ai-strip-text');
     aiText.append(icon('sparkles', 16), el('span', '', '直接让 AI 实时调整界面布局，无需改代码且支持撤销'));
     const aiActs = el('div', 'ui-ai-strip-acts');
-    const featBtn = el('button', 'btn btn-ghost btn-sm', '全部能力');
-    featBtn.type = 'button';
-    featBtn.addEventListener('click', () => {
-      closeSettingsDialog();
-      h.askAi?.('介绍一下 MambaBot 当前有哪些功能，按日常高频和进阶工具帮我整理一下');
-    });
     const aiBtn = el('button', 'btn btn-primary btn-sm', 'AI 帮我配');
     aiBtn.type = 'button';
     aiBtn.addEventListener('click', () => {
       closeSettingsDialog();
-      h.askAi?.('我想自定义 MambaBot 的界面控件与插槽布局，请直接调用实时界面工具先看下当前配置再帮我调整');
+      h.askAi?.(CUSTOMIZE_PROMPT);
     });
-    aiActs.append(featBtn, aiBtn);
+    aiActs.append(aiBtn);
     aiStrip.append(aiText, aiActs);
 
     const resetBtn = el('button', 'link-btn', '恢复默认');
@@ -105,7 +99,7 @@ export function appearanceSection(section, h, nav) {
     }
 
     const presetWrap = el('div', 'ui-field');
-    presetWrap.append(el('span', 'ui-field-label', cfg.preset === 'custom' ? '用户水平层级预设（当前：自定义）' : '用户水平层级预设'));
+    presetWrap.append(el('span', 'ui-field-label', cfg.preset === 'custom' ? '界面复杂度（当前：自定义）' : '界面复杂度'));
     const presetGrid = el('div', 'ui-presets');
     for (const p of PRESET_LIST) {
       const card = el('button', 'ui-preset-card');
@@ -123,8 +117,8 @@ export function appearanceSection(section, h, nav) {
     const subNav = drillGroup('深度定制', [
       drillRow({
         iconName: 'grid',
-        title: '界面控件与插槽布局',
-        subtitle: '自由移动上下文、权限、工具到顶栏 / 输入栏 / + 菜单，双端独立',
+        title: '按钮与菜单布局',
+        subtitle: '哪些按钮放在输入栏、+ 菜单、顶栏和右上角菜单，电脑和手机分开设',
         value: `桌面 ${countPlaced(cfg.layout?.desktop)} · 手机 ${countPlaced(cfg.layout?.touch)}`,
         onClick: () => nav?.openSub?.('layout-editor'),
       }),
@@ -202,7 +196,7 @@ export function layoutModulesSubpage(section, h) {
   });
 }
 
-export function guidanceDetailsSubpage(section, h, nav) {
+export function guidanceDetailsSubpage(section, h) {
   return makeLiveSlot(() => {
     const cfg = getUiConfig();
     const lc = getLifecycle();
@@ -246,16 +240,6 @@ export function guidanceDetailsSubpage(section, h, nav) {
       detailList.append(toggleRow(title, desc, checked, (on, inp) => commitUi(makePatch(on), h, () => { inp.checked = !on; })));
     }
     detSec.append(detailList);
-    if (nav?.openSub) {
-      detSec.append(drillGroup('', [
-        drillRow({
-          iconName: 'grid',
-          title: '调整权限徽章、上下文与压缩按钮位置',
-          subtitle: '已统一迁移至「界面控件与插槽布局」自由插拔',
-          onClick: () => nav.openSub('layout-editor'),
-        }),
-      ]));
-    }
     return [guideSec, detSec];
   });
 }
@@ -380,21 +364,3 @@ export function behaviorSettingsSection(section, h) {
   }, { watchBehavior: true });
 }
 
-/* ---------------- 4. 会话安全退出 (Settings › about L2) ---------------- */
-
-export function logoutSafeSection(section, h) {
-  const sec = section('当前设备会话');
-  const row = el('div', 'ui-logout-row');
-  row.append(el('p', 'sheet-muted', '退出后需重新输入登录密钥；对话、待办与配置保留在服务器。'));
-  const btn = el('button', 'btn btn-ghost btn-sm ui-logout-btn');
-  btn.type = 'button';
-  btn.append(icon('logout', 16), el('span', '', '退出当前设备登录'));
-  btn.addEventListener('click', async () => {
-    if (!(await h.confirmLogout?.('退出登录？', '退出后需要重新输入登录密钥才能继续使用。', '退出登录', true))) return;
-    closeSettingsDialog();
-    await h.logout?.();
-  });
-  row.append(btn);
-  sec.append(row);
-  return sec;
-}

@@ -4,12 +4,15 @@
 // changes what new chats start with.
 //
 // Ids are `codex`, `gemini`, `claude` (no accounts configured), `claude:<config dir>`, or
-// `claude@<ssh alias>` / `codex@<ssh alias>` for the CLI on another computer.
+// `claude@<ssh alias>` / `codex@<ssh alias>` / `gemini@<ssh alias>` for the CLI on another
+// computer (`agy` is accepted for `gemini`, there and here).
 
 export const PROVIDERS = ['claude', 'codex', 'gemini'];
-export const REMOTE_PROVIDERS = ['claude', 'codex'];
+export const REMOTE_PROVIDERS = ['claude', 'codex', 'gemini'];
+/** The command each service is on the owner's other computers (Antigravity's CLI is `agy`). */
+export const REMOTE_BIN = { claude: 'claude', codex: 'codex', gemini: 'agy' };
 const ACCOUNT_PROVIDERS = new Set(['claude', 'gemini']);
-const REMOTE_RE = /^(claude|codex)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+const REMOTE_RE = /^(claude|codex|gemini|agy)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 
 export function runtimeId(provider, account = null, machine = null) {
   if (machine) return `${provider}@${machine}`;
@@ -34,7 +37,7 @@ export function parseRuntime(id) {
   if (typeof id !== 'string' || !id) return null;
   if (id === 'agy') return { provider: 'gemini', account: null };
   const remote = id.match(REMOTE_RE);
-  if (remote) return { provider: remote[1], account: null, machine: remote[2] };
+  if (remote) return { provider: remote[1] === 'agy' ? 'gemini' : remote[1], account: null, machine: remote[2] };
   const i = id.indexOf(':');
   const rawProvider = i < 0 ? id : id.slice(0, i);
   const provider = rawProvider === 'agy' ? 'gemini' : rawProvider;
@@ -101,7 +104,9 @@ export function remoteNote(remote, project = null) {
     `你运行在所有者自己的电脑「${remote.name}」上（${windows ? 'Windows' : remote.os === 'macos' ? 'macOS' : 'Linux'}），不是 MambaBot 服务器：用的是这台电脑上登录的账号和额度，读写、执行的都是这台电脑上的文件和程序。所有者通过 MambaBot 网页和你对话，网页上只看得到你的文字回复。`,
     `工作目录：${remote.cwd || '用户主目录'}。${project?.remote?.sameMachine ? `这个对话属于项目“${project.name}”，项目文件就在这个目录里。` : ''}`,
     windows ? '这台电脑是 Windows：路径用 Windows 写法，Bash 工具如不可用就用 PowerShell。' : '',
-    '服务器上的 MambaBot 工具（定时任务、实时界面定制、服务器浏览器、show_file）在这里不可用。若所有者要求调整 MambaBot 网页界面布局，不要修改任何源码，请提示切换回服务器本地对话或直接在网页「设置 → 外观与布局」中调整。回复里引用的本机图片和文件网页上无法直接打开：要交付文件，就写出它在这台电脑上的完整路径。',
+    remote.mcp
+      ? 'MambaBot 服务器的工具在这里也能用：assistant-tasks（待办、定时任务、共享记忆 memory_search / memory_upsert、实时界面定制）和 assistant-media 的 show_file（path 写这台电脑上文件的完整路径，网页会取回一份显示给所有者）。所有者要求调整 MambaBot 网页界面布局时，用 assistant-tasks 的界面工具，不要修改任何源码。服务器浏览器在这里不可用。回复里引用的本机图片网页上无法直接显示：要交付文件，用 show_file。'
+      : '服务器上的 MambaBot 工具（定时任务、实时界面定制、服务器浏览器、show_file）在这里不可用。若所有者要求调整 MambaBot 网页界面布局，不要修改任何源码，请提示切换回服务器本地对话或直接在网页「设置 → 外观与布局」中调整。回复里引用的本机图片和文件网页上无法直接打开：要交付文件，就写出它在这台电脑上的完整路径。',
     '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
   ].filter(Boolean);
 }

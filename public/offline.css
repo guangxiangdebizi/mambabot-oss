@@ -1,0 +1,5 @@
+/* Offline read-only view (offline-cache.js): with no server, only reading and copying remain. */
+.offline-view .composer-wrap,
+.offline-view .model-btn,
+.offline-view #conv-menu-btn,
+.offline-view .msg-actions .icon-btn:not([data-action="copy-msg"]) { display: none; }

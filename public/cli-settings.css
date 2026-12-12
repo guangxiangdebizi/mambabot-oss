@@ -1,0 +1,80 @@
+/* ---------- Each AI CLI's own settings, one-tap install, 「自动压缩」 in the context popover (cli-settings.js) ---------- */
+
+.cli-set { gap: 24px; }
+.cli-list { display: flex; flex-direction: column; min-width: 0; }
+.cli-row {
+  display: flex; align-items: center; gap: 12px 16px; padding: 12px 0; min-width: 0;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+.set-section > .cli-row:first-of-type, .cli-list > .cli-row:first-child { border-top: 0; }
+.cli-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.cli-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.cli-row-title { font-size: 14px; font-weight: 500; color: var(--text); }
+.cli-key { font: 12.5px/1.45 var(--mono); color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.cli-desc {
+  font-size: 12.5px; line-height: 1.45; color: var(--text-2); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.cli-desc.is-open { display: block; }
+.cli-desc.is-warn { color: var(--warn); }
+.cli-list .cli-desc { cursor: pointer; }
+.cli-row-ctl { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
+.cli-row-ctl .cli-input { width: 200px; }
+.cli-row-ctl .cli-seg { width: 268px; }
+.cli-reset {
+  min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none;
+  color: var(--accent); font-size: 12.5px; cursor: pointer;
+}
+.cli-reset:hover { background: var(--hover); }
+
+.cli-input {
+  min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 9px;
+  background: var(--bg); color: var(--text); font-size: 14px; min-width: 0; max-width: 100%;
+}
+.cli-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+select.cli-input { padding-right: 6px; }
+.cli-search { width: 100%; }
+.cli-more, .cli-foot { margin: 0; }
+.cli-seg button { white-space: nowrap; }
+
+.link-btn.cli-link { min-height: 32px; padding: 0 8px; color: var(--accent); white-space: nowrap; }
+.set-radio-meta-end { justify-content: flex-end; }
+
+/* One-tap install */
+.cli-inst {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 0;
+  border-top: 1px solid var(--border-subtle, var(--border)); min-width: 0;
+}
+.set-section > .cli-inst:first-of-type { border-top: 0; }
+.cli-inst-btn { flex: none; min-width: 72px; }
+.cli-login {
+  flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; min-width: 0;
+  border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-subtle, var(--border));
+}
+.cli-login-where { font-size: 13px; font-weight: 500; color: var(--text); }
+.cli-login-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cli-login-cmd {
+  flex: 1; min-width: 0; font: 12.5px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all;
+  padding: 6px 8px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border);
+}
+.cli-copy { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+
+/* 「自动压缩」 row of the context ring popover */
+.ctx-pop-cli {
+  display: flex; flex-direction: column; gap: 7px; padding-top: 9px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+.ctx-pop-cli[hidden] { display: none; }
+.ctx-pop-cli-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ctx-pop-cli-label { font-size: 13px; font-weight: 500; color: var(--text); }
+.ctx-pop-cli .link-btn.cli-link { margin-right: -8px; font-size: 12.5px; }
+.ctx-pop-cli .seg button { min-height: 32px; font-size: 12.5px; }
+
+@media (max-width: 560px) {
+  .cli-row:not(.is-inline) { flex-direction: column; align-items: stretch; }
+  .cli-row:not(.is-inline) .cli-row-ctl { justify-content: stretch; }
+  .cli-row:not(.is-inline) .cli-row-ctl > * { width: 100%; }
+}
+@media (pointer: coarse) {
+  .cli-input { min-height: 40px; font-size: 16px; }
+}

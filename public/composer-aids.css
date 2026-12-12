@@ -1,0 +1,60 @@
+/* The handoff line in replies (carry-note.js), prompt templates (snippets*.js) and voice input
+   (voice.js). */
+
+/* --- 已交接给 X: one quiet line, details on tap --- */
+.carry-note { margin: 2px 0 10px; font-size: 13px; color: var(--text-3); }
+.carry-head {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%;
+  padding: 0 8px 0 0; border-radius: 8px; cursor: pointer; list-style: none; user-select: none;
+}
+.carry-head::-webkit-details-marker { display: none; }
+.carry-head::after { content: ""; width: 6px; height: 6px; margin-left: 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) translateY(-2px); opacity: .7; transition: transform .15s; }
+.carry-note[open] > .carry-head::after { transform: rotate(-135deg) translateY(-1px); }
+.carry-head:hover { color: var(--text-2); }
+.carry-head:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.carry-head .ico { flex: none; }
+.carry-text { min-width: 0; padding: 7px 0; line-height: 18px; overflow-wrap: anywhere; }
+.carry-more { margin: 2px 0 0 21px; line-height: 1.6; color: var(--text-2); }
+
+/* --- Prompt templates (Settings sub-page) --- */
+.snip-body { display: flex; flex-direction: column; gap: 10px; }
+.snip-list { display: flex; flex-direction: column; gap: 6px; }
+.snip-row {
+  display: flex; align-items: center; gap: 8px; padding: 8px 6px 8px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+}
+.snip-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.snip-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snip-preview { font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snip-ops { display: flex; flex: none; }
+.snip-op { width: 36px; height: 36px; }
+.snip-add { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; }
+.snip-form {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px;
+  border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-2);
+}
+.snip-form .field-label { margin: 4px 0 0; }
+.snip-name, .snip-text {
+  width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border-strong);
+  background: var(--bg); color: var(--text); font: inherit; font-size: 15px;
+}
+.snip-name { min-height: 40px; }
+.snip-text { min-height: 112px; resize: vertical; line-height: 1.5; }
+.snip-tokens { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.snip-tokens-label { font-size: 13px; color: var(--text-2); }
+.snip-token {
+  min-height: 32px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--border-strong);
+  background: var(--bg); color: var(--text-2); font-size: 13px; cursor: pointer;
+}
+.snip-token:hover { color: var(--text); background: var(--hover); }
+.snip-error { margin: 0; }
+.snip-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.snip-empty { margin: 0; }
+@media (hover: none) and (pointer: coarse) { .snip-name, .snip-text { font-size: 16px; } }
+
+/* --- Voice input: the mic breathes while it listens --- */
+.w-slot-btn[data-widget-id="voice"].is-active,
+.w-slot-btn[data-widget-id="voice"].is-active:hover { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.w-slot-btn[data-widget-id="voice"].is-active .ico { animation: voice-listen 1.2s ease-in-out infinite; }
+@keyframes voice-listen { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .w-slot-btn[data-widget-id="voice"].is-active .ico { animation: none; } }

@@ -18,7 +18,7 @@ function shortUa(ua = '') {
   return ua.slice(0, 32) || '未知设备';
 }
 
-/** Mounted in Settings › 版本与账户 (`about`): password change, active sessions & data backup. */
+/** Mounted in Settings › 登录与版本 (`about`): password change and the signed-in browsers. */
 export function authSecuritySection(section, h) {
   const slot = el('div', 'set-slot');
   let sessions = null;
@@ -32,7 +32,7 @@ export function authSecuritySection(section, h) {
   };
 
   const render = () => {
-    const sec = section('登录密钥、在线设备与数据备份');
+    const sec = section('登录密钥与已登录的浏览器');
 
     // 1. Change Password form
     const pwDetails = el('details', 'sec-card');
@@ -41,7 +41,7 @@ export function authSecuritySection(section, h) {
     const curIn = el('input'); curIn.type = 'password'; curIn.placeholder = '当前登录密钥'; curIn.required = true;
     const newIn = el('input'); newIn.type = 'password'; newIn.placeholder = '新密钥（至少 8 位）'; newIn.required = true;
     const cfmIn = el('input'); cfmIn.type = 'password'; cfmIn.placeholder = '再次输入新密钥'; cfmIn.required = true;
-    const sub = el('button', 'btn btn-primary btn-sm', '更新密钥并注销其他设备');
+    const sub = el('button', 'btn btn-primary btn-sm', '更新密钥并让其他浏览器退出');
     sub.type = 'submit';
     pwForm.append(curIn, newIn, cfmIn, sub);
     pwForm.addEventListener('submit', async (e) => {
@@ -66,14 +66,14 @@ export function authSecuritySection(section, h) {
 
     // 2. Active Sessions list
     const sesHead = el('div', 'sheet-section-head sec-sub-head');
-    sesHead.append(el('span', 'ui-field-label', `在线设备会话（${sessions ? sessions.length : '…'}）`));
+    sesHead.append(el('span', 'ui-field-label', `已登录的浏览器（${sessions ? sessions.length : '…'}）`));
     if (sessions && sessions.length > 1) {
-      const kickAll = el('button', 'link-btn danger-text', '注销其他全部设备');
+      const kickAll = el('button', 'link-btn danger-text', '让其他浏览器全部退出');
       kickAll.type = 'button';
       kickAll.addEventListener('click', async () => {
         const res = await h.api('/api/auth/sessions/revoke-others', { method: 'POST', body: {} });
         sessions = res.sessions || [];
-        h.toast(`已注销 ${res.revoked} 个其他设备`);
+        h.toast(`已让 ${res.revoked} 个其他浏览器退出登录`);
         render();
       });
       sesHead.append(kickAll);
@@ -82,23 +82,23 @@ export function authSecuritySection(section, h) {
 
     const sesList = el('div', 'sec-list');
     if (!sessions) {
-      sesList.append(el('p', 'sheet-muted', '正在读取在线会话…'));
+      sesList.append(el('p', 'sheet-muted', '正在读取已登录的浏览器…'));
     } else {
       for (const s of sessions) {
         const row = el('div', 'ni-ch-row');
         const info = el('div', 'ni-ch-info');
         info.append(
-          el('strong', '', `${shortUa(s.ua)}${s.current ? '（当前设备）' : ''}`),
+          el('strong', '', `${shortUa(s.ua)}${s.current ? '（就是这个）' : ''}`),
           el('span', 'sheet-muted', `IP ${s.ip || '本机'} · 最近活跃 ${fmtTime(s.lastSeenAt)}`),
         );
         row.append(info);
         if (!s.current) {
-          const kick = el('button', 'link-btn danger-text', '踢出');
+          const kick = el('button', 'link-btn danger-text', '让它退出');
           kick.type = 'button';
           kick.addEventListener('click', async () => {
             const res = await h.api(`/api/auth/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
             sessions = res.sessions || [];
-            h.toast('已注销该设备');
+            h.toast('已让这个浏览器退出登录');
             render();
           });
           row.append(kick);
@@ -107,14 +107,6 @@ export function authSecuritySection(section, h) {
       }
     }
     sec.append(sesList);
-
-    // 3. Full Data Backup export
-    const bkRow = el('div', 'sec-backup-row');
-    const bkLink = el('a', 'btn btn-ghost btn-sm', '一键下载全量数据备份 (.tar.gz)');
-    bkLink.href = '/api/security/backup';
-    bkLink.download = '';
-    bkRow.append(bkLink, el('span', 'sheet-muted', '含对话、项目、记忆、待办、定时任务与配置（自动剔除密钥与会话）'));
-    sec.append(bkRow);
 
     slot.replaceChildren(sec);
   };

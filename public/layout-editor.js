@@ -1,4 +1,4 @@
-// Visual dual-surface Slot x Widget Layout Editor (mounted inside Settings › 外观与布局 › 控件与插槽布局).
+// Visual dual-surface Slot x Widget Layout Editor (Settings › 外观与布局 › 按钮与菜单布局).
 // Supports per-surface editing (desktop / touch), live 2-row wireframe preview, <select> slot moving,
 // ↑↓ + drag reorder (sortable.js with destroy()), condition rule cycling, backend Undo & history timeline.
 import { el } from './dom.js';

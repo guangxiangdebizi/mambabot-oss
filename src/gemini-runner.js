@@ -7,7 +7,9 @@ import {
   historyText, normalizeAcpTool, resolveGeminiMode, resolveGeminiSelection, safeAcpJson,
 } from './gemini-protocol.js';
 import { killProcessTree } from './proc.js';
+import { throughTunnel } from './run-link.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
+import { carryOver } from './handoff.js';
 
 const MODEL_NOT_FOUND = /\b404\b|model.*not found|unsupported model|unknown model/i;
 const COMPACT_PROMPT = '请将以上对话历史整理为一份精炼、信息无损的中文上下文交接摘要（保留目标、已确定结论、关键文件与代码改动、待办事项，禁止调用任何工具），供后续对话直接续接。';
@@ -20,10 +22,12 @@ export class GeminiRunner {
     const m = this.manager;
     if (m.shuttingDown) throw new Error('服务正在重启');
     const prompt = acpContent(content);
+    const remote = opts.remote || null;
     message.provider = 'gemini';
-    if (opts.account) message.account = opts.account;
-    const run = this.newRun({ id: opts.runId || randomUUID(), conv, msg: message, cwd: opts.cwd || m.cfg.claudeCwd });
-    run.geminiService = opts.geminiService || m.catalog?.gemini || null;
+    if (opts.account && !remote) message.account = opts.account;
+    if (remote) message.machine = remote.host;
+    const run = this.newRun({ id: opts.runId || randomUUID(), conv, msg: message, cwd: remote ? remote.cwd : opts.cwd || m.cfg.claudeCwd, remote });
+    run.geminiService = (remote ? remote.service : opts.geminiService) || m.catalog?.gemini || null;
     this.follow(run, this.execute(run, prompt, opts));
     return run;
   }
@@ -49,9 +53,11 @@ export class GeminiRunner {
 
   connect(run, opts) {
     const m = this.manager;
-    const client = new AcpClient(m.cfg, {
-      cwd: run.cwd, ...opts,
-      start: m.localHost && ((bin, args, o) => m.localHost.spawn(bin, args, { ...o, id: run.id, autoAck: false })),
+    // On another computer: its `agy`, started through the run host there (remote-runtimes.js).
+    const cfg = run.remote ? { ...m.cfg, geminiBin: 'agy', geminiPrefixArgs: [], geminiSpawn: run.remote.spawn, geminiExplain: run.remote.explain } : m.cfg;
+    const client = new AcpClient(cfg, {
+      cwd: run.cwd, runId: run.id, ...opts,
+      start: !run.remote && m.localHost && ((bin, args, o) => m.localHost.spawn(bin, args, { ...o, id: run.id, autoAck: false })),
       onBytes: followOutput(m, run),
       onUpdate: (u) => this.update(run, u),
       onRequest: (method, params, id) => this.requestPermission(run, method, params, id),
@@ -69,9 +75,11 @@ export class GeminiRunner {
     const geminiDir = opts.geminiDir || m.cfg.geminiDir;
     if (opts.compact) return this.executeCompact(run, currentUser, geminiDir, opts);
 
-    const client = this.connect(run, { geminiDir, servers: opts.mcpServers || [], bypass: opts.permissionMode === 'bypassPermissions' });
-    const plan = geminiSessionPlan(run.conv, currentUser?.parentId, run.cwd, opts.account || null);
-    const guide = m.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'gemini');
+    // A remote run's MCP servers are reached through its tunnel, whose address its host tells.
+    const servers = run.remote ? () => throughTunnel(opts.mcpServers, run.child) : opts.mcpServers || [];
+    const client = this.connect(run, { geminiDir, servers, bypass: opts.permissionMode === 'bypassPermissions' });
+    const plan = geminiSessionPlan(run.conv, currentUser?.parentId, run.cwd, run.remote ? null : opts.account || null, run.remote?.host || null);
+    const guide = m.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'gemini', run.remote);
     const session = await client.open({
       resumeSessionId: plan.mode === 'resume' ? plan.sessionId : null,
       systemAppend: guide,
@@ -89,14 +97,14 @@ export class GeminiRunner {
     const mode = resolveGeminiMode(session, opts.permissionMode);
     if (mode) await client.request('session/set_mode', { sessionId: run.sessionId, modeId: mode });
 
-    const history = client.resumed ? '' : historyText(run.conv, currentUser?.parentId);
-    if (history.length > 2 * 1024 * 1024) throw new Error('当前分支历史过长，请新建对话');
-    const prefixParts = [];
-    if (!client.systemAppended) prefixParts.push(guide);
-    if (history) prefixParts.push(`以下是当前分支的可见历史（跨服务切换时作为上下文）：\n${history}`);
-    const first = prefixParts.length
-      ? [{ type: 'text', text: `${prefixParts.join('\n\n')}\n\n当前消息：` }, ...content]
-      : content;
+    const lead = client.systemAppended ? '' : `${guide}\n\n`;
+    const carried = client.resumed ? null : await carryOver(run.conv, currentUser?.parentId, {
+      uploads: m.uploads, header: `${lead}以下是当前分支的可见历史（跨服务切换时作为上下文）：`,
+      to: { provider: 'gemini', account: opts.account || null }, toName: this.name,
+    });
+    if (carried?.part) run.translator.pushPart(carried.part);
+    const first = carried ? [...acpContent(carried.blocks), ...content]
+      : lead ? [{ type: 'text', text: `${lead}当前消息：` }, ...content] : content;
     return this.begin(run, first);
   }
 
@@ -120,7 +128,7 @@ export class GeminiRunner {
 
   async selectModel(run, session, opts) {
     const { catalog } = this.manager;
-    const catKey = opts.account ? `gemini:${opts.account}` : 'gemini';
+    const catKey = run.remote ? `gemini@${run.remote.host}` : opts.account ? `gemini:${opts.account}` : 'gemini';
     const resolved = resolveGeminiSelection(catalog?.modelsFor(catKey), session.models?.availableModels, opts.model, opts.effort);
     run.attemptedModelId = resolved.modelId;
     await run.client.request('session/set_model', { sessionId: session.sessionId, modelId: resolved.modelId });
@@ -220,7 +228,7 @@ export class GeminiRunner {
 
   async accountBlocked(run) {
     const svc = run.geminiService;
-    return svc ? (await svc.check({ force: true })).state === 'verification_required' : true;
+    return svc ? (await svc.check({ force: true, probe: true })).state === 'verification_required' : true;
   }
 
   update(run, u) {

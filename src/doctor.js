@@ -77,7 +77,7 @@ export async function runDoctor({ cfg, runtimeList, notifications, machines, bro
     title: '登录密钥安全',
     status: hasInitialSecret ? 'warn' : 'ok',
     detail: hasInitialSecret ? '仍在使用首次生成的明文密钥文件（initial-login-secret）' : '已通过网页自定义密钥，初始明文文件已清理',
-    hint: hasInitialSecret ? '建议前往「设置 › 版本与账户」修改为个人专属密钥，系统会自动删除明文文件。' : '',
+    hint: hasInitialSecret ? '建议前往「设置 › 登录与版本 › 登录密钥与已登录的浏览器」修改为个人专属密钥，系统会自动删除明文文件。' : '',
   });
 
   // 5. Python3 PTY bridge availability
@@ -102,12 +102,15 @@ export async function runDoctor({ cfg, runtimeList, notifications, machines, bro
   // 7. Outbound notification push channels
   const nCfg = notifications?.publicConfig?.();
   const activeCh = (nCfg?.channels || []).filter((c) => c.enabled !== false).length;
+  const devices = nCfg?.pushDevices || 0;
   checks.push({
     id: 'push',
     title: '锁屏/手机主动外推通道',
-    status: activeCh > 0 ? 'ok' : 'info',
-    detail: activeCh > 0 ? `已启用 ${activeCh} 个推送通道` : '尚未配置外推通道（仅网页内通知）',
-    hint: activeCh > 0 ? '' : '可在「设置 › 连接与通知」添加 Bark / 飞书 / 钉钉 / 企微 / Telegram / ntfy，锁屏也不错过授权与报错。',
+    status: activeCh + devices > 0 ? 'ok' : 'info',
+    detail: activeCh + devices > 0
+      ? [activeCh && `已启用 ${activeCh} 个推送通道`, devices && `${devices} 台设备接收系统通知`].filter(Boolean).join('，')
+      : '尚未配置外推通道（仅网页内通知）',
+    hint: activeCh + devices > 0 ? '' : '可在「设置 › 连接与通知 › 服务端主动推送」打开「这台设备接收系统通知」，或添加 Bark / 飞书 / 钉钉 / 企微 / Telegram / ntfy，锁屏也不错过授权与报错。',
   });
 
   // 8. SSH hosts discovered

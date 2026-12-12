@@ -1,7 +1,7 @@
-// Dedicated real-time Quota & Usage Dashboard (#usage-dialog).
-// Completely decoupled from Settings so checking 5-hour / weekly limits makes ONLY 1 API request
-// (/api/account?runtime=...) and displays account identity, CLI version, quota cards, and reset
-// cards side-by-side in a single scannable view.
+// Plan usage (额度与用量): the first category of Settings. Checking the 5-hour / weekly limits makes
+// one request (/api/account?runtime=...) and shows account identity, CLI version, quota cards and
+// reset cards in a single scannable pane. Every other place (model picker, sidebar footer, /usage,
+// ⌘K, /status) only shows a reading or links here.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
@@ -34,6 +34,7 @@ function until(iso) {
 
 let h = null;
 let analyticsEl = null;
+let mounted = null; // the settings pane currently showing usage
 const state = {
   runtime: null,
   data: null,
@@ -56,7 +57,31 @@ export function onUsageCacheChange(fn) {
   return () => listeners.delete(fn);
 }
 
-/** Returns a lightweight cached glance for the default runtime (used by Account Menu). */
+const GLANCE_TTL_MS = 5 * 60 * 1000;
+let prefetching = null;
+
+/**
+ * Reads the plan usage of `ids` that were not read in the last minutes, one after another (each
+ * read may start that service's CLI on the server), so the model picker can show how much is left
+ * where the owner chooses a service. Listeners hear about each one as it arrives.
+ */
+export function prefetchGlances(ids) {
+  if (prefetching || !h) return prefetching;
+  const due = ids.filter((id) => !(Date.now() - (state.cache.get(id)?.at || 0) < GLANCE_TTL_MS));
+  if (!due.length) return null;
+  prefetching = (async () => {
+    for (const id of due) {
+      try {
+        const data = await h.api(`/api/account?runtime=${encodeURIComponent(id)}`);
+        state.cache.set(id, { at: Date.now(), data });
+        notify();
+      } catch { /* that service has no usage to show now */ }
+    }
+  })().finally(() => { prefetching = null; });
+  return prefetching;
+}
+
+/** A short cached reading of a runtime's plan usage (sidebar footer, model picker). */
 export function getCachedUsageGlance(rtId) {
   const cached = state.cache.get(rtId)?.data;
   const limits = cached?.usage?.limits || [];
@@ -155,8 +180,8 @@ async function loadUsage(force, targetRuntime = state.runtime) {
 }
 
 function renderUsage() {
-  const body = $('usage-body');
-  if (!body || !$('usage-dialog')?.open) return;
+  const body = mounted;
+  if (!body?.isConnected) return;
   const { data, error, loading, runtime } = state;
   const runtimes = h.runtimes();
   const defRt = h.defaultRuntime();
@@ -288,40 +313,57 @@ function renderUsage() {
   // 4. Local 7d / 30d usage & cost attribution ledger
   if (analyticsEl) body.append(analyticsEl);
 
-  // 5. Clean navigation bridge to /status and Settings › AI
+  // 5. The live context and spend of the open conversation live in /status.
   const footBar = el('div', 'us-links');
-  const statusBtn = el('button', 'link-btn', '当前对话上下文与花费 (/status) →');
+  const statusBtn = el('button', 'link-btn', '当前对话的上下文与花费 (/status) →');
   statusBtn.type = 'button';
   statusBtn.addEventListener('click', () => {
-    closeDialogStack($('usage-dialog'));
+    closeDialogStack($('settings-dialog'));
     h.openStatus?.();
   });
-  const aiBtn = el('button', 'link-btn', '切换新对话默认 AI 服务 →');
-  aiBtn.type = 'button';
-  aiBtn.addEventListener('click', () => {
-    closeDialogStack($('usage-dialog'));
-    h.openSettings?.('ai');
-  });
-  footBar.append(statusBtn, aiBtn);
+  footBar.append(statusBtn);
   body.append(footBar);
 }
 
+let wantRuntime = null;
+
+/** Opens Settings › 额度与用量, optionally on one service. */
 export function openUsage(targetRuntime = null) {
-  const dlg = $('usage-dialog');
-  if (!dlg) return;
-  if (!dlg.open) dlg.showModal();
+  wantRuntime = targetRuntime;
+  h?.openSettings?.('usage');
+}
+
+/** The usage pane Settings mounts as its first category. */
+export function usagePane() {
+  const body = el('div', 'us-body us-pane');
+  mounted = body;
   analyticsEl?._cleanup?.();
   analyticsEl = analyticsBlock(h);
-  state.runtime = targetRuntime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
-  loadUsage(false, state.runtime);
+  const rt = wantRuntime || state.runtime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
+  wantRuntime = null;
+  const hit = state.cache.get(rt);
+  // A reading from the last minutes is shown as is; 刷新 reads again.
+  if (hit && Date.now() - hit.at < GLANCE_TTL_MS) {
+    state.runtime = rt;
+    state.data = hit.data;
+    state.error = '';
+    state.loading = false;
+    queueMicrotask(renderUsage);
+  } else {
+    queueMicrotask(() => loadUsage(false, rt));
+  }
+  body._cleanup = () => {
+    if (mounted !== body) return;
+    state.ctrl?.abort();
+    state.seq += 1;
+    state.loading = false;
+    analyticsEl?._cleanup?.();
+    analyticsEl = null;
+    mounted = null;
+  };
+  return body;
 }
 
 export function initUsage(hooks) {
   h = hooks;
-  const dlg = $('usage-dialog');
-  if (!dlg) return;
-  dlg.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close]') || e.target === dlg) dlg.close();
-  });
-  dlg.addEventListener('close', () => { state.ctrl?.abort(); analyticsEl?._cleanup?.(); analyticsEl = null; });
 }

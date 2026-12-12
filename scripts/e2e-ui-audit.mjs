@@ -342,12 +342,18 @@ async function runProfile(browser, ctx, seeded, profile) {
   await checkInvariants(page, `${name}:claude-plus-menu`);
   if (name === 'mobile-light' || name === 'desktop-light') await shot('01-claude-plus-menu');
 
-  // Test Perm in-place submenu inside + menu
-  await page.locator('#menu-pop .menu-item', { hasText: '权限模式' }).click();
-  await page.waitForTimeout(150);
-  assert.match(await page.locator('#menu-pop').textContent(), /完全放行/, `${name}: perm submenu did not open`);
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(120);
+  // Permission mode has one control (Settings › 权限与安全); the + menu row shows it and links there.
+  const permRow = page.locator('#menu-pop .menu-item', { hasText: '权限模式' });
+  if (await permRow.count()) {
+    await permRow.click();
+    await page.waitForSelector('#settings-dialog[open]');
+    assert.match(await page.locator('#settings-dialog').textContent(), /完全放行/, `${name}: perm row did not open Settings › 权限与安全`);
+    await page.locator('#settings-dialog [data-close]').first().click();
+    await page.waitForTimeout(120);
+  } else {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(120);
+  }
 
   await openConvByTitle('Codex 剩余上下文验证');
   await page.click('#attach-btn');
@@ -369,9 +375,7 @@ async function runProfile(browser, ctx, seeded, profile) {
   // --- Journey 2: Live AI edit_ui_layout -> SSE DOM move (<800ms) + Top-Layer Undo Toast + Context Popover ---
   // Open Settings first to verify Top-Layer Toast renders ABOVE an open <dialog>!
   await openDrawerIfMobile();
-  await page.click('#account-btn');
-  await page.waitForSelector('#account-pop:not([hidden])');
-  await page.locator('#account-pop .acct-item', { hasText: '设置' }).click();
+  await page.click('#account-btn'); // the sidebar's bottom row opens Settings directly
   await page.waitForSelector('#settings-dialog[open]');
   await page.waitForTimeout(200);
 
@@ -445,19 +449,23 @@ async function runProfile(browser, ctx, seeded, profile) {
   // --- Journey 3: Usage Dashboard (Regression check for screenshot 11:12!) ---
   await openDrawerIfMobile();
   await page.click('#account-btn');
-  await page.waitForSelector('#account-pop:not([hidden])');
-  await page.locator('#account-pop .acct-item', { hasText: '额度与用量' }).click();
-  await page.waitForSelector('#usage-dialog[open]');
-  await page.waitForSelector('#usage-dialog .usage-switch button', { timeout: 4000 });
+  await page.waitForSelector('#settings-dialog[open]');
+  // 额度与用量 is Settings' first category: open it the way a phone user would.
+  if (await page.locator('#settings-dialog .set-dir-row[data-tab="usage"]').count()) {
+    await page.locator('#settings-dialog .set-dir-row[data-tab="usage"]').click();
+  } else {
+    await page.locator('#settings-nav [data-tab="usage"]').click();
+  }
+  await page.waitForSelector('#settings-dialog .us-pane .usage-switch button', { timeout: 4000 });
   await page.waitForTimeout(200);
   await checkInvariants(page, `${name}:usage-dashboard`);
   // Test switching 7d -> 30d analytics seg highlight (fixes P1-6!)
-  const btn30 = page.locator('#usage-dialog .us-analytics .seg button', { hasText: '近 30 天' });
+  const btn30 = page.locator('#settings-dialog .us-analytics .seg button', { hasText: '近 30 天' });
   await btn30.click();
   await page.waitForTimeout(150);
   assert.equal(await btn30.getAttribute('aria-checked'), 'true', `${name}: 30d button aria-checked not set`);
   await shot('04-usage-dashboard');
-  await page.locator('#usage-dialog [data-close]').click();
+  await page.locator('#settings-dialog [data-close]').first().click();
   await page.waitForTimeout(150);
 
   // --- Journey 4: Workbench L1 -> L2 -> L3 Drilldown (Regression check for screenshot 11:21!) ---
@@ -572,9 +580,7 @@ async function runProfile(browser, ctx, seeded, profile) {
 
   // --- Journey 5: Settings L1 -> L2 -> L3 (Layout Editor + Changelog + Extensions) ---
   await openDrawerIfMobile();
-  await page.click('#account-btn');
-  await page.waitForSelector('#account-pop:not([hidden])');
-  await page.locator('#account-pop .acct-item', { hasText: '设置' }).click();
+  await page.click('#account-btn'); // the sidebar's bottom row opens Settings directly
   await page.waitForSelector('#settings-dialog[open]');
   await page.waitForTimeout(180);
 
@@ -582,12 +588,16 @@ async function runProfile(browser, ctx, seeded, profile) {
     await checkInvariants(page, `${name}:settings-L1-dir`);
     await page.locator('#settings-body .set-dir-row', { hasText: '外观与布局' }).click();
     await page.waitForTimeout(180);
+  } else {
+    // Settings opens on its first category (额度与用量); pick 外观与布局 from the sidebar.
+    await page.locator('#settings-nav [data-tab="appearance"]').click();
+    await page.waitForTimeout(180);
   }
   await checkInvariants(page, `${name}:settings-appearance-L2`);
   await shot('09-settings-appearance-L2');
 
   // Drill into L3 Visual Layout Editor!
-  await page.locator('#settings-body .dd-row-main', { hasText: '界面控件与插槽布局' }).click();
+  await page.locator('#settings-body .dd-row-main', { hasText: '按钮与菜单布局' }).click();
   await page.waitForSelector('#settings-body .le-preview');
   await page.waitForTimeout(180);
   await checkInvariants(page, `${name}:settings-layout-editor-L3`);
@@ -598,13 +608,13 @@ async function runProfile(browser, ctx, seeded, profile) {
   await page.waitForSelector('#settings-dialog[open]');
   await page.waitForSelector('#settings-body .ui-presets');
 
-  // Navigate to 版本与账户 -> L3 更新日志与运行环境
+  // Navigate to 登录与版本 -> L3 更新日志与运行环境
   if (isMobile) {
     await page.click('#settings-back');
     await page.waitForSelector('#settings-body .set-dir-row');
-    await page.locator('#settings-body .set-dir-row', { hasText: '版本与账户' }).click();
+    await page.locator('#settings-body .set-dir-row', { hasText: '登录与版本' }).click();
   } else {
-    await page.locator('#settings-nav .set-nav-item', { hasText: '版本与账户' }).click();
+    await page.locator('#settings-nav .set-nav-item', { hasText: '登录与版本' }).click();
   }
   await page.waitForSelector('#settings-body .ver-hero');
   await page.waitForTimeout(150);

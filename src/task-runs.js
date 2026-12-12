@@ -46,6 +46,7 @@ export class TaskRunLog {
     }
     this.runs = kept.reverse();
     this.byRunId = new Map(this.runs.map((r) => [r.runId, r]));
+    for (const r of this.runs) for (const a of r.aliases || []) this.byRunId.set(a, r);
   }
 
   append(record) {
@@ -86,6 +87,16 @@ export class TaskRunLog {
     rec.durationMs = Number.isFinite(ms) && ms >= 0 ? ms : null;
     if (costUsd !== null && costUsd !== undefined) rec.costUsd = costUsd;
     if (tokens !== null && tokens !== undefined) rec.tokens = tokens;
+    this.append(rec).catch(() => {});
+    return rec;
+  }
+
+  /** The reply moved to another runtime (failover.js): its result ends this record. */
+  alias(runId, nextRunId) {
+    const rec = this.byRunId.get(runId);
+    if (!rec || !nextRunId) return null;
+    rec.aliases = [...(rec.aliases || []), nextRunId];
+    this.byRunId.set(nextRunId, rec);
     this.append(rec).catch(() => {});
     return rec;
   }

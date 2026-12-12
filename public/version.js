@@ -92,7 +92,7 @@ function renderHighlights(highlights = []) {
   return ul;
 }
 
-/** Compact L2 Overview Hero + Update Banner inside Settings › 版本与账户. */
+/** Compact L2 Overview Hero + Update Banner inside Settings › 登录与版本. */
 export function versionSettingsSection(section, h) {
   const slot = el('div', 'ver-slot');
   let checking = false;
@@ -116,13 +116,10 @@ export function versionSettingsSection(section, h) {
       titleRow.append(el('span', 'ver-pill warn', `新版本 v${v.latest}`));
     } else if (v?.checkState === 'ok') {
       titleRow.append(el('span', 'ver-pill ok', '已是最新'));
-    } else if (v?.checkState === 'disabled') {
-      titleRow.append(el('span', 'ver-pill muted', '离线模式'));
     }
     const metaParts = [];
     if (v?.commit) metaParts.push(`构建 ${v.commit.slice(0, 7)}`);
     if (v?.checkedAt) metaParts.push(`检查于 ${when(v.checkedAt)}`);
-    else metaParts.push(location.host);
     info.append(titleRow, el('span', 'ver-meta', metaParts.join(' · ')));
     left.append(logo, info);
 

@@ -7,7 +7,7 @@ import { DEFAULT_LAYOUTS } from './widget-registry.js';
 
 export const PRESET_LIST = [
   { id: 'simple', name: '极简对话', desc: '只留干净聊天与文档阅读，隐藏进阶工作台' },
-  { id: 'standard', name: '标准工作台', desc: '默认人体工学：顶栏折叠、输入栏清爽无误触' },
+  { id: 'standard', name: '标准', desc: '默认人体工学：顶栏折叠、输入栏清爽无误触' },
   { id: 'pro', name: '专业极客', desc: '高密度宽屏 + 桌面顶栏纯图标快切与上下文环' },
 ];
 
@@ -334,18 +334,19 @@ export function stopAppEvents() {
 
 /* ---------------- lifecycle-aware empty-state starters ---------------- */
 
+/** What 「对话定制界面」 and 「AI 帮我配」 both ask, so the two entries behave the same. */
+export const CUSTOMIZE_PROMPT = '我想调整 MambaBot 的按钮与菜单布局：先看一下当前配置，问问我的偏好，再用 edit_ui_layout 直接帮我改好。';
+
 export function buildEmptyStarters() {
   const eff = lifecycle.effective || DEFAULT_LIFECYCLE.effective;
   if (!eff.showEmptyStarters) return null;
   const clicked = new Set(lifecycle.milestones?.clickedStarters || []);
   const forceAll = current.guidance?.mode === 'always' || current.composer?.showStarters === true;
-  const hasWorkbench = ['daily', 'todos', 'memory', 'tasks', 'monitor'].some((id) => isModuleEnabled(id));
+  // Two questions a newcomer has and cannot click their way to; the workbench and the files panel
+  // already have their own buttons, so they get no second one here.
   const candidates = [
     { id: 'discover', icon: 'sparkles', label: '探索平台功能', run: () => hooks.askAi?.('介绍一下 MambaBot 当前有哪些功能，按日常高频和进阶工具帮我整理一下') },
-    { id: 'customize', icon: 'sliders', label: '对话定制界面', run: () => hooks.askAi?.('我想实时定制一下 MambaBot 的界面布局，先问问我的偏好，再用 edit_ui_layout 直接帮我实时改好') },
-    hasWorkbench
-      ? { id: 'workbench', icon: 'layers', label: '打开今日工作台', run: () => hooks.openWorkbench?.() }
-      : { id: 'reader', icon: 'folder', label: '打开文件与阅读器', run: () => hooks.openPanel?.files?.() },
+    { id: 'customize', icon: 'sliders', label: '对话定制界面', run: () => hooks.askAi?.(CUSTOMIZE_PROMPT) },
   ];
   const items = forceAll ? candidates : candidates.filter((x) => !clicked.has(x.id));
   if (!items.length) return null;

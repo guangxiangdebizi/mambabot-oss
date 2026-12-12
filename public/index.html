@@ -22,6 +22,11 @@
   <link rel="stylesheet" href="/slots.css">
   <link rel="stylesheet" href="/context-meter.css">
   <link rel="stylesheet" href="/drilldown.css">
+  <link rel="stylesheet" href="/failover.css">
+  <link rel="stylesheet" href="/composer-aids.css">
+  <link rel="stylesheet" href="/cli-settings.css">
+  <link rel="stylesheet" href="/offline.css">
+  <link rel="stylesheet" href="/rich.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -64,7 +69,7 @@
   <link rel="modulepreload" href="/layout-editor.js">
   <link rel="modulepreload" href="/version.js">
   <link rel="modulepreload" href="/usage.js">
-  <link rel="modulepreload" href="/account-menu.js">
+  <link rel="modulepreload" href="/sidebar-footer.js">
   <link rel="modulepreload" href="/settings-sections.js">
   <link rel="modulepreload" href="/settings.js">
   <link rel="modulepreload" href="/ui-customizer.js">
@@ -82,6 +87,11 @@
   <link rel="modulepreload" href="/term-pty.js">
   <link rel="modulepreload" href="/project-settings.js">
   <link rel="modulepreload" href="/git-panel.js">
+  <link rel="modulepreload" href="/carry-note.js">
+  <link rel="modulepreload" href="/snippets.js">
+  <link rel="modulepreload" href="/snippet-fill.js">
+  <link rel="modulepreload" href="/snippets-settings.js">
+  <link rel="modulepreload" href="/voice.js">
   <link rel="modulepreload" href="/security-ui.js">
   <script type="module" src="/app.js"></script>
 </head>
@@ -125,10 +135,9 @@
         <div id="conv-groups"></div>
       </nav>
       <div class="sb-foot">
-        <button id="account-btn" type="button" class="sb-row acct-entry" aria-haspopup="menu" aria-controls="account-pop" aria-expanded="false">
+        <button id="account-btn" type="button" class="sb-row acct-entry" aria-haspopup="dialog" aria-controls="settings-dialog">
           <span id="account-avatar" class="acct-avatar" aria-hidden="true"></span>
-          <span class="acct-entry-text"><span id="account-title" class="acct-entry-title">个人账户</span><span id="account-sub" class="acct-entry-sub">额度、设置与版本</span></span>
-          <span class="acct-entry-caret" data-icon="chevron-up" aria-hidden="true"></span>
+          <span class="acct-entry-text"><span id="account-title" class="acct-entry-title">设置</span><span id="account-sub" class="acct-entry-sub" hidden></span></span>
         </button>
       </div>
     </aside>
@@ -374,7 +383,6 @@
   </div>
 
   <div id="menu-pop" class="popover menu-pop" role="menu" hidden></div>
-  <div id="account-pop" class="popover acct-pop" role="menu" aria-label="账户与个人中心" hidden></div>
   <div id="notify-pop" class="ni-pop" role="dialog" aria-label="通知中心" hidden></div>
   <div id="pop-scrim" class="pop-scrim" hidden></div>
 
@@ -452,14 +460,6 @@
         <div id="uc-foot" class="uc-foot" hidden></div>
       </div>
     </div>
-  </dialog>
-  <!-- 额度与用量: dedicated real-time quota dashboard (usage.js) -->
-  <dialog id="usage-dialog" class="dialog sheet us-sheet" aria-labelledby="usage-title">
-    <div class="sheet-head">
-      <h2 id="usage-title" class="dialog-title">额度与用量</h2>
-      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
-    </div>
-    <div id="usage-body" class="sheet-body us-body"></div>
   </dialog>
   <!-- 系统设置: categorized 2-column desktop / directory-drilldown mobile shell (settings.js) -->
   <dialog id="settings-dialog" class="dialog sheet set-sheet" aria-labelledby="settings-title">

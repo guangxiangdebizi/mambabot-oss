@@ -1,6 +1,7 @@
 // Remote machines (远程机器): the owner's own computers, reached from the server with an SSH
-// alias in its ~/.ssh/config and browsed read-only over SFTP (see src/machines.js). This module
-// keeps the list, renders the settings section and the folder picker of the project dialog.
+// alias in its ~/.ssh/config and browsed over SFTP (see src/machines.js), read-only unless the
+// owner turns on 「允许写入」 for a machine. This module keeps the list, renders the settings
+// section and the folder picker of the project dialog.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 
@@ -74,6 +75,7 @@ export function machinesSection(section) {
       top.append(name, badge);
       const roots = el('div', 'mc-roots');
       for (const r of m.roots) roots.append(el('code', '', r.display));
+      roots.append(el('span', 'mc-rw', m.writable ? '允许写入' : '只读'));
       const actions = el('div', 'mc-actions');
       const btn = (text, fn, cls = 'link-btn') => { const b = el('button', cls, text); b.type = 'button'; b.addEventListener('click', fn); return b; };
       actions.append(
@@ -98,7 +100,7 @@ export function machinesSection(section) {
     add.type = 'button';
     add.prepend(icon('plus', 16));
     add.addEventListener('click', () => { editing = 'new'; error = ''; render(); });
-    body.append(add, el('p', 'sheet-muted', '用服务器上已经配置好的 SSH 别名（~/.ssh/config 里的 Host）连接你的电脑，通过 sftp 只读浏览下面列出的目录：可以预览和下载，不能修改或删除。MambaBot 不保存密码，也不生成或导出密钥；.ssh、私钥、.env、AppData 等位置不会显示。'));
+    body.append(add, el('p', 'sheet-muted', '用服务器上已经配置好的 SSH 别名（~/.ssh/config 里的 Host）连接你的电脑，通过 sftp 浏览下面列出的目录：可以预览和下载；打开「允许写入」后还能在网页上编辑、新建、重命名和删除。MambaBot 不保存密码，也不生成或导出密钥；.ssh、私钥、.env、AppData 等位置不会显示，也不能修改。'));
   };
 
   const form = (m) => {
@@ -137,6 +139,19 @@ export function machinesSection(section) {
       f.append(field('SSH 主机别名', host, 'mc-host', '来自服务器的 ~/.ssh/config。'));
     }
     f.append(field('允许浏览的目录（每行一个）', roots, 'mc-roots', 'Windows 写 D:\\Projects，Linux/macOS 写 /home/me/work。不能是整个磁盘。'));
+    // Off by default; on, files in these folders (and in this machine's projects) can be changed from the page.
+    const writable = el('input');
+    writable.type = 'checkbox';
+    writable.id = 'mc-writable';
+    writable.checked = Boolean(m?.writable);
+    const toggle = el('label', 'ui-toggle-row mc-toggle');
+    toggle.htmlFor = writable.id;
+    const text = el('span', 'ui-toggle-text');
+    text.append(el('span', 'ui-toggle-title', '允许写入'), el('span', 'ui-toggle-desc', '在网页上编辑、新建、重命名和删除这些目录里的文件。保存前会检查文件有没有被别处改过。'));
+    const sw = el('span', 'ui-switch');
+    sw.append(writable, el('span', 'ui-switch-track'));
+    toggle.append(text, sw);
+    f.append(toggle);
     if (error) f.append(el('p', 'sheet-error', error));
     const actions = el('div', 'dialog-actions');
     const cancel = el('button', 'btn btn-ghost btn-sm', '取消');
@@ -150,7 +165,7 @@ export function machinesSection(section) {
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       save.disabled = true;
-      const body = { name: name.value, host: host.value, roots: roots.value.split('\n') };
+      const body = { name: name.value, host: host.value, roots: roots.value.split('\n'), writable: writable.checked };
       try {
         const d = await h.api(m ? `/api/machines/${enc(m.id)}` : '/api/machines', { method: m ? 'PATCH' : 'POST', body });
         Object.assign(cache, { machines: d.machines, sshHosts: d.sshHosts });

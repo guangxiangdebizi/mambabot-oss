@@ -432,7 +432,17 @@ function render() {
     const sec = el('div', 'dl-sched-sec');
     sec.append(el('strong', '', `当日自动定时任务（${st.scheduledTasks.length}）`));
     for (const tk of st.scheduledTasks) {
-      const hm = tk.nextRunAt ? new Date(tk.nextRunAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+      // In the server's clock, like the day's blocks and the task's own schedule text (cron runs there).
+      let hm = '';
+      if (tk.nextRunAt) {
+        const at = Date.parse(tk.nextRunAt);
+        if (st.clock) {
+          const d = new Date(at + st.clock.offsetMin * 60000);
+          hm = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+        } else {
+          hm = new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+        }
+      }
       sec.append(el('p', 'sheet-muted', `${hm} · ${tk.name}（${tk.scheduleText}）`));
     }
     root.append(sec);

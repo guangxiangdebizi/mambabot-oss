@@ -1,9 +1,19 @@
-// Stand-in for `ssh` in both remote folder-picker ControlMaster tests (`FAKE_SSH_STATE`) and
-// device-monitor tests (`FAKE_SSH_MAP` / `FAKE_SSH_OUT_<alias>`).
+// Stand-in for `ssh` in remote folder-picker ControlMaster tests (`FAKE_SSH_STATE`), the SFTP subsystem (`-s`)
+// and device-monitor tests (`FAKE_SSH_MAP` / `FAKE_SSH_OUT_<alias>`).
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
+
+// `ssh -s <host> sftp`: the SFTP subsystem, served by fake-sftp-server.mjs.
+if (args.includes('-s')) {
+  if (args[args.length - 2] === 'offline-pc') {
+    process.stderr.write('ssh: connect to host 127.0.0.1 port 22022: Connection refused\n');
+    process.exit(255);
+  }
+  await (await import('./fake-sftp-server.mjs')).serve();
+  process.exit(0);
+}
 
 if (process.env.FAKE_SSH_STATE && (args.includes('-O') || args.includes('-N') || !args.includes('--'))) {
   const host = args[args.length - 1];

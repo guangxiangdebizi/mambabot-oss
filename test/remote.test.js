@@ -15,7 +15,7 @@ const FAKE_MON_SSH = fixture('fake-ssh.mjs');
 test('remote runtime ids, the launcher and failure messages', () => {
   assert.deepEqual(parseRuntime('claude@studio-pc'), { provider: 'claude', account: null, machine: 'studio-pc' });
   assert.deepEqual(parseRuntime('codex@dev-laptop'), { provider: 'codex', account: null, machine: 'dev-laptop' });
-  assert.equal(parseRuntime('gemini@pc'), null);
+  assert.deepEqual(parseRuntime('gemini@pc'), { provider: 'gemini', account: null, machine: 'pc' });
   assert.equal(parseRuntime('claude@bad/host'), null);
   assert.deepEqual(parseRuntime('claude:/home/u/.claude-two'), { provider: 'claude', account: '/home/u/.claude-two' });
   assert.equal(runtimeId('codex', null, 'pc'), 'codex@pc');
@@ -97,7 +97,9 @@ test('replies run on a connected computer; its sessions and threads stay there',
     assert.match(r2.text, new RegExp(`^resume=${r1.msg.sessionId} `));
     const r3 = await reply(chat.id, 'handoff?', { parentId: r2.msg.id });
     assert.match(r3.text, /你运行在所有者自己的电脑「测试电脑」上（Linux）/);
-    assert.doesNotMatch(r3.text, /browseros-neo|assistant-tasks/);
+    // MambaBot's own tools reach it through the run's tunnel; the server's browser does not.
+    assert.match(r3.text, /assistant-tasks/);
+    assert.doesNotMatch(r3.text, /browseros-neo/);
     assert.equal((await api('GET', `/api/conversations/${chat.id}/status`)).json.machine, 'pc1');
 
     // A reply that fails for an account reason there (no balance) makes that runtime unavailable,

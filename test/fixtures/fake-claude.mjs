@@ -1,5 +1,7 @@
 // Stand-in for `claude -p --input-format stream-json --output-format stream-json`.
+import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
 // Behaviour is chosen by the user prompt: slow | steps | background | tool | crash | args | echo | (default).
 // A user message that arrives mid-turn is queued and taken in at the next step, as the CLI does.
 import { randomUUID } from 'node:crypto';
@@ -85,10 +87,26 @@ async function onUser(content) {
   const text = textOf(content);
   out({ type: 'system', subtype: 'init', session_id: sessionId, model: runtimeModel });
   if (text.includes('crash')) process.exit(3);
+  if (isMcpPrompt(text)) {
+    // --mcp-config: a file (or JSON text), as the real CLI takes it.
+    const cfgArg = flag('--mcp-config') || '{}';
+    const file = existsSync(cfgArg) ? cfgArg : '';
+    const s = `${await mcpPrompt(text, JSON.parse(file ? readFileSync(file, 'utf8') : cfgArg).mcpServers)} FILE:${file}`;
+    streamText('msg_m', [s]);
+    result(s);
+    return;
+  }
   if (text.includes('nobalance')) {
     // What the CLI reports for an API account with no balance left.
     const s = 'Failed to authenticate. API Error: 403 Insufficient account balance';
     streamText('msg_b', [s]);
+    out({ type: 'result', subtype: 'success', is_error: true, result: s, session_id: sessionId, permission_denials: [] });
+    return;
+  }
+  if (text.includes('claude-limit')) {
+    // What Claude Code says once the plan's limit is reached.
+    const s = "You've hit your limit · resets 3pm (Asia/Shanghai)";
+    streamText('msg_l', [s]);
     out({ type: 'result', subtype: 'success', is_error: true, result: s, session_id: sessionId, permission_denials: [] });
     return;
   }
@@ -231,7 +249,8 @@ process.stdin.on('data', (chunk) => {
         subscription_type: 'pro', rate_limits_available: true,
         rate_limits: {
           extra_usage: { is_enabled: false },
-          limits: [
+          // FAKE_CLAUDE_USAGE: a JSON file with the limits to report (quota warnings).
+          limits: process.env.FAKE_CLAUDE_USAGE ? JSON.parse(readFileSync(process.env.FAKE_CLAUDE_USAGE, 'utf8')) : [
             { kind: 'session', group: 'session', percent: 9, severity: 'normal', resets_at: '2026-10-28T12:20:00.487730+00:00' },
             { kind: 'weekly_all', group: 'weekly', percent: 11, severity: 'normal', resets_at: '2026-10-28T16:00:00+00:00' },
           ],

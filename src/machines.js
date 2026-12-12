@@ -6,7 +6,8 @@ import { basename, extname, join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { copyTimeout, lanes } from './lanes.js';
 import { browseDir, resolveProjectDir } from './machine-browse.js';
-import { buildPreview, previewPart, typeOf } from './preview.js';
+import { buildPreview, kindOf, previewPart, typeOf } from './preview.js';
+import { RemoteFiles } from './remote-files.js';
 import { parseSshHostsText, readSshHosts } from './ssh-config.js';
 import {
   LIST_TTL_MS, MAX_ENTRIES, MachineError, displayPath, hasHiddenSegment, hiddenName, isDiskRoot, isHiddenDir,
@@ -24,8 +25,9 @@ export { MachineError, displayPath, parseLsLine, remotePath, remoteWithin, unesc
 // Every request first canonicalises the allowed root and the target directory on the remote
 // side (`cd` + `pwd`, which resolves `..` and symlinks), and refuses anything outside the root.
 // Symbolic links are not listed, secret files and folders are hidden as on this host (plus the
-// usual Windows credential locations), and files are copied into a small local cache before
-// the reader sees them, with a size limit so a large file cannot clog a slow tunnel.
+// usual Windows credential locations). Files themselves go through remote-files.js: small ones
+// are copied into a local cache for the reader, downloads and large ones stream, and a machine
+// the owner marked 「允许写入」 can be edited.
 
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const STATUS_TTL_MS = 30 * 1000;
@@ -121,6 +123,7 @@ export class MachineStore {
     this.status = new Map();
     this.copies = new Map();
     this.extraRootsOf = null;
+    this.files = new RemoteFiles(this, offline);
   }
 
   async load() {
@@ -145,7 +148,7 @@ export class MachineStore {
   view(m) {
     const s = this.status.get(m.id);
     return {
-      id: m.id, name: m.name, host: m.host,
+      id: m.id, name: m.name, host: m.host, writable: Boolean(m.writable),
       roots: m.roots.map((p) => ({ path: p, display: displayPath(p) })),
       online: s ? s.online : null, error: s?.online === false ? s.error : null, checkedAt: s ? new Date(s.at).toISOString() : null,
     };
@@ -169,7 +172,8 @@ export class MachineStore {
       if (isDiskRoot(r)) throw new MachineError(400, '不能把整个磁盘设为允许浏览的目录，请选一个具体的文件夹');
       if (hasHiddenSegment(r)) throw new MachineError(400, `${displayPath(r)} 位于含有凭据的位置，不能浏览`);
     }
-    return { name, host, roots };
+    const writable = Boolean(body.writable ?? current?.writable);
+    return { name, host, roots, writable };
   }
 
   async create(body) {
@@ -362,9 +366,10 @@ export class MachineStore {
 
   /**
    * A regular file inside a root, copied into the local cache (keyed by path, size and date, so
-   * an unchanged file is fetched once). Returns { path (local), name, size, display }.
+   * an unchanged file is fetched once). Returns { path (local), name, size, display, mtime(Ms) }.
+   * With `big`, a file above the cache limit comes back as { big: true, … } instead of a 413.
    */
-  async fetch(id, rootPath, raw) {
+  async fetch(id, rootPath, raw, { big = false } = {}) {
     const m = this.get(id);
     if (!m) throw new MachineError(404, '远程机器不存在');
     const scope = this.scope(m, rootPath);
@@ -374,15 +379,18 @@ export class MachineStore {
     if (parts.slice(0, -1).some((p) => isHiddenDir(p)) || hiddenName(name, 'file')) {
       throw new MachineError(403, '这个文件可能含有凭据，不能在网页上查看');
     }
+    if (this.sshBin) return this.files.fetch(m, scope, parts, { big });
+    // Without ssh (tests, sftp-only setups): list the folder and `get` the file with sftp.
     const { dirReal, entries } = await this.listCanonical(m, scope, parts.slice(0, -1));
     const entry = entries.find((e) => e.name === name);
     if (!entry) throw new MachineError(404, '文件不存在');
     if (entry.type === 'dir') return { dir: true, display: displayPath(joinRemote(dirReal, name)), path: parts.join('/') };
     if (entry.type !== 'file') throw new MachineError(403, '只能查看普通文件（不跟随符号链接）');
+    const remote = joinRemote(dirReal, name);
     if (entry.size > this.maxFile) {
+      if (big) return { big: true, name, size: entry.size, display: displayPath(remote), mtime: entry.mtime };
       throw new MachineError(413, `文件有 ${(entry.size / 1048576).toFixed(1)} MB，超过远程预览上限 ${Math.round(this.maxFile / 1048576)} MB。可以让 Claude 转换或压缩后再看。`);
     }
-    const remote = joinRemote(dirReal, name);
     const key = createHash('sha256').update(`${m.host}\0${fold(remote)}\0${entry.size}\0${entry.date}`).digest('hex').slice(0, 40);
     const local = join(this.cacheDir, `${key}${extname(name).toLowerCase().replace(/[^.\w]/g, '')}`);
     const have = await stat(local).catch(() => null);
@@ -409,16 +417,44 @@ export class MachineStore {
   }
 
   async preview(id, rootPath, raw, { sheet = 0, tail = false } = {}) {
-    const f = await this.fetch(id, rootPath, raw);
+    const f = await this.fetch(id, rootPath, raw, { big: true });
     if (f.dir) return { path: f.path, kind: 'dir', display: f.display };
-    const file = await buildPreview(f.path, { display: relParts(raw).join('/'), name: f.name, sheet, tail });
-    return { ...file, mtime: f.mtime || file.mtime, remote: f.display };
+    const display = relParts(raw).join('/');
+    if (f.big) {
+      // Too large to copy for the reader: video and sound play from the stream, the rest downloads.
+      const kind = ['video', 'audio'].includes(kindOf(f.name)) && this.sshBin ? kindOf(f.name) : 'binary';
+      return {
+        path: display, name: f.name, size: f.size, mtime: f.mtime, mtimeMs: f.mtimeMs, type: typeOf(f.name), kind, remote: f.display,
+        ...(kind === 'binary' ? { note: `文件有 ${(f.size / 1048576).toFixed(1)} MB，不在网页里预览，可以直接下载。` } : {}),
+      };
+    }
+    const file = await buildPreview(f.path, { display, name: f.name, sheet, tail });
+    // The editor checks the remote file's own date and size before it saves (see file-ops.js).
+    return { ...file, mtime: f.mtime || file.mtime, mtimeMs: f.mtimeMs ?? null, remote: f.display };
   }
 
-  async raw(id, rootPath, raw) {
+  /**
+   * The bytes of a file: from the local cache when small, else (and for every download) streamed
+   * from the machine (see RemoteFiles.raw). Without ssh, only cached copies.
+   */
+  async raw(id, rootPath, raw, { download = false } = {}) {
+    const m = this.get(id);
+    if (m && this.sshBin) {
+      const parts = relParts(raw);
+      if (!parts.length) throw new MachineError(400, '缺少文件路径');
+      return this.files.raw(m, this.scope(m, rootPath), parts, { download });
+    }
     const f = await this.fetch(id, rootPath, raw);
     if (f.dir) throw new MachineError(400, '这不是文件');
     return { path: f.path, name: f.name, size: f.size, type: typeOf(f.name), etag: `"${basename(f.path)}"` };
+  }
+
+  /** Runs a file operation (file-ops.js) on a folder of a machine the owner made writable. */
+  write(id, rootPath, fn) {
+    const m = this.get(id);
+    if (!m) throw new MachineError(404, '远程机器不存在');
+    if (!this.sshBin) throw new MachineError(501, '没有 ssh，不能写入远程机器');
+    return this.files.write(m, this.scope(m, rootPath), fn);
   }
 
   async part(id, rootPath, raw, entry) {

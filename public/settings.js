@@ -13,7 +13,7 @@ import {
 } from './version.js';
 import {
   appearanceSection, behaviorSettingsSection, guidanceDetailsSubpage, layoutEditorSubpage,
-  layoutModulesSubpage, logoutSafeSection, memorySettingsSection,
+  layoutModulesSubpage, memorySettingsSection,
 } from './ui-customizer.js';
 import {
   accountLinksSection, concurrencySection, notifySection, permissionSection,
@@ -22,24 +22,30 @@ import {
 import { pushChannelsSection } from './notify-ui.js';
 import { authSecuritySection, policyAuditSection } from './security-ui.js';
 import { doctorSection, extensionsSection } from './ecosystem-ui.js';
+import { failoverPage, failoverRow } from './failover.js';
 import { trackEvent } from './behavior.js';
+import { snippetsSection } from './snippets-settings.js';
+import { getCachedUsageGlance, usagePane } from './usage.js';
+import { CLI_SUBPAGES, cliInstallSection } from './cli-settings.js';
 
 const $ = (id) => document.getElementById(id);
 const WIDE = window.matchMedia('(min-width: 820px)');
 const FINE = window.matchMedia('(hover: hover) and (pointer: fine)');
 
 const PERM_NAMES = { manual: '逐条确认', acceptEdits: '自动改文件', auto: '自动判断', bypassPermissions: '完全放行' };
-const PRESET_NAMES = { simple: '极简对话', standard: '标准工作台', pro: '专业极客', custom: '自定义布局' };
+const PRESET_NAMES = { simple: '极简对话', standard: '标准', pro: '专业极客', custom: '自定义布局' };
 const GUIDANCE_NAMES = { auto: '自动退隐', always: '显示引导', quiet: '极简静默' };
 
-const TAB_ALIAS = { ui: 'appearance', layout: 'appearance', permission: 'security', privacy: 'security', version: 'about', account: 'about' };
+const TAB_ALIAS = { quota: 'usage', ui: 'appearance', layout: 'appearance', permission: 'security', privacy: 'security', version: 'about', account: 'about', backup: 'about' };
 
 const SUBPAGES = {
-  'layout-editor': { parent: 'appearance', title: '界面控件与插槽布局', build: (sec, h, nav) => [layoutEditorSubpage(sec, h, nav)] },
+  'layout-editor': { parent: 'appearance', title: '按钮与菜单布局', build: (sec, h, nav) => [layoutEditorSubpage(sec, h, nav)] },
   'layout-modules': { parent: 'appearance', title: '布局密度与功能模块', build: (sec, h, nav) => [layoutModulesSubpage(sec, h, nav)] },
   'guidance-details': { parent: 'appearance', title: '引导退隐与显示细节', build: (sec, h, nav) => [guidanceDetailsSubpage(sec, h, nav)] },
+  failover: { parent: 'ai', title: '额度用完时自动换用', build: (sec, h) => [failoverPage(sec, h)] },
   extensions: { parent: 'ai', title: '扩展、MCP 与技能', build: (sec, h) => [extensionsSection(sec, h)] },
   'memory-cfg': { parent: 'ai', title: '共享协作记忆与蒸馏', build: (sec, h) => [memorySettingsSection(sec, h)] },
+  snippets: { parent: 'ai', title: '常用 Prompt 模板', build: (sec, h) => [snippetsSection(sec, h)] },
   policy: { parent: 'security', title: '工具权限规则与审计', build: (sec, h) => [policyAuditSection(sec, h)] },
   shares: { parent: 'security', title: '已分享的对话', build: (sec, h) => [sharesSection(sec, h)] },
   behavior: { parent: 'security', title: '本机交互习惯与优化', build: (sec, h) => [behaviorSettingsSection(sec, h)] },
@@ -47,17 +53,35 @@ const SUBPAGES = {
   machines: { parent: 'connections', title: '远程机器', build: (sec) => [machinesSection(sec)] },
   changelog: { parent: 'about', title: '更新日志与运行环境', build: (sec, h) => [changelogSubpage(sec, h)] },
   doctor: { parent: 'about', title: '环境健康体检', build: (sec, h) => [doctorSection(sec, h)] },
-  'security-auth': { parent: 'about', title: '登录密钥、设备与备份', build: (sec, h) => [authSecuritySection(sec, h)] },
+  'security-auth': { parent: 'about', title: '登录密钥与已登录的浏览器', build: (sec, h) => [authSecuritySection(sec, h)] },
+  ...CLI_SUBPAGES,
 };
 
 const TABS = [
+  {
+    // Plan usage is read more often than anything else here, so it comes first and is the one home
+    // of the quota dashboard (the model picker and the sidebar footer only show readings).
+    id: 'usage',
+    title: '额度与用量',
+    icon: 'gauge',
+    summary: (h) => {
+      const id = h.defaultRuntime?.();
+      const def = h.runtimes?.().find((r) => r.id === id);
+      const g = getCachedUsageGlance(id);
+      return g ? `${def?.short || def?.name || '默认 AI'} ${g.label}` : '5 小时 / 每周额度、重置时间和花费';
+    },
+    build: () => {
+      trackEvent('usage_open', 'usage');
+      return [usagePane()];
+    },
+  },
   {
     id: 'appearance',
     title: '外观与布局',
     icon: 'sliders',
     summary: () => {
       const c = getUiConfig();
-      return `${PRESET_NAMES[c.preset] || '标准工作台'} · ${GUIDANCE_NAMES[c.guidance?.mode] || '自动退隐'}`;
+      return `${PRESET_NAMES[c.preset] || '标准'} · ${GUIDANCE_NAMES[c.guidance?.mode] || '自动退隐'}`;
     },
     build: (sec, h, nav) => [appearanceSection(sec, h, nav)],
   },
@@ -73,7 +97,9 @@ const TABS = [
     build: (sec, h, nav) => {
       const memOn = getUiConfig().memory?.enabled !== false;
       return [
-        providersSection(sec, h),
+        providersSection(sec, h, nav),
+        cliInstallSection(sec, h),
+        failoverRow(h, nav),
         concurrencySection(sec, h),
         drillGroup('扩展与记忆', [
           drillRow({
@@ -88,6 +114,12 @@ const TABS = [
             subtitle: '跨端共享、核心索引注入与定时蒸馏周期',
             value: memOn ? '已开启' : '已关闭',
             onClick: () => nav.openSub('memory-cfg'),
+          }),
+          drillRow({
+            iconName: 'braces',
+            title: '常用 Prompt 模板',
+            subtitle: '输入 /p 或按 Ctrl/⌘ + K 插入',
+            onClick: () => nav.openSub('snippets'),
           }),
         ]),
       ];
@@ -138,7 +170,7 @@ const TABS = [
         drillRow({
           iconName: 'bell',
           title: '服务端主动推送',
-          subtitle: 'Bark / ntfy / 飞书 / 钉钉 / 企微 / Telegram / Webhook',
+          subtitle: '系统通知 · Bark / ntfy / 飞书 / 钉钉 / 企微 / Telegram / Webhook',
           onClick: () => nav.openSub('push'),
         }),
         drillRow({
@@ -153,48 +185,72 @@ const TABS = [
   },
   {
     id: 'about',
-    title: '版本与账户',
+    title: '登录与版本',
     icon: 'info',
     badge: () => hasVersionBadge(),
     summary: () => {
       const v = getVersionState();
-      return versionBadgeText(v) || (v?.tag ? `${v.tag} · 日志、体检与账户` : '版本信息、体检与退出');
+      return versionBadgeText(v) || (v?.tag ? `${v.tag} · 体检、备份与退出登录` : '版本、体检、备份与退出登录');
     },
-    build: (sec, h, nav) => {
-      const v = getVersionState();
-      return [
-        versionSettingsSection(sec, h),
-        drillGroup('日志、体检与安全', [
-          drillRow({
-            iconName: 'info',
-            title: '更新日志与运行环境',
-            subtitle: '查看版本变更亮点与各 AI CLI 版本',
-            value: v?.tag || '',
-            onClick: () => nav.openSub('changelog'),
-          }),
-          drillRow({
-            iconName: 'shield',
-            title: '环境健康体检 (Doctor)',
-            subtitle: '一键检测引擎、密钥安全、磁盘与网络状态',
-            onClick: () => nav.openSub('doctor'),
-          }),
-          drillRow({
-            iconName: 'key',
-            title: '登录密钥、在线设备与备份',
-            subtitle: '修改网页登录密钥、管理在线设备与全量备份',
-            onClick: () => nav.openSub('security-auth'),
-          }),
-        ]),
-        logoutSafeSection(sec, h),
-      ];
-    },
+    build: (sec, h, nav) => [
+      versionSettingsSection(sec, h),
+      drillGroup('维护', [
+        drillRow({
+          iconName: 'history',
+          title: '更新日志与运行环境',
+          subtitle: '每个版本改了什么，各 AI CLI 的版本',
+          onClick: () => nav.openSub('changelog'),
+        }),
+        drillRow({
+          iconName: 'activity',
+          title: '环境健康体检',
+          subtitle: 'AI 服务、密钥、内存与推送是否正常',
+          onClick: () => nav.openSub('doctor'),
+        }),
+        drillRow({
+          iconName: 'download',
+          title: '备份全部数据',
+          subtitle: '下载 .tar.gz：对话、项目、记忆、待办、定时任务与配置（不含密钥与登录状态）',
+          chevron: false,
+          onClick: () => {
+            const a = el('a');
+            a.href = '/api/security/backup';
+            a.download = '';
+            document.body.append(a);
+            a.click();
+            a.remove();
+          },
+        }),
+      ]),
+      // Signing out lives here and nowhere else: with the login key and the signed-in browsers.
+      drillGroup('登录', [
+        drillRow({
+          iconName: 'key',
+          title: '登录密钥与已登录的浏览器',
+          subtitle: '改登录密钥，让其他浏览器退出登录',
+          onClick: () => nav.openSub('security-auth'),
+        }),
+        drillRow({
+          iconName: 'logout',
+          title: '退出这台设备的登录',
+          subtitle: '对话、待办和设置都留在服务器上',
+          chevron: false,
+          cls: 'dd-row-danger',
+          onClick: async () => {
+            if (!(await h.confirmLogout?.('退出这台设备的登录？', '退出后要重新输入登录密钥；对话、待办和设置都留在服务器上。', '退出登录', true))) return;
+            dlg?.close();
+            await h.logout?.();
+          },
+        }),
+      ]),
+    ],
   },
 ];
 
 let h = null;
 let dlg = null;
 let stack = null;
-let activeTab = 'appearance';
+let activeTab = 'usage';
 
 const isWide = () => WIDE.matches && FINE.matches;
 
@@ -362,6 +418,12 @@ export function openSettings(focus = null) {
   }
   if (!dlg.open) dlg.showModal();
   mountSettings({ openTab, openSub });
+  // showModal focuses the first control, which is × on a phone: a stray tap there closes Settings.
+  const title = $('settings-title');
+  if (title) {
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
 }
 
 export function initSettings(hooks) {
@@ -379,7 +441,9 @@ export function initSettings(hooks) {
   dlg.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]') || e.target === dlg) dlg.close();
   });
-  dlg.addEventListener('close', () => stack.reset(null));
+  // `close` fires a task later: if Settings was opened again meanwhile, keep what it shows.
+  dlg.addEventListener('close', () => { if (!dlg.open) stack.reset(null); });
+  document.addEventListener('mb-open-settings', (e) => openSettings(e.detail));
 
   $('settings-nav')?.addEventListener('keydown', (e) => {
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;

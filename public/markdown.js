@@ -12,11 +12,35 @@ const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const TASK = /^\[([ xX])\]\s+/;
 
+const MATH_OPEN = /^\s*(\$\$|\\\[)(.*)$/;
+
 const isTableStart = (lines, i) => lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]);
 const isBlockStart = (lines, i) => {
   const l = lines[i];
-  return FENCE.test(l) || HEADING.test(l) || HR.test(l) || QUOTE.test(l) || ITEM.test(l) || isTableStart(lines, i);
+  return FENCE.test(l) || HEADING.test(l) || HR.test(l) || QUOTE.test(l) || ITEM.test(l) || isTableStart(lines, i) || Boolean(mathBlock(lines, i));
 };
+
+/**
+ * Display math that starts a line: `$$ … $$` or `\[ … \]`, on one line or several. It must be
+ * closed before a blank line or a code fence, with nothing after the closing delimiter;
+ * otherwise (or while the closing line is still streaming in) the lines stay ordinary text.
+ */
+function mathBlock(lines, i) {
+  const m = lines[i].match(MATH_OPEN);
+  if (!m) return null;
+  const close = m[1] === '$$' ? '$$' : '\\]';
+  const body = [];
+  for (let j = i, rest = m[2]; j < lines.length && j < i + 400; j += 1, rest = lines[j]) {
+    if (j > i && (!rest.trim() || FENCE.test(rest))) return null;
+    const k = rest.indexOf(close);
+    if (k < 0) { body.push(rest); continue; }
+    if (rest.slice(k + 2).trim()) return null;
+    body.push(rest.slice(0, k));
+    const tex = body.join('\n').trim();
+    return tex ? { tex, raw: lines.slice(i, j + 1).join('\n').trim(), next: j + 1 } : null;
+  }
+  return null;
+}
 
 function splitRow(line) {
   let s = line.trim();
@@ -47,14 +71,18 @@ export function parseBlocks(src) {
       const body = [];
       i += 1;
       while (i < lines.length && !closeRe.test(lines[i])) body.push(lines[i++]);
-      i += 1; // closing fence (absent while a reply is still streaming)
-      blocks.push({ type: 'code', lang: fence[2], text: body.join('\n') });
+      const block = { type: 'code', lang: fence[2], text: body.join('\n') };
+      if (i >= lines.length) block.open = true; // no closing fence (yet, while a reply streams)
+      i += 1;
+      blocks.push(block);
       continue;
     }
     if (!line.trim()) { i += 1; continue; }
     const h = line.match(HEADING);
     if (h) { blocks.push({ type: 'heading', level: h[1].length, text: h[2] }); i += 1; continue; }
     if (HR.test(line)) { blocks.push({ type: 'hr' }); i += 1; continue; }
+    const math = mathBlock(lines, i);
+    if (math) { blocks.push({ type: 'math', tex: math.tex, raw: math.raw }); i = math.next; continue; }
     if (isTableStart(lines, i)) {
       const header = splitRow(line);
       const align = splitRow(lines[i + 1]).map(alignOf);
@@ -130,6 +158,12 @@ const INLINE = new RegExp([
   String.raw`(?<![\w\\])_(?=[^\s_])([^_\n]*?[^\s_\\])_(?!\w)`, // 14 em
   String.raw`(<br\s*\/?>)`, // 15 line break written as HTML (common in table cells)
   String.raw`(https?:\/\/[^\s<>"'\`，。；：！？、）】」]+[^\s<>"'\`.,;:!?，。；：！？、）】」])`, // 16 bare URL
+  // Math. `$…$` follows Pandoc's rule (no space just inside the dollars, no digit or letter
+  // right after the closing one), so prices like "$5 and $10" and "$HOME/$USER" stay text.
+  String.raw`\$\$(?!\s*\$)([^$\`]+?)\$\$`, // 17 display math written inline
+  String.raw`\\\[([\s\S]+?)\\\]`, // 18 display math \[ \]
+  String.raw`\\\(([^\n]+?)\\\)`, // 19 inline math \( \)
+  String.raw`(?<![\\$\w])\$(?![\s$])((?:\\[^\n]|[^$\\\n\`])+?)(?<!\s)\$(?![\w$])`, // 20 inline math $ $
 ].join('|'), 'gi');
 
 export function safeHref(url) {
@@ -174,6 +208,9 @@ export function parseInline(text) {
     else if (m[16]) {
       const href = safeHref(m[16]);
       out.push(href ? { type: 'link', href, children: [{ type: 'text', text: m[16] }] } : { type: 'text', text: m[16] });
+    } else {
+      const tex = m[17] ?? m[18] ?? m[19] ?? m[20];
+      out.push({ type: 'math', tex: tex.trim(), display: m[17] !== undefined || m[18] !== undefined, raw: m[0] });
     }
     last = m.index + m[0].length;
   }
@@ -209,7 +246,43 @@ function el(doc, tag, className, text) {
   return node;
 }
 
-const plainText = (toks) => toks.map((t) => (t.children ? plainText(t.children) : t.text ?? t.alt ?? '')).join('');
+const plainText = (toks) => toks.map((t) => (t.children ? plainText(t.children) : t.text ?? t.raw ?? t.alt ?? '')).join('');
+
+/** Math shows its source until KaTeX (loaded on first use) draws it: see md-rich.js. */
+function mathNode(doc, tok, opts) {
+  const node = el(doc, 'span', 'md-math', tok.raw);
+  node.dataset.tex = tok.tex;
+  if (tok.display) node.dataset.display = '1';
+  opts.rich?.math.push(node);
+  return node;
+}
+
+/** A complete ```mermaid block: source now, the diagram once md-mermaid.js has drawn it. */
+function mermaidBlock(doc, text, opts) {
+  const wrap = el(doc, 'div', 'code-block md-mermaid');
+  wrap.dataset.show = 'source';
+  const bar = el(doc, 'div', 'code-bar');
+  const seg = el(doc, 'span', 'mermaid-seg');
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', '显示图或源码');
+  seg.hidden = true;
+  for (const [view, label] of [['diagram', '图'], ['source', '源码']]) {
+    const b = el(doc, 'button', 'mermaid-tab', label);
+    b.type = 'button';
+    b.dataset.action = 'mermaid-view';
+    b.dataset.view = view;
+    seg.append(b);
+  }
+  const copy = el(doc, 'button', 'code-copy', '复制');
+  copy.type = 'button';
+  copy.dataset.action = 'copy-code';
+  bar.append(el(doc, 'span', 'code-lang', 'mermaid'), seg, copy);
+  const pre = el(doc, 'pre');
+  pre.append(el(doc, 'code', '', text));
+  wrap.append(bar, el(doc, 'div', 'mermaid-fig'), pre);
+  opts.rich?.diagrams.push(wrap);
+  return wrap;
+}
 
 function renderTokens(doc, parent, toks, opts) {
   for (const tok of toks) {
@@ -238,6 +311,8 @@ function renderTokens(doc, parent, toks, opts) {
     } else if (tok.type === 'image') {
       const node = opts.image ? opts.image(tok, false) : null;
       parent.append(node || el(doc, 'span', 'md-img-alt', `[图片${tok.alt ? `：${tok.alt}` : ''}]`));
+    } else if (tok.type === 'math') {
+      parent.append(mathNode(doc, tok, opts));
     }
   }
 }
@@ -276,7 +351,14 @@ function renderBlocks(doc, parent, blocks, opts, tight = false) {
         parent.append(h);
         break;
       }
+      case 'math': {
+        const box = el(doc, 'div', 'md-math-block');
+        box.append(mathNode(doc, { ...b, display: true }, opts));
+        parent.append(box);
+        break;
+      }
       case 'code': {
+        if (/^mermaid$/i.test(b.lang) && !b.open && b.text.trim()) { parent.append(mermaidBlock(doc, b.text, opts)); break; }
         const wrap = el(doc, 'div', 'code-block');
         const bar = el(doc, 'div', 'code-bar');
         bar.append(el(doc, 'span', 'code-lang', b.lang || '代码'));
@@ -384,6 +466,17 @@ export function installCodeCopyHandler(onError = null) {
  */
 export function renderMarkdown(src, doc = globalThis.document, opts = {}) {
   const frag = doc.createDocumentFragment();
-  renderBlocks(doc, frag, parseBlocks(src), opts);
+  const rich = { math: [], diagrams: [] };
+  renderBlocks(doc, frag, parseBlocks(src), { ...opts, rich });
+  if (rich.math.length || rich.diagrams.length) enhance(rich);
   return frag;
+}
+
+// Math and diagrams load their renderers on first use. Once loaded, the work happens before
+// renderMarkdown returns, so a reply that is redrawn while it streams does not flicker.
+let richModule = null;
+function enhance(found) {
+  if (typeof window === 'undefined') return;
+  if (richModule) { richModule.enhance(found); return; }
+  import('./md-rich.js').then((m) => { richModule = m; m.enhance(found); }).catch(() => {});
 }

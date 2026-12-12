@@ -185,3 +185,5 @@
   .dd-row-lead button { position: relative; }
   .dd-row-lead button::before { content: ""; position: absolute; inset: -11px; }
 }
+.dd-row-danger .dd-row-title { color: var(--danger); }
+.dd-row-danger .dd-row-ico .ico { color: var(--danger); }

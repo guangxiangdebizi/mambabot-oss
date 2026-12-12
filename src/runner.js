@@ -21,8 +21,8 @@ const LET_GO_MS = 5000;
 /** One Claude Code process per running reply, driven over the stream-json control channel. */
 export class RunManager {
   /** @param localHost  LocalRunHost: this server's replies outlive its restarts; @param stats  LinkStats */
-  constructor({ cfg, store, log = console, spawnImpl = spawn, catalog = null, localHost = null, stats = null }) {
-    Object.assign(this, { cfg, store, log, spawnImpl, catalog, localHost, stats });
+  constructor({ cfg, store, log = console, spawnImpl = spawn, catalog = null, localHost = null, stats = null, uploads = null }) {
+    Object.assign(this, { cfg, store, log, spawnImpl, catalog, localHost, stats, uploads });
     // Config directory of the Claude account to run as (see claude-accounts.js); set by the server.
     this.claudeDir = () => undefined;
     this.provider = () => 'claude';
@@ -71,7 +71,7 @@ export class RunManager {
       model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
     }));
     if (provider === 'gemini') return armTimeout(this.gemini.start(conv, message, content, {
-      model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact,
+      model, effort, runId, permissionMode, cwd, project, mcpServers, account, geminiDir, geminiService, compact, remote,
     }));
     if (provider === 'codex') return armTimeout(this.codex.start(conv, message, content, {
       model, effort, runId, permissionMode, cwd, project, mcpServers, thread: codexThread, compact, remote,
@@ -103,7 +103,7 @@ export class RunManager {
     }
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
-    args.push(...extraArgs);
+    args.push(...extraArgs, ...(this.cliSettings?.claudeArgs({ window: run.translator.contextWindow || 0 }) || [])); // + CLI settings (cli-settings.js)
 
     const { claudeBin } = this.cfg;
     const env = remote ? null : claudeEnv(claudeDir);

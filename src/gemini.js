@@ -24,16 +24,23 @@ const USAGE_FORCE_MIN_MS = 10 * 1000;
 const USAGE_TIMEOUT_MS = 15 * 1000;
 
 export class GeminiService {
+  /**
+   * `cfg.geminiSpawn` set: `agy` on one of the owner's other computers (remote-runtimes.js). Its
+   * state is kept in memory only, its login is whatever that computer has, and the check reads
+   * the session and models without a model call (a reply that says the account is blocked still
+   * gets the probe, see GeminiRunner.accountBlocked).
+   */
   constructor(cfg, { dir = cfg.geminiDir, accountId = null } = {}) {
     this.cfg = cfg;
     this.dir = dir;
     this.accountId = accountId;
+    this.remote = Boolean(cfg.geminiSpawn);
     this.flavor = detectGeminiFlavor(cfg);
     this.models = [];
     this.defaultEffort = null;
     const suffix = accountId ? `-${createHash('sha1').update(String(accountId)).digest('hex').slice(0, 10)}` : '';
-    this.statePath = join(cfg.configDir, `gemini-state${suffix}.json`);
-    this.availability = { state: 'unknown', message: '尚未检查服务器连接', checkedAt: null };
+    this.statePath = this.remote ? null : join(cfg.configDir, `gemini-state${suffix}.json`);
+    this.availability = { state: 'unknown', message: this.remote ? '正在检查…' : '尚未检查服务器连接', checkedAt: null };
     this.authState = 'unknown';
     this.detectedEmail = '';
     this.tier = '';
@@ -61,6 +68,7 @@ export class GeminiService {
   }
 
   async readAccount() {
+    if (this.remote) { this.authState = 'ready'; return; }
     const envAuth = usesGeminiEnvAuth(this.cfg, this.flavor);
     if (!this.dir) {
       this.authState = envAuth ? 'ready' : 'logged_out';
@@ -95,18 +103,30 @@ export class GeminiService {
 
   async setAvailability(state, message) {
     this.availability = { state, message, checkedAt: new Date().toISOString() };
-    await writeJsonAtomic(this.statePath, this.availability);
+    if (this.statePath) await writeJsonAtomic(this.statePath, this.availability);
     return this.availability;
   }
 
   noteFailure(err) {
-    return VERIFICATION_REQUIRED.test(err.message)
-      ? this.setAvailability('verification_required', VERIFICATION_STATUS)
-      : this.setAvailability('error', 'Antigravity 服务器连接未通过检查');
+    if (VERIFICATION_REQUIRED.test(err.message)) return this.setAvailability('verification_required', VERIFICATION_STATUS);
+    if (!this.remote) return this.setAvailability('error', 'Antigravity 服务器连接未通过检查');
+    // Over SSH `agy` keeps its login in a file of its own: the desktop's sign-in (Windows'
+    // credential manager) is out of its reach there.
+    const login = /authenticat|not logged in|log ?in|sign ?in|unauthori[sz]ed|credential|oauth/i.test(err.message);
+    const where = this.cfg.remoteName ? `「${this.cfg.remoteName()}」上的 ` : '';
+    return this.setAvailability(login ? 'authentication_required' : 'error', login
+      ? `${where}Antigravity 还没有登录：桌面上的登录远程连接用不了，用 SSH 连上那台电脑运行一次 agy login --no-browser`
+      : `${where}Antigravity 暂不可用：${err.message}`);
   }
 
-  check({ force = false } = {}) {
+  /** `probe`: with a fixed no-tool model call (always here; on another computer only when asked). */
+  check({ force = false, probe = !this.remote } = {}) {
     if (this.checking) return this.checking;
+    if (!probe) {
+      this.checking = this.refresh().then(() => this.setAvailability('ready', 'Antigravity 连接正常'), (err) => this.noteFailure(err))
+        .finally(() => { this.checking = null; });
+      return this.checking;
+    }
     if (!force && Date.now() - Date.parse(this.availability.checkedAt || '') < 60000) return Promise.resolve(this.availability);
     this.checking = (async () => {
       let text = '';
@@ -159,20 +179,23 @@ export class GeminiService {
   }
 
   probeUsage({ force = false } = {}) {
-    if (!this.cfg.geminiBin || !this.dir || this.flavor === 'gemini-cli' || usesGeminiEnvAuth(this.cfg, this.flavor)) {
+    if (!this.cfg.geminiBin || (!this.dir && !this.remote) || this.flavor === 'gemini-cli' || usesGeminiEnvAuth(this.cfg, this.flavor)) {
       return Promise.resolve(this.usageData);
     }
     const age = this.usageAt ? Date.now() - this.usageAt : Infinity;
     if (age < (force ? USAGE_FORCE_MIN_MS : USAGE_FRESH_MS)) return Promise.resolve(this.usageData);
     if (this.usageProbing) return this.usageProbing;
     this.usageProbing = (async () => {
-      const { home, xdgConfig, xdgCache } = await ensureShadowHome(this.dir);
-      const env = buildGeminiEnv(this.cfg, { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdgConfig, XDG_CACHE_HOME: xdgCache });
+      const shadow = this.remote ? null : await ensureShadowHome(this.dir);
+      const env = shadow && buildGeminiEnv(this.cfg, { HOME: shadow.home, USERPROFILE: shadow.home, XDG_CONFIG_HOME: shadow.xdgConfig, XDG_CACHE_HOME: shadow.xdgCache });
       const args = [...(this.cfg.geminiPrefixArgs || []), 'usage', '--json'];
       const stdout = await new Promise((resolveOut) => {
         let child;
         try {
-          child = spawn(this.cfg.geminiBin, args, { cwd: this.cfg.claudeCwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
+          child = this.remote ? this.cfg.geminiSpawn(this.cfg.geminiBin, args, { remoteCwd: '', stdio: ['pipe', 'pipe', 'pipe'] })
+            : spawn(this.cfg.geminiBin, args, { cwd: this.cfg.claudeCwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
+          child.stdin?.end();
+          child.stderr?.resume();
         } catch {
           resolveOut('');
           return;

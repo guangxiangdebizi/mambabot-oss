@@ -104,7 +104,7 @@ async function setHidden(m, hidden, popIfHidden = false) {
   });
 }
 
-const toolText = (ai) => Object.entries(ai.tools || {}).filter(([, t]) => t).map(([k, t]) => `${k === 'claude' ? 'Claude Code' : 'Codex'} ${t.version || ''}`.trim());
+const toolText = (ai) => Object.entries(ai.tools || {}).filter(([, t]) => t).map(([k, t]) => `${t.name || k} ${t.version || ''}`.trim());
 const aiOf = (m) => (mon.data?.remoteHosts || []).find((x) => m.id === x.host || m.aliases?.includes(x.host)) || null;
 
 function afterAi(d, host) {
@@ -119,14 +119,14 @@ function connectAi(m) {
       const ai = afterAi(await h.api('/api/remote-hosts', { method: 'POST', body: { host: m.id, name } }), m.id);
       const tools = ai ? toolText(ai) : [];
       if (ai?.online === false) h.toast(`已接入，但现在连不上：${ai.error || '离线'}`);
-      else if (!tools.length) h.toast('已接入，但这台电脑上没有找到 Claude Code 或 Codex');
+      else if (!tools.length) h.toast('已接入，但这台电脑上没有找到 Claude Code、Codex 或 Antigravity');
       else h.toast(`已接入 ${name}：${tools.join('、')}`);
     });
   }, { allowSame: true });
 }
 
 async function disconnectAi(m, ai) {
-  if (!(await h.confirm('取消接入 AI？', `模型选择里将不再出现「${ai.name}」上的 Claude / Codex。`, '取消接入'))) return;
+  if (!(await h.confirm('取消接入 AI？', `模型选择里将不再出现「${ai.name}」上的 AI。`, '取消接入'))) return;
   await act(m.id, async () => {
     afterAi(await h.api(`/api/remote-hosts/${encodeURIComponent(ai.host)}`, { method: 'DELETE' }), ai.host);
     h.toast(`已取消接入 ${ai.name}`);

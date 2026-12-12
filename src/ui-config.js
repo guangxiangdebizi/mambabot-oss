@@ -7,10 +7,12 @@ import { BehaviorStore } from './behavior.js';
 import { DISTILL_DAYS_OPTIONS } from './memory-hub.js';
 import { GUIDANCE_MODES, LIFECYCLE_STAGES } from './lifecycle.js';
 import {
-  CONDITION_FACTS, DEFAULT_LAYOUTS, SLOT_DEFS, SURFACE_IDS, WIDGET_DEFS,
+  CONDITION_FACTS, DEFAULT_LAYOUTS, SLOT_DEFS, SURFACE_IDS, WIDGET_DEFS, WIDGET_IDS,
   applyLayoutOps, assertLayoutInvariants, bridgeLegacyToLayout, diffLayoutSlots,
   effectiveSlotsSummary, normalizeLayout, syncLegacyProjections,
 } from './ui-layout-schema.js';
+import { rollOutWidgets } from './widget-rollout.js';
+import { LAYOUT_VERSION, migrateLayout } from './ui-layout-migrate.js';
 
 export const UI_PRESET_IDS = ['simple', 'standard', 'pro'];
 export const PROACTIVE_DAYS_OPTIONS = [0, 1, 3, 7, 14];
@@ -39,7 +41,7 @@ export const MODULE_IDS = MODULE_DEFS.map((m) => m.id);
 
 export const PRESET_META = {
   simple: { id: 'simple', name: '极简对话', summary: '只留干净对话与文档阅读，隐藏进阶工作台与多面板。' },
-  standard: { id: 'standard', name: '标准工作台', summary: '默认人体工学布局：开启完整能力，顶栏折叠、输入栏清爽无误触。' },
+  standard: { id: 'standard', name: '标准', summary: '默认人体工学布局：开启完整能力，顶栏折叠、输入栏清爽无误触。' },
   pro: { id: 'pro', name: '专业极客', summary: '高密度宽屏工作台：桌面顶栏纯图标常驻、输入栏直出权限与上下文环。' },
 };
 
@@ -357,7 +359,13 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
   let epoch = (isV2 && typeof rawDisk.epoch === 'string' && rawDisk.epoch) || crypto.randomBytes(6).toString('hex');
   let rev = isV2 && Number.isInteger(rawDisk.rev) && rawDisk.rev >= 1 ? rawDisk.rev : 1;
   let lastMutation = isV2 ? { actor: rawDisk.updatedBy || 'system', reason: rawDisk.lastReason || '' } : null;
-  let current = normalizeUiConfig(isV2 ? rawDisk.config : rawDisk);
+  const rawCfg = isV2 ? rawDisk.config : rawDisk;
+  let current = normalizeUiConfig(rawCfg);
+  const rolled = rollOutWidgets(current.layout, rawCfg?.preset, isV2 ? rawDisk.widgets : null);
+  if (rolled) current = normalizeUiConfig({ ...current, layout: rolled });
+  // Files saved before v0.23 get their duplicate entries removed once (ui-layout-migrate.js).
+  const migrated = rawDisk && !(isV2 && rawDisk.layoutVersion >= LAYOUT_VERSION)
+    ? migrateLayout(current.layout, rawCfg?.preset) : null;
   const rawHist = await readJson(historyFile, []);
   let historyList = Array.isArray(rawHist) ? rawHist.slice(-MAX_HISTORY) : [];
 
@@ -392,8 +400,8 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
     lastMutation = { actor, reason: shortReason };
     const snapshot = clone(current);
     const envelope = {
-      schemaVersion: 2, epoch, rev, updatedAt: new Date().toISOString(),
-      updatedBy: actor, lastReason: shortReason, config: snapshot,
+      schemaVersion: 2, layoutVersion: LAYOUT_VERSION, epoch, rev, updatedAt: new Date().toISOString(),
+      updatedBy: actor, lastReason: shortReason, config: snapshot, widgets: WIDGET_IDS,
     };
     const histSnap = clone(historyList);
     events?.emit('ui', {
@@ -425,6 +433,14 @@ export async function createUiAdapter({ cfg, store = null, runtimeList, events, 
       events?.emit('behavior', { insights: behaviorStore.insights({ uiConfig: current, serverFeatures: serverFeatures() }) });
     },
   };
+
+  if (migrated?.changed) {
+    const next = clone(current);
+    next.layout = migrated.layout;
+    syncLegacyProjections(next);
+    next.preset = detectPreset(next);
+    await commit(next, { actor: 'system', reason: '去掉布局里的重复入口' });
+  }
 
   return {
     get: () => clone(current),

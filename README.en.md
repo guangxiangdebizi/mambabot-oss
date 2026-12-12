@@ -31,7 +31,7 @@ Hand it work from a phone or a desktop browser: it runs commands, reads and writ
 - **Zero dependencies**: one Node.js process, no npm packages, no build step. A 2 vCPU / 4 GB server is plenty.
 - **Always on**: replies are held by a separate run host, so a dropped connection, a phone going to sleep or a server restart does not stop them. Come back and pick up where it is.
 - **Everything in view**: the commands it ran and their output, the files it changed and the browser it is using are all in the right-hand panels. Anything that needs permission becomes a card, and you press Allow.
-- **Built for phones**: fits a phone screen and can be added to the home screen; notifies you when a reply finishes or needs approval; on a poor connection pictures are compressed first and uploads and downloads resume where they broke off.
+- **Built for phones**: fits a phone screen and can be added to the home screen; system notifications when a reply finishes or needs approval, even with the page closed and the phone locked; the chats you opened recently stay readable offline; on a poor connection the first screen takes one round of requests, pictures are compressed first and uploads and downloads resume where they broke off.
 - **Your data stays with you**: chats, files and memory live on your server. GPL-3.0, change whatever you like.
 
 <details>
@@ -71,7 +71,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
   </tr>
   <tr>
     <td><img src="docs/screenshots/desktop-btw.png" alt="While a reply runs: an added message says which step it waits for, and a side question is answered at once in the right-hand panel"></td>
-    <td><img src="docs/screenshots/desktop-memory.png" alt="The shared memory hub in the user center: preferences, project decisions and lessons as cards"></td>
+    <td><img src="docs/screenshots/desktop-memory.png" alt="The shared memory hub in the workbench: preferences, project decisions and lessons as cards"></td>
   </tr>
   <tr>
     <td><sub><b>Ask while it works</b>: an added instruction waits for the step it names; a side question is answered right away without interrupting the task.</sub></td>
@@ -79,11 +79,11 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
   </tr>
   <tr>
     <td><img src="docs/screenshots/desktop-tasks.png" alt="Scheduled tasks: a morning news digest at 8:00, a server check every 6 hours, a weekly report draft on Mondays"></td>
-    <td><img src="docs/screenshots/desktop-center.png" alt="User center: to-dos, shared memory, scheduled tasks, device monitor, usage and settings"></td>
+    <td><img src="docs/screenshots/desktop-center.png" alt="Workbench: to-dos, shared memory, scheduled tasks, device monitor"></td>
   </tr>
   <tr>
     <td><sub><b>Scheduled tasks</b>: cron jobs for the AI, each with its own service and model.</sub></td>
-    <td><sub><b>User center</b>: to-dos, memory, scheduled tasks, device monitor and settings on one page.</sub></td>
+    <td><sub><b>Workbench</b>: to-dos, memory, scheduled tasks and device monitor on one page; Settings is at the bottom of the sidebar.</sub></td>
   </tr>
 </table>
 
@@ -94,6 +94,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 
 - **Model and effort**: the models come straight from the CLI (Opus, Sonnet, Haiku…), chosen per chat. If the model actually used differs from the one you picked, the page says so.
 - **CLIs kept on their latest release**: a new model often shows up only in a newer CLI. Every 6 hours MambaBot checks Claude Code, Codex and Antigravity (also on your connected computers), puts a new version beside the old one, and lets new replies use it only after it starts and lists its models; otherwise the old one stays. Models seen for the first time are marked 「新」 in the menu, and if you were on the CLI's default model, new chats follow its new default (existing chats keep theirs). CLIs without a configured path are found on PATH.
+- **Each CLI's own settings**: Settings › AI 服务 › CLI 设置 changes auto-compaction, when to compact, the default reasoning effort and more. Which settings exist comes from the CLI itself (the schema Claude Code and Antigravity publish, generated from the installed version for Codex), so settings a new CLI version adds show up on their own; or just tell the AI "from now on compact at 80%". Only MambaBot's replies are affected, not your terminal; permission, login and key settings are not offered. A supported CLI missing here or on a connected computer installs from the same page in one tap.
 - **Branches**: editing any message or regenerating any reply forks a new branch from that point (`‹ 1/2 ›`); switch back any time.
 - **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break.
 - **Instant sending**: your message shows at once and is retried by itself when the network drops; every message carries its own id, so nothing is sent twice. Each chat has its own composer, so unsent text and attachments stay with their chat, even across reloads.
@@ -101,6 +102,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 - **Quoting**: select text in a reply and press 引用 to add it to the composer as a quote; code stays a code block.
 - **Illustrated replies**: Markdown images in replies render inline, from server files or the web (fetched by the server, so a phone in mainland China still sees images hosted abroad), with a swipeable full-screen viewer.
 - **Delivered files**: reports, spreadsheets and archives come as attachment cards via `show_file`; open them in place or download (with progress, resumable).
+- **Math and diagrams**: LaTeX in replies (`$…$`, `$$…$$`) is typeset with KaTeX, and Mermaid flowcharts and sequence diagrams are drawn, with zoom and source; a `$5` price or a `$HOME` in a command stays text.
 - Markdown tables, syntax highlighting with one-click copy, dark mode, full-text search, Markdown export and read-only share links.
 
 </details>
@@ -112,12 +114,12 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 
 | Type | Shown as |
 |---|---|
-| PDF | Bundled pdf.js: CJK text, selectable text, zoom, page numbers, lazy rendering for long files, password prompt |
+| PDF | Bundled pdf.js: CJK text, selectable text, zoom, page numbers, outline (目录) and search, lazy rendering for long files, password prompt |
 | Word (docx) | Headings, paragraph styles, numbering, tables (merged cells), images, links, an outline to jump by heading |
 | Excel (xlsx) | Sheet switching, merged cells, date / percent / thousands formats |
 | PowerPoint (pptx) | Slide by slide: titles, text levels, images, tables and speaker notes |
 | CSV / TSV | A table, with GBK encoding detected |
-| Markdown, code, text | Rendered Markdown (relative images too, source toggle), code with line numbers |
+| Markdown, code, text | Rendered Markdown (math, Mermaid, relative images too, source toggle), code with line numbers |
 | Jupyter notebooks | Markdown cells, code, text output and charts |
 | Images, audio, video | Full-screen images, seekable audio and video |
 | HTML | A safe preview with no scripts and no network, source toggle |
@@ -135,6 +137,8 @@ File links and back-quoted paths in replies, your attachments, delivered file ca
 - **File panel**: the project's tree; tap a file to open it in the reader. It refreshes after the AI changes files. Read-only; `.env`, private keys, `.ssh` and `.git` are hidden.
 - **Terminal panel**: run your own commands in the project directory with live output; `cd` sticks, Ctrl+C stops. Every command the AI ran in the chat is listed too, with its full output.
 - **Slash commands**: type `/` for the CLI's own commands and the web ones; `/compact` frees context, `/status` shows context use and spend.
+- **Prompt templates**: save what you type often, insert it with `/p` plus its name or from Ctrl/⌘ + K, with `{{selection}}`, `{{clipboard}}` and `{{date}}`; or tell the AI "save this as a template".
+- **Voice input**: a microphone in the composer types as you speak (shown where the browser has speech recognition).
 
 </details>
 
@@ -146,7 +150,9 @@ File links and back-quoted paths in replies, your attachments, delivered file ca
 - **Claude**: with several of your own Claude accounts signed in on the server, each chat can pick its account; the accounts share chat history.
 - **Codex · ChatGPT**: your ChatGPT subscription through the official Codex app-server, with resume, fork, `/compact`, `/btw` and `/status`.
 - **Antigravity / Gemini**: the Antigravity CLI (`agy`) or the official `gemini` CLI, listing every model your plan offers.
-- Every chat and every scheduled task keeps its own service and account; the default in Settings only applies to new chats. Each service's 5-hour and weekly usage is shown in Settings.
+- **Switch over when a quota runs out**: order your services under Settings › AI 服务 › 额度用完时自动换用. When one runs out of quota, is logged out or its computer cannot be reached, the reply moves on to the next and opens by saying what moved and why; this can be limited to scheduled tasks. You are warned once at 85% and once at 95%.
+- **Context travels with a switch**: when a chat moves to another service, account or computer, the new one gets the commands run, files changed, errors and recent pictures of each earlier turn, within a fixed budget that drops the oldest turns first.
+- Every chat and every scheduled task keeps its own service and account; the model picker at the top of a chat decides where new chats start. Each service's 5-hour and weekly usage is under Settings › 额度与用量.
 
 See [Configuration](#configuration).
 
@@ -157,9 +163,9 @@ See [Configuration](#configuration).
 
 <br>
 
-- Under Settings › 远程机器, add SSH aliases from the server's `~/.ssh/config` (say, a home PC reached over Tailscale or a reverse tunnel) and the folders you allow. The file panel then switches between the server and those folders, with the same browsing, preview and download. Read-only; MambaBot stores no passwords and creates or exports no keys.
+- Under Settings › 远程机器, add SSH aliases from the server's `~/.ssh/config` (say, a home PC reached over Tailscale or a reverse tunnel) and the folders you allow. The file panel then switches between the server and those folders, with the same browsing, preview and download; large files stream straight from that computer without filling the server. Read-only until you turn on 允许写入 for a machine; then you can edit, create and rename there, and a save checks first that nobody else changed the file. MambaBot stores no passwords and creates or exports no keys.
 - **Remote projects**: a project can live in a folder on one of those machines. The AI runs on the server and is told which computer holds the files and which SSH alias reaches it. You are asked first when the machine is offline.
-- **Running on another computer**: the AI itself can also run on another machine, held by a run host there that resumes byte by byte after a dropped connection.
+- **Running on another computer**: Claude Code, Codex and Antigravity can run on another machine, held by a run host there that resumes byte by byte after a dropped connection; MambaBot's tools (scheduled tasks, to-dos, memory, `show_file`) still work through a tunnel. The CLIs there are updated too, never while they reply.
 - **Device monitor**: one page shows which computers are online, which AI tools run on each (Claude Code, Codex, Gemini CLI, Cursor…) and what they are doing.
 
 </details>
@@ -189,7 +195,7 @@ A real [BrowserOS](https://browseros.com) runs on the server and you watch the A
 
 ## Phone
 
-On a phone MambaBot is a single column: the chat fills the screen, the sidebar and panels slide in from the edges, and the user center is a page of cards. Buttons sit where a thumb reaches them and never cover the system copy menu. Add it to the home screen and it behaves like an app.
+On a phone MambaBot is a single column: the chat fills the screen, the sidebar and panels slide in from the edges, and the workbench is a page of cards. Buttons sit where a thumb reaches them and never cover the system copy menu. Add it to the home screen and it behaves like an app.
 
 <p align="center">
   <img src="docs/screenshots/mobile-chat.png" alt="A chat on a phone: steps folded, the chart inline in the reply" width="24%">
@@ -198,19 +204,20 @@ On a phone MambaBot is a single column: the chat fills the screen, the sidebar a
   <img src="docs/screenshots/mobile-slash.png" alt="Typing / opens the slash commands" width="24%">
 </p>
 <p align="center">
-  <img src="docs/screenshots/mobile-center.png" alt="User center: to-do list and tool cards" width="24%">
-  <img src="docs/screenshots/mobile-settings.png" alt="Usage and settings: AI services and 5-hour and weekly usage" width="24%">
+  <img src="docs/screenshots/mobile-center.png" alt="Workbench: to-do list and tool cards" width="24%">
+  <img src="docs/screenshots/mobile-settings.png" alt="Settings: each AI service with its 5-hour and weekly usage" width="24%">
   <img src="docs/screenshots/mobile-dark.png" alt="A code block in dark mode" width="24%">
   <img src="docs/screenshots/mobile-login.png" alt="Login page: paste the login secret" width="24%">
 </p>
-<p align="center"><sub>Chat · approval card · sidebar · slash commands / user center · usage and settings · dark mode · login</sub></p>
+<p align="center"><sub>Chat · approval card · sidebar · slash commands / workbench · settings · dark mode · login</sub></p>
 
 <details>
 <summary><b>Getting the most out of it on a phone</b></summary>
 
 <br>
 
-- **Hand off the task and lock the screen**: replies run on the server whether or not the page is connected. With system notifications on (Settings), you hear when a reply finishes, fails or needs approval (on iPhone, add the page to the home screen first and open it from there); unlock and the page catches up by itself.
+- **Hand off the task and lock the screen**: replies run on the server whether or not the page is connected. Turn on 这台设备接收系统通知 under Settings › 连接与通知 › 服务端主动推送 and you hear when a reply finishes, fails or needs approval even with the page closed (Web Push; on iPhone, add the page to the home screen first and open it from there); a tap opens that chat, and unlock and the page catches up by itself.
+- **Readable offline**: the chats you opened recently are kept on the device, readable without a network and refreshed when you are back online.
 - **Approval cards** show the full command or file content with three buttons: Allow, Allow for this reply, Deny. To tap less, switch to the "auto" or "accept edits" permission mode in Settings.
 - **Add / Ask next to the composer**: while a task runs, extra instructions queue up; switch to Ask to get the progress right away without interrupting it.
 - **Sidebar**: open it at the top left; projects fold, chats can be dragged to Pinned; running replies have a green dot.
@@ -323,7 +330,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # the login secr
 
 1. Open `https://203-0-113-10.sslip.io` (yours) in the phone's browser and paste the login secret.
 2. Choose "Add to Home Screen" in the browser menu, and open it like an app from now on.
-3. Turn on system notifications under User center › Usage and settings to hear when a reply finishes or needs approval.
+3. Turn on system notifications under Settings › 连接与通知 to hear when a reply finishes or needs approval.
 4. If the page or downloads are slow because you are far from the server (for example in China with the server in Silicon Valley), switch the server to BBR: `sudo bash ~/mambabot/scripts/net-tune.sh apply` (it affects the whole server; `revert` undoes it; read the note at the top of the script first).
 
 <br clear="right">
@@ -356,7 +363,7 @@ More:
 - **Use Antigravity / Gemini**: sign in and fill `~/.config/assistant-web/gemini.env` as in [docs/gemini.md](docs/gemini.md), restart, and pick "Antigravity · Google AI".
 - **Several Claude accounts**: see "Several Claude accounts" under [Configuration](#configuration).
 - **Notes about this machine for the AI**: write what the AI should know (cores and memory, whether `sudo` works, what each SSH alias points to) in `~/.config/assistant-web/handoff.md`; it is added to every reply.
-- **Share memory with your other computers**: User center › Shared memory › 跨端接入 issues a token, and Claude Code, Codex or Cursor on your laptop can read and write the same memory.
+- **Share memory with your other computers**: Workbench › Shared memory › 跨端接入 issues a token, and Claude Code, Codex or Cursor on your laptop can read and write the same memory.
 
 </details>
 
@@ -395,7 +402,7 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_REMOTE_MAX_MB` | `20` | Largest single file previewed or downloaded from a remote machine (MB) |
 | `AW_MONITOR` / `AW_MONITOR_INTERVAL` | `1` / `120` | Device monitor on/off; seconds between scans of each machine (min 30, only while the panel is open) |
 | `AW_MONITOR_HOSTS` / `AW_MONITOR_EXCLUDE` | — | SSH aliases to monitor only / never connect to (comma-separated) |
-| `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | User center › daily tasks: your planner service and its bearer token file; hidden when unset |
+| `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | Workbench › daily tasks: your planner service and its bearer token file; hidden when unset |
 | `TZ` | `UTC` in `serve.sh` | Scheduled tasks run in this time zone |
 
 </details>

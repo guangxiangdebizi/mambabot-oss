@@ -1,0 +1,51 @@
+// HTTP routes for each AI CLI's own settings (cli-settings.js) and one-tap install of the CLIs
+// that are missing here or on a connected computer (cli-install.js). Also hands the settings to
+// the replies (runner, Codex threads) and to the AI's assistant-tasks tools.
+import { CliInstaller } from './cli-install.js';
+import { CliSettings } from './cli-settings.js';
+import { HttpError, readBody, sendJson } from './http.js';
+
+export const CLI_PATH = /^\/api\/cli(\/|$)/;
+
+const TOOL_RE = /^\/api\/cli\/settings\/(claude|codex|agy)$/;
+
+export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp }) {
+  // Codex's reasoning levels are per model: the picker's list is the choice.
+  const codexEfforts = () => {
+    const e = [...new Set(catalog.modelsFor('codex').flatMap((m) => m.efforts || []))];
+    return e.length ? { type: 'enum', enum: e } : {};
+  };
+  const settings = await new CliSettings({ cfg, log, hints: { 'codex:model_reasoning_effort': codexEfforts } }).load();
+  const installer = new CliInstaller({ cfg, log, clis, rt });
+  runs.cliSettings = settings;
+  taskMcp.cliSettings = settings;
+  const fail = (err) => { throw err instanceof HttpError ? err : new HttpError(err.status || 502, err.message); };
+
+  async function api(req, res, url, method) {
+    const path = url.pathname;
+    if (path === '/api/cli/settings' && method === 'GET') {
+      // For the context ring and the service rows: which CLIs have settings, and 「压缩时机」.
+      return sendJson(res, 200, { compact: await settings.compactSummary() });
+    }
+    const m = path.match(TOOL_RE);
+    if (m && method === 'GET') {
+      try { return sendJson(res, 200, await settings.view(m[1], { search: url.searchParams.get('q') || '' })); } catch (err) { return fail(err); }
+    }
+    if (m && method === 'PUT') {
+      const body = await readBody(req);
+      if (typeof body.key !== 'string' || !body.key) throw new HttpError(400, '缺少设置名');
+      try {
+        const changed = await settings.set(m[1], body.key, body.value ?? null);
+        return sendJson(res, 200, { changed, view: await settings.view(m[1]) });
+      } catch (err) { return fail(err); }
+    }
+    if (path === '/api/cli/install' && method === 'GET') return sendJson(res, 200, { items: await installer.list() });
+    if (path === '/api/cli/install' && method === 'POST') {
+      const body = await readBody(req);
+      try { return sendJson(res, 200, { item: installer.start(body.id) }); } catch (err) { return fail(err); }
+    }
+    throw new HttpError(404, '接口不存在');
+  }
+
+  return { api, settings, installer };
+}

@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { connect as netConnect } from 'node:net';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import runHost from './run-host.cjs';
@@ -11,6 +12,8 @@ import runHost from './run-host.cjs';
 // later server process can attach to the same run again.
 
 const { FrameReader, connectHost, frame } = runHost;
+/** In a remote run's args and env: the run's tunnel address there; FILE + text: a private file. */
+export const { TUNNEL, FILE } = runHost;
 
 export const HOST_CODE = readFileSync(fileURLToPath(new URL('./run-host.cjs', import.meta.url)), 'utf8');
 export const HOST_VERSION = createHash('sha256').update(HOST_CODE).digest('hex').slice(0, 12);
@@ -38,12 +41,16 @@ export class DurableChild extends EventEmitter {
    * @param from   output offset to continue at (bytes already handled by an earlier server)
    * @param autoAck  output counts as handled once delivered; otherwise the owner calls ack(),
    *   and unacknowledged output can be read again after a restart
+   * @param tunnel  () → port on this computer that the run's tunnel leads to (run-host.cjs)
    */
-  constructor({ id, link, spec = null, from = 0, autoAck = true, timing = {} }) {
+  constructor({ id, link, spec = null, from = 0, autoAck = true, timing = {}, tunnel = null }) {
     super();
     this.id = id;
     this.link = link;
     this.spec = spec;
+    this.tunnelTo = tunnel;
+    this.tunnelPort = null; // the run's end of it, on the computer it runs on
+    this.tsocks = new Map();
     this.autoAck = autoAck;
     this.t = { ...DEFAULTS, ...timing };
     this.pid = undefined;
@@ -106,8 +113,28 @@ export class DurableChild extends EventEmitter {
       case 'in': this.confirmInput(f.at); break;
       case 'exit': this.finish(f.code, f.signal); break;
       case 'fail': this.finish(f.code ?? 1, null, f.text); break;
+      case 'topen': this.tunnelOpen(f.c); break;
+      case 'tdata': this.tsocks.get(f.c)?.write(payload); break;
+      case 'tclose': { const sock = this.tsocks.get(f.c); this.tsocks.delete(f.c); sock?.end(); break; }
       default: break;
     }
+  }
+
+  /** The CLI opened a connection through its tunnel: it is joined to the port here. */
+  tunnelOpen(c) {
+    const port = this.tunnelTo?.();
+    if (!port) { this.send({ op: 'tclose', c }); return; }
+    const sock = netConnect(port, '127.0.0.1');
+    this.tsocks.set(c, sock);
+    sock.on('data', (buf) => this.send({ op: 'tdata', c }, buf));
+    sock.on('close', () => { if (this.tsocks.get(c) === sock) { this.tsocks.delete(c); this.send({ op: 'tclose', c }); } });
+    sock.on('error', () => {});
+  }
+
+  dropTunnel() {
+    const socks = [...this.tsocks.values()];
+    this.tsocks.clear();
+    for (const sock of socks) sock.destroy();
   }
 
   onOpen(f) {
@@ -119,6 +146,7 @@ export class DurableChild extends EventEmitter {
     this.tries = 0;
     this.downSince = 0;
     this.hostPid = f.pid;
+    this.tunnelPort = f.tunnel || null;
     if (this.link.local) this.pid = f.pid; // only a pid of this computer may be signalled directly
     this.confirmInput(f.in);
     let at = this.inStart;
@@ -140,6 +168,7 @@ export class DurableChild extends EventEmitter {
     if (this.conn !== conn || this.state === 'closed') return;
     clearTimeout(this.openTimer);
     clearInterval(this.pingTimer);
+    this.dropTunnel();
     this.conn = null;
     this.tries += 1;
     this.lastError = stderr || this.lastError;
@@ -215,6 +244,7 @@ export class DurableChild extends EventEmitter {
   close() {
     this.state = 'closed';
     this.conn = null;
+    this.dropTunnel();
     clearTimeout(this.openTimer);
     clearTimeout(this.retryTimer);
     clearInterval(this.pingTimer);
@@ -243,6 +273,16 @@ export class DurableChild extends EventEmitter {
     this.stderr.end();
     this.stdout.end();
   }
+}
+
+/**
+ * MCP servers (ACP form: url, headers as a list) as a remote run reaches them: through its
+ * tunnel; none when it has no tunnel.
+ */
+export function throughTunnel(servers, child) {
+  const port = child?.tunnelPort;
+  if (!port) return (servers || []).filter((s) => !String(s.url).includes(TUNNEL));
+  return (servers || []).map((s) => ({ ...s, url: String(s.url).split(TUNNEL).join(`127.0.0.1:${port}`) }));
 }
 
 /** What every way of reaching a run host shares: buffered writes until it is there, one 'close'. */

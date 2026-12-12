@@ -1,5 +1,6 @@
 // HTTP routes for the unified Notification & Push Hub (/api/notifications*).
 import { NotifyError } from './notify.js';
+import { PushError } from './webpush.js';
 import { HttpError, readBody, sendJson } from './http.js';
 
 export function createNotifyRoutes({ notifications }) {
@@ -26,9 +27,22 @@ export function createNotifyRoutes({ notifications }) {
         const result = await notifications.testChannel(String(body?.channelId || ''));
         return sendJson(res, 200, { result });
       }
+      // This browser's Web Push subscription (「这台设备接收系统通知」).
+      if (path === '/api/notifications/vapid-key' && method === 'GET') {
+        return sendJson(res, 200, { publicKey: notifications.webPush.publicKey });
+      }
+      if (path === '/api/notifications/push-sub' && (method === 'POST' || method === 'DELETE')) {
+        const body = await readBody(req);
+        if (method === 'DELETE') return sendJson(res, 200, await notifications.webPush.unsubscribe(String(body?.endpoint || '')));
+        return sendJson(res, 200, await notifications.webPush.subscribe(body?.subscription, { label: body?.label, replaces: body?.replaces }));
+      }
+      if (path === '/api/notifications/push-test' && method === 'POST') {
+        const body = await readBody(req);
+        return sendJson(res, 200, { result: await notifications.testDevice(String(body?.endpoint || '')) });
+      }
       throw new HttpError(405, '不支持的请求方法');
     } catch (err) {
-      if (err instanceof NotifyError) throw new HttpError(err.status, err.message);
+      if (err instanceof NotifyError || err instanceof PushError) throw new HttpError(err.status, err.message);
       throw err;
     }
   }

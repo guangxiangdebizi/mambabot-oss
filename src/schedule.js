@@ -11,7 +11,10 @@ import { UiConfigError } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
 import { MEMORY_TOOLS, MEMORY_TOOL_NAMES } from './memory-hub.js';
 import { DISTILL_TOOL } from './memory-distill.js';
+import { FAILOVER_TOOLS, FAILOVER_TOOL_NAMES } from './failover-tools.js';
+import { SNIPPET_TOOLS, SNIPPET_TOOL_NAMES, snippetToolCall } from './snippets.js';
 import { APP_VERSION } from './version.js';
+import { CLI_SETTINGS_TOOLS, CLI_SETTINGS_TOOL_NAMES, cliSettingsToolCall } from './cli-settings-mcp.js';
 
 // Scheduled tasks owned by this app. Claude Code's own CronCreate lives only as long as one
 // CLI process, and every web reply is its own short-lived process, so tasks are kept here:
@@ -518,7 +521,10 @@ export class TaskMcp {
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
         if (this.planner?.enabled && PLANNER_TOOL_NAMES.has(name)) return plannerToolCall(this.planner, localDate, name, args);
         if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);
+        if (this.failover && FAILOVER_TOOL_NAMES.includes(name)) return this.failover.toolCall(name, args);
         if (this.ui?.behavior && BEHAVIOR_TOOL_NAMES.has(name)) return behaviorToolCall(this.ui.behavior, name, args);
+        if (this.snippets && SNIPPET_TOOL_NAMES.has(name)) return snippetToolCall(this.snippets, name, args);
+        if (this.cliSettings && CLI_SETTINGS_TOOL_NAMES.has(name)) return cliSettingsToolCall(this.cliSettings, name, args);
         if (this.memory && (MEMORY_TOOL_NAMES.has(name) || name === DISTILL_TOOL.name)) {
           return this.memory.mcpCall(name, args, this.runtimeOf(runId));
         }
@@ -537,13 +543,14 @@ export class TaskMcp {
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: TASK_SERVER, version: APP_VERSION },
-          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion。',
+          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）用 get_cli_settings / set_cli_setting。',
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
         ...TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.planner?.enabled ? PLANNER_TOOLS : []),
-        ...(this.ui ? UI_TOOLS : []),
-        ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? [...MEMORY_TOOLS, DISTILL_TOOL] : []),
+        ...(this.ui ? UI_TOOLS : []), ...(this.failover ? FAILOVER_TOOLS : []),
+        ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? [...MEMORY_TOOLS, DISTILL_TOOL] : []), ...(this.snippets ? SNIPPET_TOOLS : []),
+        ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
       ] })];
       case 'tools/call':
         try {

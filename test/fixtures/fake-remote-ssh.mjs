@@ -1,7 +1,7 @@
 // Stand-in for `ssh <host> <launcher command>` in remote-runtime tests: runs the launcher right
 // here, as if this machine were the other computer. Both command forms are understood (POSIX
 // `node -e '…'` and Windows `powershell … -EncodedCommand …`). Each host gets its own home under
-// FAKE_REMOTE_HOME with `claude` and `codex` on PATH (the fake CLIs); hosts listed in
+// FAKE_REMOTE_HOME with `claude`, `codex` and (FAKE_REMOTE_AGY set) `agy` on PATH (the fake CLIs); hosts listed in
 // FAKE_REMOTE_OFFLINE fail the way ssh does when a computer is off. That computer has its own
 // disk: a working directory outside its home (one of this server's paths) is not there.
 import { spawn } from 'node:child_process';
@@ -26,7 +26,8 @@ if (cmd.startsWith('powershell ')) {
 const home = join(process.env.FAKE_REMOTE_HOME, host);
 const bin = join(home, 'bin');
 mkdirSync(bin, { recursive: true });
-for (const [name, file] of [['claude', process.env.FAKE_REMOTE_CLAUDE], ['codex', process.env.FAKE_REMOTE_CODEX]]) {
+for (const [name, file] of [['claude', process.env.FAKE_REMOTE_CLAUDE], ['codex', process.env.FAKE_REMOTE_CODEX], ['agy', process.env.FAKE_REMOTE_AGY]]) {
+  if (!file) continue;
   const p = join(bin, name);
   writeFileSync(p, `#!/bin/sh\nexec "${process.execPath}" "${file}" "$@"\n`);
   chmodSync(p, 0o755);

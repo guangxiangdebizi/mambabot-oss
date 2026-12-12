@@ -15,10 +15,10 @@ export class MachineError extends Error {
 
 export const MAX_ENTRIES = 1000;
 export const LIST_TTL_MS = 10 * 1000;
-// Windows keeps browser profiles, credentials and app tokens under these.
-const REMOTE_HIDDEN = new Set([...HIDDEN_DIRS, 'AppData', 'Application Data', 'Local Settings', 'Cookies', '$Recycle.Bin', 'System Volume Information', '.claude']);
+// Windows keeps browser profiles, credentials and app tokens under these (macOS: Keychains).
+const REMOTE_HIDDEN = new Set([...HIDDEN_DIRS, 'AppData', 'Application Data', 'Local Settings', 'Cookies', '$Recycle.Bin', 'System Volume Information', '.claude', 'Keychains']);
 const REMOTE_HIDDEN_LOWER = new Set([...REMOTE_HIDDEN].map((s) => s.toLowerCase()));
-const REMOTE_SECRET = /^(ntuser\.(dat|ini|pol).*|.*\.ppk|.*\.ovpn|.*\.rdp|.*\.kdb)$/i;
+const REMOTE_SECRET = /^(ntuser\.(dat|ini|pol).*|.*\.ppk|.*\.ovpn|.*\.rdp|.*\.kdb|.*\.keychain(-db)?|id_(ecdsa|ed25519)_sk(\.pub)?)$/i;
 export const isDiskRoot = (p) => p === '/' || /^\/[A-Za-z]:\/$/.test(p);
 export const isHiddenDir = (name) => REMOTE_HIDDEN.has(name) || REMOTE_HIDDEN_LOWER.has(String(name).toLowerCase());
 export const hasHiddenSegment = (p) => String(p || '').split('/').some((s) => s && isHiddenDir(s));

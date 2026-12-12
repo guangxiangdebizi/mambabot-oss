@@ -260,7 +260,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     for (const e of remoteSvcs.entries()) {
       const svc = remoteSvcs.service(e.key);
       const a = svc?.availability || {};
-      const who = e.provider === 'codex' ? svc?.account?.email : svc?.account?.data?.account?.email;
+      const who = e.provider === 'claude' ? svc?.account?.data?.account?.email : e.provider === 'gemini' ? svc?.email : svc?.account?.email;
       const version = remoteHosts.view(remoteHosts.get(e.host)).tools[e.provider]?.version;
       list.push({
         id: e.key, provider: e.provider, account: null, machine: e.host, machineName: e.name,
@@ -285,8 +285,20 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     return out;
   }
 
+  /** A CLI installed while running (cli-install.js): its service is offered from now on, no restart. */
+  async function adopt(p) {
+    if (!configured.includes(p)) {
+      configured.push(p);
+      configured.sort((a, b) => PROVIDERS.indexOf(a) - PROVIDERS.indexOf(b));
+    }
+    const svcs = p === 'gemini' && geminiAccounts.length ? [...geminiServices.values()] : [providerService(p)].filter(Boolean);
+    await Promise.all(svcs.map((s) => s.load()));
+    svcs.forEach((s) => s.refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message)));
+    checkLocalServices();
+  }
+
   return {
-    configured, listsReady, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
+    adopt, configured, listsReady, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
     geminiDirOf, codex, remoteHosts, remoteSvcs, checkLocalServices, refreshClaudeAccountsLazy, visibleClaudeAccounts,
     activeAccount, accountById, accountService, accountServices, claudeAccountLabel, dirOf, claudeDir,
     provider, providerService, providerName, resolveRuntime, defaultRuntime, serviceOf, featuresOf,

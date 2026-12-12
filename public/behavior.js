@@ -188,7 +188,7 @@ const PANEL_MAP = [
 ];
 const DIALOG_MAP = [
   ['center-dialog', 'center'], ['tasks-dialog', 'tasks'], ['monitor-dialog', 'monitor'],
-  ['settings-dialog', 'settings'], ['usage-dialog', 'usage'],
+  ['settings-dialog', 'settings'],
 ];
 
 function watchSurfaces() {
@@ -219,7 +219,6 @@ function watchSurfaces() {
         if (open && !openTimes.has(name)) {
           openTimes.set(name, { at: Date.now(), interacted: false });
           if (name === 'center') trackEvent('center_open', 'center');
-          else if (name === 'usage') trackEvent('usage_open', 'usage');
         } else if (!open && openTimes.has(name)) {
           const rec = openTimes.get(name);
           openTimes.delete(name);

@@ -11,6 +11,9 @@ import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { showSystemNotification } from './notify-ui.js';
 import { setContextMeter } from './context-meter.js';
+import { initSnippets, slashSnippetRows } from './snippets.js';
+import { snippetQuery } from './snippet-fill.js';
+import './voice.js';
 
 export { openSettings, openTasks, openUsage };
 
@@ -343,7 +346,7 @@ const WEB_COMMANDS = [
   { name: 'usage', description: '打开「额度与用量」查看各服务实时配额与重置倒计时', run: () => openUsage() },
   { name: 'settings', description: '打开系统设置（外观、AI、权限、连接、版本）', run: () => openSettings() },
   { name: 'ui', description: '打开「外观与布局」定制预设、引导退隐与模块开关', run: () => openSettings('appearance') },
-  { name: 'layout', description: '打开可视化界面控件与插槽布局编辑器', run: () => openSettings('layout-editor') },
+  { name: 'layout', description: '打开「按钮与菜单布局」，调整各个按钮放在哪里', run: () => openSettings('layout-editor') },
   { name: 'perm', description: '切换执行权限模式与安全策略', run: () => openSettings('security') },
   { name: 'changelog', description: '查看 MambaBot 版本更新日志与检查更新', run: () => openSettings('changelog') },
   { name: 'doctor', description: '打开环境健康体检（诊断引擎、密钥与连接状态）', run: () => openSettings('doctor') },
@@ -405,16 +408,17 @@ function query() {
 
 function updatePalette() {
   const q = query();
+  const sq = snippetQuery(h.input().value);
   const pop = $('slash-pop');
-  if (q === null) { closePalette(); return; }
+  if (q === null && sq === null) { closePalette(); return; }
   if (!palette.cli || palette.cliFor !== (h.currentRuntime()?.id || '')) loadCommands();
-  const all = allCommands();
+  const all = q === null ? [] : allCommands();
   const starts = all.filter((c) => c.name.toLowerCase().startsWith(q));
   const contains = all.filter((c) => !c.name.toLowerCase().startsWith(q) && (c.name.toLowerCase().includes(q) || c.description.toLowerCase().includes(q)));
-  palette.items = [...starts, ...contains].slice(0, 40);
+  palette.items = [...(sq === null ? [] : slashSnippetRows(sq, () => palette.open && updatePalette())), ...starts, ...contains].slice(0, 40);
   palette.active = Math.min(palette.active, Math.max(0, palette.items.length - 1));
   pop.replaceChildren();
-  if (!palette.items.length) pop.append(el('p', 'slash-empty', palette.loading ? '正在读取指令…' : '没有匹配的指令'));
+  if (!palette.items.length) pop.append(el('p', 'slash-empty', palette.loading ? '正在读取指令…' : sq !== null ? '没有匹配的模板' : '没有匹配的指令'));
   palette.items.forEach((c, i) => {
     const opt = el('div', `slash-opt${i === palette.active ? ' active' : ''}`);
     opt.id = `slash-${i}`;
@@ -423,7 +427,7 @@ function updatePalette() {
     const top = el('div', 'slash-top');
     top.append(el('span', 'slash-name', `/${c.name}`));
     if (c.argumentHint) top.append(el('span', 'slash-hint', c.argumentHint));
-    if (c.web) top.append(el('span', 'slash-badge', '网页'));
+    if (c.web) top.append(el('span', 'slash-badge', c.badge || '网页'));
     opt.append(top, el('div', 'slash-desc', c.description));
     opt.addEventListener('mousedown', (e) => e.preventDefault());
     opt.addEventListener('click', () => choose(i));
@@ -474,6 +478,7 @@ function onKeydown(e) {
 export function initExtras(hooks) {
   h = hooks;
   initTasks(hooks);
+  initSnippets({ ...hooks, openSettings });
   const input = h.input();
   input.setAttribute('aria-controls', 'slash-pop');
   input.setAttribute('aria-autocomplete', 'list');

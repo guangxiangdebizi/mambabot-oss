@@ -8,6 +8,7 @@ import {
 import { CodexService } from './codex.js';
 import { GeminiService } from './gemini.js';
 import { ModelCatalog } from './models.js';
+import { REMOTE_BIN } from './runtimes.js';
 
 // Keeps the AI CLIs current so a model can be used as soon as its provider ships it (only an
 // up-to-date CLI lists it). Every few hours, and when the owner refreshes the model list:
@@ -106,8 +107,9 @@ export class CliUpdater {
       const tool = this.rt?.gemini?.flavor === 'gemini-cli' ? 'gemini' : 'agy';
       out.push({ id: tool, tool, host: null, bin: cfg.geminiBin });
     }
+    // There: `id` is the service (`gemini@pc`), `tool` the CLI (`agy`).
     for (const h of this.rt?.remoteHosts?.items || []) {
-      for (const tool of h.tools || []) out.push({ id: `${tool}@${h.host}`, tool, host: h.host, hostName: h.name });
+      for (const p of h.tools || []) out.push({ id: `${p}@${h.host}`, tool: REMOTE_BIN[p] || p, provider: p, host: h.host, hostName: h.name });
     }
     return out;
   }
@@ -115,7 +117,7 @@ export class CliUpdater {
   itemOf(t) {
     const s = this.state.tools[t.id] || {};
     const st = this.status.get(t.id) || {};
-    const remoteVer = t.host ? this.rt?.remoteHosts?.view(this.rt.remoteHosts.get(t.host))?.tools?.[t.tool]?.version : null;
+    const remoteVer = t.host ? this.rt?.remoteHosts?.view(this.rt.remoteHosts.get(t.host))?.tools?.[t.provider]?.version : null;
     // Before the first check: what the services read when they started.
     const live = t.host ? null : t.tool === 'codex' ? this.rt?.codex?.version
       : t.tool === 'claude' ? this.rt?.accountService?.(null)?.data?.version : this.rt?.gemini?.version;
@@ -195,8 +197,14 @@ export class CliUpdater {
     const behind = Boolean(latest && current && compareVersions(latest, current) > 0 && s.badVersion !== latest);
     if (!update) return;
     if (t.host) {
-      // There: Claude Code's own updater (made to run beside a running Claude), Codex through npm.
-      if (behind && !this.isBusy(t.id)) await this.updateRemote(t, latest);
+      // There: Claude Code's own updater (made to run beside a running Claude), Codex through npm,
+      // Antigravity's own updater (no release feed to compare with: asked now and then).
+      const self = !CLI_TOOLS[t.tool].npm && Boolean(CLI_TOOLS[t.tool].selfUpdate);
+      if (self && !manual && this.now() - (s.selfCheckedAt || 0) < SELF_UPDATE_EVERY_MS) return;
+      if ((behind || self) && !this.isBusy(t.id)) {
+        if (self) this.record(t.id, { selfCheckedAt: this.now() });
+        await this.updateRemote(t, latest);
+      }
       return;
     }
     if (t.tool === 'agy') {
@@ -212,7 +220,7 @@ export class CliUpdater {
 
   async remoteVersion(t) {
     const st = await this.rt.remoteHosts.probe(t.host, { force: true });
-    return st.tools?.[t.tool]?.version || null;
+    return st.tools?.[t.provider]?.version || null;
   }
 
   /** Claude Code, Codex: the new version beside the old one; new replies move over once it works. */
@@ -325,16 +333,17 @@ export class CliUpdater {
     const label = CLI_TOOLS[t.tool].name;
     const host = this.rt.remoteHosts.get(t.host);
     const tools = [...(host?.tools || [])];
-    this.setStatus(t.id, 'updating', `正在更新到 ${latest}…`);
+    this.setStatus(t.id, 'updating', latest ? `正在更新到 ${latest}…` : '正在检查更新…');
     const res = await this.rt.remoteHosts.updateTool(t.host, t.tool, {
-      pkg: CLI_TOOLS[t.tool].npm, version: latest, self: t.tool === 'claude' ? CLI_TOOLS.claude.selfUpdate : null, registries: this.registries(),
+      pkg: CLI_TOOLS[t.tool].npm, version: latest, self: CLI_TOOLS[t.tool].selfUpdate || null,
+      busyOk: Boolean(CLI_TOOLS[t.tool].selfWhileRunning), registries: this.registries(),
     });
     if (res.error === 'busy') return; // in use there right now: next round
     if (res.error === 'not_installed') throw new Error(`「${name}」上已经找不到 ${label}`);
     if (res.method === 'manual') throw new Error(`「${name}」上的 ${label} 不是用 npm 或它自带的更新装的，没法自动更新`);
     if (!res.ok) throw new Error(`「${name}」上的更新没有成功：${firstLine(res.error || res.out)}`);
     await this.rt.remoteHosts.probe(t.host, { force: true }).catch(() => {});
-    if (host && !host.tools.includes(t.tool)) {
+    if (host && !host.tools.includes(t.provider)) {
       // Never let one bad probe move this computer's chats elsewhere: keep it and try again.
       host.tools = tools;
       await this.rt.remoteHosts.save();

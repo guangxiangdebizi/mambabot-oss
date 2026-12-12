@@ -231,8 +231,13 @@ export function createPanelRoutes({
     if (action === 'tree') return sendJson(res, 200, await machines.listDir(id, root, rel, { force: url.searchParams.get('force') === '1' }));
     if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
     if (action === 'part') return sendPart(res, await machines.part(id, root, rel, url.searchParams.get('entry') || ''));
-    const file = await machines.raw(id, root, rel);
-    return sendFile(req, res, { ...file, download: url.searchParams.get('download') === '1', html: url.searchParams.get('render') === 'html' });
+    const download = url.searchParams.get('download') === '1';
+    const file = await machines.raw(id, root, rel, { download });
+    try {
+      return sendFile(req, res, { ...file, download, html: url.searchParams.get('render') === 'html' });
+    } finally {
+      file.release?.();
+    }
   }
 
   async function terminalApi(req, res, path, method) {

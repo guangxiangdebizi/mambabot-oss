@@ -23,6 +23,7 @@ import {
 import { initResizers } from './resize.js';
 import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
+import { offlineText, openOffline, rememberConversation, showCached } from './offline-cache.js';
 import { createOutbox } from './outbox.js';
 import { createAttachments } from './attachments.js';
 import { initDownloads } from './download.js';
@@ -40,7 +41,7 @@ import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, 
 import { initMemory, openMemory, refreshMemoryIfOpen } from './memory.js';
 import { initUsage } from './usage.js';
 import { initSettings } from './settings.js';
-import { closeAccountMenu, initAccountMenu, renderAccountTrigger } from './account-menu.js';
+import { initSidebarFooter, renderAccountTrigger } from './sidebar-footer.js';
 import { setVersionState } from './version.js';
 import {
   EFFORT_LABEL, applyModels, currentRuntime, currentSel, effortText, findModel, initModelPicker,
@@ -65,8 +66,10 @@ import { createChatActions } from './chat-actions.js';
 import { galleryOf, initImageViewer, openViewer } from './reader-lightbox.js';
 import { onTasksEvent } from './tasks.js';
 import { onTodosEvent } from './todolist.js';
+import { failoverCard } from './failover.js';
 import { onDailyEvent } from './daily.js';
 import { initProjectSettings, openProjectSettings } from './project-settings.js';
+import { carryNote } from './carry-note.js';
 import { initGitPanel, openGitPanel } from './git-panel.js';
 
 const conversationReads = new LatestRequest();
@@ -209,7 +212,7 @@ function startLive() {
   initLive({
     check: async () => { if (!(await api('/api/session', { timeoutMs: 8000 })).authenticated && authed) showLogin(); },
     onChange(lost) {
-      if (lost && !ui.app.hidden) showBanner(LOST_TEXT);
+      if (lost && !ui.app.hidden) showBanner(offlineText() || LOST_TEXT);
       else if (!lost && ui.banner.textContent === LOST_TEXT) hideBanner();
     },
   });
@@ -279,6 +282,7 @@ async function showApp() {
   startAppEvents();
   refreshCenter();
   await Promise.all([loadModels(), refreshList(), loadMachines()]);
+  renderAccountTrigger();
   onBehaviorAuthed();
   if (state.serverFeatures?.browser !== false) startBrowserEvents(browserHooks);
   if (!store.get('aw.sb') && getUiConfig().sidebar?.defaultCollapsed && !narrow.matches) document.body.classList.add('sb-collapsed');
@@ -293,7 +297,7 @@ initModelPicker({ state, ui, api, toast, announce, showBanner, isLive });
 
 /* ================= popovers (delegated to popover-ui.js) ================= */
 
-initPopoverUi({ onClose: () => { closeAccountMenu(); closeNotifyInbox(); } });
+initPopoverUi({ onClose: () => closeNotifyInbox() });
 
 function openModelPop(anchor = ui.modelBtn) {
   renderModelPop();
@@ -530,6 +534,7 @@ async function openConversation(id, { around = null } = {}) {
     console.debug('conversation-load', { downloadAndParseMs: Math.round(performance.now() - started) });
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
     history.replaceState(null, '', `#${id}`);
+    rememberConversation(() => state.conv);
     chatActions.markCurrentRead(id);
     if (!$('term-panel').hidden) loadCommandIndex().catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
     if (conversation.projectId && !state.openProjects.has(conversation.projectId)) {
@@ -544,6 +549,7 @@ async function openConversation(id, { around = null } = {}) {
     if (isConnectionError(err)) {
       reportLost();
       whenOnline().then(() => { if (request.current()) openConversation(id, { around }); });
+      showCached(id, (c) => { if (request.current() && state.conv?.id === id) { state.conv = c; render(true); } });
       return;
     }
     saveComposer();
@@ -638,6 +644,7 @@ async function reloadCurrent() {
     state.conv = mergeWindow(state.conv, conversation);
     state.conv.contextMeter = conversation.contextMeter || null;
     chatActions.syncMeter();
+    updateModelChrome(); // a reply may have moved the chat to another service (failover.js)
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
     hideBanner();
     if (conversation.run) openStream(conversation.run.id, conversation.run.seq);
@@ -1335,9 +1342,11 @@ function fillAssistant(node, msg) {
     } else if (part.type === 'approval') {
       body.append(renderApproval(part, msg));
     } else if (part.type === 'notice') {
-      body.append(el('p', 'notice', part.text));
+      body.append(part.failover ? failoverCard(part) : el('p', 'notice', part.text));
     } else if (part.type === 'compact') {
       body.append(compactNote(part));
+    } else if (part.type === 'carry') {
+      body.append(carryNote(part, msg.id));
     } else if (part.type === 'file' && part.attachment) {
       body.append(shownFile(part));
     } else if (part.type === 'followup') {
@@ -1560,7 +1569,7 @@ function renderStatus(msg) {
       if (waiting) { p.textContent = '等待你的授权…'; break; }
       if (browserSnapshot().help?.convId === state.conv?.id) { p.textContent = '等待你在浏览器中操作…'; break; }
       if (msg.background) { p.textContent = `等待 ${msg.background} 个后台任务 · 可以继续发消息`; break; }
-      if (msg.parts.length) return null;
+      if (msg.parts.some((x) => x.type !== 'carry')) return null;
       p.append(thinkingDots(), el('span', 'sr-only', '正在思考'));
       break;
     case 'stopping': p.textContent = '正在停止…'; break;
@@ -1971,6 +1980,7 @@ const askAiPrompt = (text) => {
 const settingsHooks = {
   api, toast, getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt, openMemory,
   reloadModels: loadModels,
+  openModelPop: () => { document.getElementById('settings-dialog')?.close(); openModelPop(); },
   runtimes: () => state.runtimes,
   defaultRuntime: () => state.defaultRuntime,
   prefs: () => state.prefs || { model: 'default', effort: null },
@@ -1984,13 +1994,9 @@ initUsage({
   openStatus, openSettings,
 });
 initSettings(settingsHooks);
-initAccountMenu({
-  runtimes: () => state.runtimes,
-  defaultRuntime: () => state.defaultRuntime,
-  getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog,
-  openUsage, openSettings,
+initSidebarFooter({
+  runtimes: () => state.runtimes, defaultRuntime: () => state.defaultRuntime, openSettings,
   closeDrawer: () => { if (narrow.matches) setDrawer(false); },
-  closeOtherPopovers: () => closePops(),
 });
 initCenter({
   api, confirm: confirmDialog, isAuthed: () => authed, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
@@ -2042,7 +2048,7 @@ const PANELS = { files: openFiles, terminal: openTerminal, browser: openBrowser,
 for (const b of document.querySelectorAll('.panel-tab[data-panel]')) b.addEventListener('click', () => PANELS[b.dataset.panel]());
 initUiPrefs({
   api, toast, isAuthed: () => authed,
-  openPanel: PANELS, openWorkbench: () => openCenter(), askAi: askAiPrompt,
+  askAi: askAiPrompt,
   onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
   onNotifyEvent, onConvEvent: chatActions.onConvEvent, onTasksEvent,
@@ -2082,21 +2088,14 @@ registerWidgetRunners({
   notify: (anchor) => openNotifyInbox(anchor),
   usage: () => openUsage(),
   settings: () => openSettings(),
+  // Permission mode has one control, in Settings › 权限与安全; the chip and menu row show it.
+  perm: () => openSettings('security'),
 });
 initSlotRenderer({
   prefs: () => state.prefs || { permissionMode: 'auto' },
   runtimeFeature: (feat) => runtimeInfo(currentRuntime())?.features?.[feat] !== false,
   onWorkspacePick: noteWorkspacePick,
   openLayoutEditor: () => openSettings('layout-editor'),
-  setPermissionMode: async (value, label) => {
-    try {
-      const { prefs } = await api('/api/prefs', { method: 'PUT', body: { permissionMode: value } });
-      window.dispatchEvent(new CustomEvent('mambabot:prefs', { detail: prefs }));
-      toast(`已切换为「${label}」，下一条回复生效`);
-    } catch (err) {
-      if (err.status !== 401) toast(err.message);
-    }
-  },
 });
 initNotifyInbox({
   api, toast, showBanner, openSettings, currentConvId: () => state.conv?.id || null,
@@ -2337,16 +2336,14 @@ ui.renameCancel.addEventListener('click', () => ui.renameDialog.close('cancel'))
 document.addEventListener('keydown', (e) => {
   if (handleMenuBackKey(e)) return;
   if (e.key === 'Escape') {
-    const acctPop = $('account-pop');
     const ctxPop = $('ctx-pop');
-    if (!ui.modelPop.hidden || !ui.menuPop.hidden || (ctxPop && !ctxPop.hidden) || (acctPop && !acctPop.hidden)) { closePops(true); return; }
+    if (!ui.modelPop.hidden || !ui.menuPop.hidden || (ctxPop && !ctxPop.hidden)) { closePops(true); return; }
     if (document.body.classList.contains('drawer-open')) { setDrawer(false); ui.menu.focus(); }
   }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); newChat(); }
 });
 narrow.addEventListener('change', () => { setDrawer(false); closePops(); });
 window.addEventListener('resize', () => {
-  closeAccountMenu();
   if (!narrow.matches && !ui.modelPop.hidden) positionPop(ui.modelPop, ui.modelBtn);
 });
 window.addEventListener('hashchange', () => {
@@ -2369,6 +2366,7 @@ document.addEventListener('visibilitychange', () => {
   } catch (err) {
     ui.boot.textContent = `${err.message}。连上后会自动打开…`;
     reportLost();
+    openOffline({ ui, state, renderList, openConversation, showBanner });
     await whenOnline();
     location.reload();
   }

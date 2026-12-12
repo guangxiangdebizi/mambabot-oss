@@ -1,15 +1,10 @@
-/* ---------- Dedicated Quota & Usage Dashboard (#usage-dialog / usage.js) ---------- */
+/* ---------- 额度与用量: Settings' first category (usage.js) ---------- */
 
-.dialog.sheet.us-sheet { border: 1px solid var(--border); }
-@media (min-width: 768px) {
-  .dialog.sheet.us-sheet { width: min(720px, calc(100vw - 32px)); max-height: min(84vh, 760px); }
-}
 /* Flex column + flex-shrink: 0 guarantees horizontally scrollable .usage-switch NEVER collapses */
 .us-body {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 16px 22px 22px;
 }
 .us-body > * { flex-shrink: 0; min-width: 0; }
 .us-switch { margin: 0; padding: 4px 2px; min-height: 40px; align-items: center; }
@@ -63,7 +58,6 @@
 }
 
 @media (max-width: 767px) {
-  .us-body { padding: 12px 16px max(24px, env(safe-area-inset-bottom)); }
   .us-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {

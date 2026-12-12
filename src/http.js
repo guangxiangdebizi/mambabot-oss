@@ -12,10 +12,12 @@ import { UiConfigError } from './ui-config.js';
 import { BehaviorError } from './behavior.js';
 import { MemoryError } from './memory-hub.js';
 import { NotifyError } from './notify.js';
+import { BOOT_SCRIPT_HASH, bootPreloadTags, createAssetIndex } from './static-assets.js';
 
 const gzipAsync = promisify(gzip);
 const brotliAsync = promisify(brotliCompress);
-const BROTLI_OPTS = { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 4 } };
+const BROTLI_OPTS = { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 5 } };
+const BROTLI_BEST = { params: { [zlibConst.BROTLI_PARAM_QUALITY]: 11 } };
 
 export const COOKIE = 'aw_session';
 export const MAX_BODY = 64 * 1024;
@@ -35,6 +37,7 @@ export const MIME = {
   '.ttf': 'font/ttf',
   '.wasm': 'application/wasm',
   '.icc': 'application/vnd.iccprofile',
+  '.woff2': 'font/woff2', // KaTeX (public/vendor/katex)
 };
 
 export const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.webmanifest', '.pfb', '.ttf']);
@@ -47,6 +50,11 @@ export const SECURITY_HEADERS = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
+
+// public/mermaid-frame.html draws diagrams for the app page (public/md-mermaid.js). Mermaid sets
+// inline styles while it lays a diagram out, so the frame allows them; it is framed only by this
+// app, loads scripts only from here and has no network access.
+const MERMAID_FRAME_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 export class HttpError extends Error {
   constructor(status, message, extra = {}) {
@@ -86,13 +94,13 @@ export function readCookie(req, name) {
   return null;
 }
 
-export async function readBody(req) {
+export async function readBody(req, max = MAX_BODY) {
   if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, '请求格式必须是 JSON');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, '请求内容过大');
+    if (size > max) throw new HttpError(413, '请求内容过大');
     chunks.push(chunk);
   }
   try {
@@ -191,12 +199,13 @@ export async function internalMcp(req, res, browser, log) {
 }
 
 /**
- * Versioned static asset handlers (ETag + async gzip/brotli cache + cached importmap with CSP hash).
+ * Versioned static asset handlers (content-hash versions and ETags, async gzip/brotli cache, cached
+ * page with import map, generated modulepreloads and boot preloads, CSP hashes; static-assets.js).
  */
 export function createStaticHandlers(publicDir) {
+  const assets = createAssetIndex(publicDir);
   const assetCache = new Map();
-  let indexCache = null; // { sig, etag, hash, raw, gz, br }
-  const versionOf = (st) => `${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}`;
+  let indexCache = null; // { sig, plain, boot }: the page without / with the boot preloads (signed in)
   const pickEncoding = (ae) => {
     const s = String(ae || '');
     if (/\bbr\b/.test(s)) return 'br';
@@ -204,30 +213,56 @@ export function createStaticHandlers(publicDir) {
     return null;
   };
   const compressAsync = (buf, enc) => (enc === 'br' ? brotliAsync(buf, BROTLI_OPTS) : gzipAsync(buf, { level: 6 }));
+  // Brotli at its best level costs ~150 ms for app.js: served fast first, recompressed one file at a time after.
+  const refineQueue = [];
+  let refining = false;
+  async function refine(key, raw) {
+    if (raw.length > 512 * 1024) return;
+    refineQueue.push([key, raw]);
+    if (refining) return;
+    refining = true;
+    while (refineQueue.length) {
+      const [k, buf] = refineQueue.shift();
+      if (!assetCache.has(k)) continue;
+      try {
+        const best = await brotliAsync(buf, BROTLI_BEST);
+        if (assetCache.has(k) && best.length < assetCache.get(k).length) assetCache.set(k, best);
+      } catch { /* keep the fast one */ }
+    }
+    refining = false;
+  }
 
   async function buildIndex() {
-    const names = (await readdir(publicDir)).filter((n) => /^[\w.-]+\.(js|css)$/.test(n)).sort();
+    const names = (await readdir(publicDir)).filter((n) => /^[\w.-]+\.(js|css|svg|png)$/.test(n)).sort();
     const [idxStat, ...stats] = await Promise.all([stat(join(publicDir, 'index.html')), ...names.map((n) => stat(join(publicDir, n)))]);
-    const versions = new Map(names.map((n, i) => [n, versionOf(stats[i])]));
-    const sig = `${versionOf(idxStat)}|${names.map((n) => `${n}=${versions.get(n)}`).join(',')}`;
+    const infos = await Promise.all(names.map((n, i) => assets.describe(join(publicDir, n), stats[i])));
+    const versions = new Map(names.map((n, i) => [n, infos[i].version]));
+    const sig = `${idxStat.size}:${idxStat.mtimeMs}|${names.map((n) => `${n}=${versions.get(n)}`).join(',')}`;
     if (indexCache && indexCache.sig === sig) return indexCache;
-    const url = (n) => `/${n}?v=${versions.get(n)}`;
+    const url = (n) => (versions.has(n) ? `/${n}?v=${versions.get(n)}` : `/${n}`);
     const map = JSON.stringify({ imports: Object.fromEntries(names.filter((n) => n.endsWith('.js')).map((n) => [`/${n}`, url(n)])) });
     let html = await readFile(join(publicDir, 'index.html'), 'utf8');
-    html = html.replace(/(href|src)="\/([\w.-]+\.(?:js|css))"/g, (m, attr, n) => (versions.has(n) ? `${attr}="${url(n)}"` : m));
-    html = html.replace(/(\s*)(<link rel="modulepreload"|<script type="module")/, `$1<script type="importmap">${map}</script>$1$2`);
+    const entry = html.match(/<script type="module" src="\/([\w.-]+\.js)"/)?.[1] || 'app.js';
+    const preloads = await assets.closure(entry);
+    html = html.replace(/^[ \t]*<link rel="modulepreload"[^>]*>\r?\n/gm, '');
+    html = html.replace(/(href|src)="\/([\w.-]+\.(?:js|css|svg|png))"/g, (m, attr, n) => (versions.has(n) ? `${attr}="${url(n)}"` : m));
+    html = html.replace(/(\s*)(<script type="module")/, (m, ws, tag) => `${ws}<script type="importmap">${map}</script>${preloads.map((p) => `${ws}<link rel="modulepreload" href="${url(p)}">`).join('')}${ws}${tag}`);
     const hash = createHash('sha256').update(map).digest('base64');
-    const etag = `"${createHash('sha1').update(html).digest('base64url').slice(0, 20)}"`;
-    indexCache = { sig, etag, hash, raw: Buffer.from(html), gz: null, br: null };
+    const variant = (text, hashes) => ({
+      etag: `"${createHash('sha1').update(text).digest('base64url').slice(0, 20)}"`, hashes, raw: Buffer.from(text), gz: null, br: null,
+    });
+    const boot = html.replace(/(\s*)(<meta charset="utf-8">)/i, (m, ws, tag) => `${ws}${tag}${bootPreloadTags(ws)}`);
+    indexCache = { sig, plain: variant(html, [hash]), boot: variant(boot, [hash, BOOT_SCRIPT_HASH]) };
     return indexCache;
   }
 
   async function serveIndex(req, res) {
-    const entry = await buildIndex();
+    const built = await buildIndex();
+    const entry = readCookie(req, COOKIE) ? built.boot : built.plain;
     const csp = String(res.getHeader('Content-Security-Policy') || SECURITY_HEADERS['Content-Security-Policy']);
     const headers = {
       'Content-Type': MIME['.html'], ETag: entry.etag, Vary: 'Accept-Encoding', 'Cache-Control': 'no-cache',
-      'Content-Security-Policy': csp.replace("script-src 'self'", `script-src 'self' 'sha256-${entry.hash}'`),
+      'Content-Security-Policy': csp.replace("script-src 'self'", `script-src 'self' ${entry.hashes.map((h) => `'sha256-${h}'`).join(' ')}`),
     };
     const tags = String(req.headers['if-none-match'] || '').split(',').map((t) => t.trim().replace(/^W\//, ''));
     if (tags.includes(entry.etag)) {
@@ -237,7 +272,7 @@ export function createStaticHandlers(publicDir) {
     const enc = pickEncoding(req.headers['accept-encoding']);
     let data = entry.raw;
     if (enc === 'br') {
-      entry.br ||= await compressAsync(entry.raw, 'br');
+      entry.br ||= await brotliAsync(entry.raw, BROTLI_BEST);
       data = entry.br;
       headers['Content-Encoding'] = 'br';
     } else if (enc === 'gzip') {
@@ -263,22 +298,27 @@ export function createStaticHandlers(publicDir) {
     const type = MIME[ext];
     if (!file.startsWith(publicDir) || !type || rel.includes('..')) return sendJson(res, 404, { error: '未找到' });
     let st;
+    let version;
     try {
       st = await stat(file);
       if (!st.isFile()) throw new Error('not a file');
+      if (rel !== 'index.html') ({ version } = await assets.describe(file, st));
     } catch {
       return sendJson(res, 404, { error: '未找到' });
     }
     if (rel === 'index.html') return serveIndex(req, res);
-    const etag = `"${versionOf(st)}"`;
-    const versioned = new URL(req.url, 'http://local').searchParams.get('v') === versionOf(st);
+    const etag = `"${version}"`;
+    const versioned = new URL(req.url, 'http://local').searchParams.get('v') === version;
     const headers = {
       'Content-Type': type, ETag: etag, Vary: 'Accept-Encoding',
-      'Cache-Control': rel.startsWith('vendor/') || versioned ? 'public, max-age=31536000, immutable' : 'no-cache',
+      // Icons are also asked for by bare address (the page, notifications): a day without revalidating.
+      'Cache-Control': rel.startsWith('vendor/') || versioned ? 'public, max-age=31536000, immutable'
+        : ext === '.svg' || ext === '.png' ? 'public, max-age=86400' : 'no-cache',
     };
     if (rel.startsWith('vendor/pdfjs/') && (ext === '.mjs' || ext === '.js')) {
       headers['Content-Security-Policy'] = SECURITY_HEADERS['Content-Security-Policy'].replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'");
     }
+    if (rel === 'mermaid-frame.html') Object.assign(headers, { 'Content-Security-Policy': MERMAID_FRAME_CSP, 'X-Frame-Options': 'SAMEORIGIN' });
     const tags = String(req.headers['if-none-match'] || '').split(',').map((t) => t.trim().replace(/^W\//, ''));
     if (tags.includes(etag)) {
       res.writeHead(304, headers);
@@ -286,7 +326,7 @@ export function createStaticHandlers(publicDir) {
     }
     const enc = COMPRESSIBLE.has(ext) && st.size > 1024 ? pickEncoding(req.headers['accept-encoding']) : null;
     if (enc) {
-      const key = `${file}|${etag}|${enc}`;
+      const key = `${file}|${version}|${enc}`;
       let cached = assetCache.get(key);
       if (!cached) {
         let raw;
@@ -294,6 +334,7 @@ export function createStaticHandlers(publicDir) {
         cached = await compressAsync(raw, enc);
         assetCache.set(key, cached);
         if (assetCache.size > 260) assetCache.delete(assetCache.keys().next().value);
+        if (enc === 'br') refine(key, raw);
       }
       headers['Content-Encoding'] = enc;
       headers['Content-Length'] = cached.length;

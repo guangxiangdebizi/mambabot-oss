@@ -10,7 +10,14 @@
 // This file is self-contained CommonJS: run-link.js loads it here, and ships the same text to
 // the other computers (Node is all they need). Wire format: a JSON header line, then `n` raw bytes.
 //   client → host  hello{secret}  open{id,spec?,from}  in{at,n}  eof  ack{at}  kill{sig}  close  ping
-//   host → client  open{pid,in}   out{at,n}  err{n}  in{at}  exit{code,signal}  fail{code,text}  pong
+//                  tdata{c,n}  tclose{c}
+//   host → client  open{pid,in,tunnel?}  out{at,n}  err{n}  in{at}  exit{code,signal}  fail{code,text}  pong
+//                  topen{c}  tdata{c,n}  tclose{c}
+//
+// A run started with `spec.tunnel` gets a loopback port on its own computer that leads back to
+// the server (the t* frames carry each TCP connection over whatever link is up): that is how a
+// CLI on another computer reaches MambaBot's MCP servers. The port stays the same for the whole
+// run, so it outlives reconnects; connections open while the link is down are dropped.
 
 const cp = require('child_process');
 const crypto = require('crypto');
@@ -29,6 +36,11 @@ const KILL_GRACE_MS = 3000;
 const BUFFER_MAX = 64 * 1024 * 1024;
 const SEND_WINDOW = 1024 * 1024;
 const HEADER_MAX = 32 * 1024 * 1024;
+// In a spec's args and setEnv: TUNNEL becomes the run's tunnel address (127.0.0.1:port); an arg
+// FILE + text becomes the path of a private file with that text, removed when the CLI ends (so
+// a bearer token is never on a command line).
+const TUNNEL = '@MAMBABOT_TUNNEL@';
+const FILE = '@MAMBABOT_FILE@';
 
 /* ---------- frames ---------- */
 
@@ -107,6 +119,15 @@ function killTree(child, signal = 'SIGKILL') {
   }
 }
 
+/** The spec with its tunnel address filled in and its files written (`fileOf(text)` → path). */
+function prepare(spec, port, fileOf) {
+  const sub = (v) => (port ? String(v).split(TUNNEL).join(`127.0.0.1:${port}`) : String(v));
+  const args = (spec.args || []).map((a) => (String(a).startsWith(FILE) && fileOf ? fileOf(sub(String(a).slice(FILE.length))) : sub(a)));
+  const setEnv = {};
+  for (const k of Object.keys(spec.setEnv || {})) setEnv[k] = sub(spec.setEnv[k]);
+  return Object.assign({}, spec, { args, setEnv });
+}
+
 /** Starts the CLI of a spec, or returns { fail: { code, text } } in the launcher's wording. */
 function launch(spec, baseEnv, onSpawnError, stdio = 'pipe') {
   // `direct`: an exact command line (this server's own CLI); otherwise a tool name to look up.
@@ -141,11 +162,24 @@ class Run {
     this.inAt = 0;
     this.exit = null;
     this.awayMs = 0;
-    const { child, fail } = launch(spec, baseEnv, (err) => {
+    this.files = [];
+    // With a tunnel the CLI starts once its port is known (`ready`); otherwise right away.
+    this.ready = spec.tunnel ? this.openTunnel().then(() => this.start(spec, baseEnv)) : null;
+    if (!spec.tunnel) this.start(spec, baseEnv);
+  }
+
+  start(spec, baseEnv) {
+    const ready = prepare(spec, this.tunnel && this.tunnel.port, (text) => {
+      const file = path.join(this.host.dir || os.tmpdir(), `${String(this.id).replace(/[^\w-]/g, '')}-${this.files.length}.json`);
+      fs.writeFileSync(file, text, { mode: 0o600 });
+      this.files.push(file);
+      return file;
+    });
+    const { child, fail } = launch(ready, baseEnv, (err) => {
       this.fail = { code: 125, text: `MAMBABOT_SPAWN ${err.message}\n` };
       this.ended(125, null);
     });
-    if (fail) { this.fail = fail; return; }
+    if (fail) { this.fail = fail; this.ended(fail.code, null); return; }
     this.child = child;
     child.stdout.on('data', (buf) => this.output(buf));
     child.stderr.on('data', (buf) => { if (this.conn) this.conn.write(frame({ op: 'err' }, buf)); });
@@ -153,6 +187,50 @@ class Run {
       this.drain = setTimeout(() => this.ended(code, signal), EXIT_DRAIN_MS);
     });
     child.on('close', (code, signal) => this.ended(code, signal));
+  }
+
+  /* ---------- the tunnel back to the server ---------- */
+
+  openTunnel() {
+    return new Promise((resolve) => {
+      const server = net.createServer((sock) => this.tunnelIn(sock));
+      server.on('error', () => resolve()); // no tunnel: the CLI starts without it
+      server.listen(0, '127.0.0.1', () => {
+        this.tunnel = { server, port: server.address().port, socks: new Map(), next: 0 };
+        resolve();
+      });
+    });
+  }
+
+  /** A connection from the CLI: carried over the current link, or refused while there is none. */
+  tunnelIn(sock) {
+    const t = this.tunnel;
+    const { conn } = this;
+    sock.on('error', () => {});
+    if (!conn || this.exit) { sock.destroy(); return; }
+    t.next += 1;
+    const c = t.next;
+    t.socks.set(c, sock);
+    sock.on('data', (buf) => { if (this.conn === conn) conn.write(frame({ op: 'tdata', c }, buf)); else sock.destroy(); });
+    sock.on('close', () => { if (t.socks.delete(c) && this.conn === conn) conn.write(frame({ op: 'tclose', c })); });
+    conn.write(frame({ op: 'topen', c }));
+  }
+
+  /** The server's side of one of them sent bytes (`tdata`) or closed (`tclose`). */
+  tunnelOut(op, c, payload) {
+    const sock = this.tunnel && this.tunnel.socks.get(c);
+    if (!sock) return;
+    if (op === 'tdata') { sock.write(payload); return; }
+    this.tunnel.socks.delete(c);
+    sock.end();
+  }
+
+  /** The link that carried the tunnel's connections is gone, and with it their other ends. */
+  dropTunnel() {
+    if (!this.tunnel) return;
+    const socks = [...this.tunnel.socks.values()];
+    this.tunnel.socks.clear();
+    for (const sock of socks) sock.destroy();
   }
 
   output(buf) {
@@ -168,6 +246,8 @@ class Run {
     if (this.exit) return;
     clearTimeout(this.drain);
     this.exit = { code, signal };
+    if (this.tunnel) { this.tunnel.server.close(); this.dropTunnel(); }
+    for (const f of this.files.splice(0)) { try { fs.unlinkSync(f); } catch { /* gone */ } }
     this.pump();
   }
 
@@ -193,11 +273,12 @@ class Run {
   attach(conn, from) {
     if (from < this.base() || from > this.outEnd) return false;
     if (this.conn && this.conn !== conn) this.conn.destroy();
+    this.dropTunnel();
     this.conn = conn;
     this.awayMs = 0;
     this.sentAt = from;
     this.exitSent = false;
-    conn.write(frame({ op: 'open', pid: this.child ? this.child.pid : null, in: this.inAt }));
+    conn.write(frame({ op: 'open', pid: this.child ? this.child.pid : null, in: this.inAt, ...(this.tunnel ? { tunnel: this.tunnel.port } : {}) }));
     conn.on('drain', () => { if (this.conn === conn) this.pump(); });
     this.pump();
     return true;
@@ -226,9 +307,10 @@ class Run {
 }
 
 class Host {
-  constructor({ secret, log }) {
+  constructor({ secret, log, dir = null }) {
     this.secret = secret;
     this.log = log;
+    this.dir = dir;
     this.runs = new Map();
     this.conns = new Set();
     this.idleMs = 0;
@@ -248,7 +330,7 @@ class Host {
     sock.on('error', () => {});
     sock.on('close', () => {
       this.conns.delete(sock);
-      if (run && run.conn === sock) run.conn = null;
+      if (run && run.conn === sock) { run.conn = null; run.dropTunnel(); }
     });
     const reader = new FrameReader((f, payload) => {
       if (!hello) {
@@ -263,6 +345,7 @@ class Host {
       else if (f.op === 'eof') run.child?.stdin.end();
       else if (f.op === 'ack') run.ack(f.at);
       else if (f.op === 'kill') run.kill(f.sig);
+      else if (f.op === 'tdata' || f.op === 'tclose') run.tunnelOut(f.op, f.c, payload);
       else if (f.op === 'close') { this.runs.delete(run.id); sock.end(); }
     });
     sock.on('data', (chunk) => {
@@ -273,17 +356,33 @@ class Host {
     });
   }
 
-  /** A known id is attached to; an unknown one is started when the client sent its spec. */
+  /**
+   * A known id is attached to; an unknown one is started when the client sent its spec. The
+   * client says nothing more until it has the answer, so a run that starts later (`ready`) is
+   * attached to then.
+   */
   open(sock, f, hello) {
     let run = this.runs.get(f.id);
-    if (!run && f.spec) {
+    const fresh = !run && Boolean(f.spec);
+    if (fresh) {
       run = new Run(this, f.id, f.spec, hello.env || process.env);
-      if (!run.child) { sock.write(frame({ op: 'fail', ...run.fail })); return null; }
       this.runs.set(f.id, run);
     }
-    if (run?.attach(sock, f.from || 0)) return run;
-    sock.write(frame({ op: 'fail', code: 255, text: 'MAMBABOT_GONE\n' }));
-    return null;
+    const answer = () => {
+      if (fresh && !run.child) {
+        this.runs.delete(f.id);
+        sock.write(frame({ op: 'fail', ...run.fail }));
+        return false;
+      }
+      if (run && run.attach(sock, f.from || 0)) return true;
+      sock.write(frame({ op: 'fail', code: 255, text: 'MAMBABOT_GONE\n' }));
+      return false;
+    };
+    if (run && run.ready) {
+      run.ready.then(answer);
+      return run;
+    }
+    return answer() ? run : null;
   }
 
   // Time away is counted in ticks, so a laptop that sleeps does not use it up.
@@ -324,7 +423,7 @@ function daemonMain(dir, version) {
   process.on('SIGHUP', () => {});
   process.on('uncaughtException', (err) => log(`uncaught ${err.stack}`));
   const address = addressOf(dir, version);
-  const host = new Host({ secret: secretOf(dir), log });
+  const host = new Host({ secret: secretOf(dir), log, dir });
   host.listen(address, (err) => {
     if (err.code !== 'EADDRINUSE') { log(err.message); process.exit(1); }
     // Another daemon of this version, or on POSIX the socket file of one that was killed.
@@ -423,10 +522,10 @@ function updateTool(spec) {
   try { real = fs.realpathSync(real); } catch { /* as found */ }
   const norm = real.split(path.sep).join('/');
   // A running CLI holds its files (Windows cannot replace them), and may be the owner's own
-  // session: only an updater made for that (Claude Code's own, outside npm) goes ahead.
+  // session: only an updater made for that (`busyOk`: Claude Code's own, outside npm) goes ahead.
   const busy = WIN ? String(run('tasklist', ['/FI', `IMAGENAME eq ${spec.tool}.exe`, '/NH']).stdout || '').toLowerCase().includes(`${spec.tool}.exe`)
     : run('pgrep', ['-x', spec.tool]).status === 0;
-  if (busy && (!spec.self || (WIN && norm.includes('/node_modules/')))) {
+  if (busy && (!spec.self || !spec.busyOk || (WIN && norm.includes('/node_modules/')))) {
     sayLine({ mambabot: 1, tool: spec.tool, ok: false, error: 'busy' });
     process.exit(0);
   }
@@ -449,6 +548,28 @@ function updateTool(spec) {
   } else if (!res && /\/(Cellar|homebrew)\//i.test(norm)) { method = 'brew'; res = keep(run('brew', ['upgrade', spec.tool])); }
   sayLine({ mambabot: 1, tool: spec.tool, method, path: real, before, after: res ? versionOf(resolveBin(spec.tool)) : before, ok: Boolean(res && res.status === 0), out });
   process.exit(0);
+}
+
+/** Installs a CLI that is not here yet with npm (this runs on Node, so npm is next to it). */
+function installTool(spec) {
+  const run = (cmd, args) => cp.spawnSync(cmd, args, { encoding: 'utf8', timeout: 10 * 60 * 1000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const versionOf = (r) => {
+    const v = r && run(r.cmd, r.pre.concat(['--version']));
+    return v && v.status === 0 ? (String(v.stdout || '').match(/\d+\.\d+\.\d+[\w.-]*/) || [null])[0] : null;
+  };
+  const say = (o) => { sayLine({ mambabot: 1, tool: spec.tool, ...o }); process.exit(0); };
+  if (resolveBin(spec.tool)) say({ ok: true, already: true, after: versionOf(resolveBin(spec.tool)) });
+  const npm = npmCli();
+  if (!npm || !spec.pkg) say({ ok: false, error: 'no_npm' });
+  let out = '';
+  let res = null;
+  for (const reg of spec.registries && spec.registries.length ? spec.registries : [null]) {
+    res = run(process.execPath, [npm, 'install', '-g', `${spec.pkg}@latest`].concat(reg ? ['--registry', reg] : []));
+    out = `${out}${res.stdout || ''}${res.stderr || ''}${res.error ? res.error.message : ''}`.slice(-2000);
+    if (res.status === 0) break;
+  }
+  const r = resolveBin(spec.tool);
+  say({ ok: Boolean(res && res.status === 0 && r), after: versionOf(r), out, ...(res && res.status === 0 ? {} : { error: out.trim().split(/\r?\n/).pop() }) });
 }
 
 /** A short-lived CLI (account and model checks) that lives and dies with the connection. */
@@ -501,6 +622,7 @@ function remoteMain(code, rest) {
     }
     if (spec.mode === 'probe') probe(spec);
     else if (spec.mode === 'update') updateTool(spec);
+    else if (spec.mode === 'install') installTool(spec);
     else if (spec.mode === 'relay') relay(spec, tail, code);
     else runDirect(spec, tail);
   };
@@ -510,6 +632,6 @@ function remoteMain(code, rest) {
   if (buf.length) onData(Buffer.alloc(0));
 }
 
-module.exports = { FrameReader, connectHost, frame, remoteMain };
+module.exports = { FILE, FrameReader, TUNNEL, connectHost, frame, prepare, remoteMain };
 
 if (require.main === module && process.argv[2] === 'daemon') daemonMain(process.argv[3], process.argv[4]);

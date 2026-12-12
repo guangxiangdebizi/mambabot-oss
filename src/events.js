@@ -6,11 +6,17 @@
 export const PING = 'event: ping\ndata: {}\n\n';
 const HEARTBEAT_MS = 15 * 1000;
 const MAX_CLIENTS = 32;
+// A page reads the conversation list and the open conversation while its stream is still
+// connecting (the boot preloads, static-assets.js), and a reconnect misses what happened while
+// it was away: a new stream first gets the latest change of each conversation from the last minute.
+const REPLAY_MS = 60 * 1000;
+const REPLAY_MAX = 64;
 
 export class AppEvents {
   constructor() {
     this.clients = new Set();
     this.heartbeat = null;
+    this.recent = new Map(); // conversation id -> { at, frame } of its latest 'conv' event
   }
 
   /** Registers an SSE response and returns an unsubscribe callback. */
@@ -34,6 +40,8 @@ export class AppEvents {
         if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       }
     }
+    const since = Date.now() - REPLAY_MS;
+    for (const { at, frame } of this.recent.values()) if (at >= since && !res.writableEnded) res.write(frame);
     this.clients.add(res);
     this.ensureHeartbeat();
     const drop = () => {
@@ -47,8 +55,14 @@ export class AppEvents {
 
   /** Broadcasts a named JSON event to all connected clients. */
   emit(event, data) {
-    if (!this.clients.size) return;
+    const id = event === 'conv' ? (data?.conversation?.id || data?.id) : null;
+    if (!this.clients.size && !id) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    if (id) {
+      this.recent.delete(id);
+      this.recent.set(id, { at: Date.now(), frame });
+      if (this.recent.size > REPLAY_MAX) this.recent.delete(this.recent.keys().next().value);
+    }
     for (const res of [...this.clients]) {
       if (res.writableEnded || res.destroyed) {
         this.clients.delete(res);

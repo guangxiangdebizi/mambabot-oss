@@ -1,0 +1,282 @@
+// 额度用完时自动换用: a reply that fails because its account cannot work right now (plan or
+// weekly limit reached, no balance, logged out) or because the computer it runs on cannot be
+// reached starts again on the next runtime of an ordered chain the owner set, with the
+// conversation so far (the way a switch of service in the picker carries it, see routes-chat.js
+// turnPlan / codexThreadPlan / geminiSessionPlan). The new reply is a sibling of the failed one
+// and opens with a card saying what moved and why; each move is audited and notified.
+//
+// Off until the owner turns it on (Settings › AI 服务, or the assistant-tasks tools). Ordinary
+// errors, stops, timeouts and tool failures never move; each runtime is used once per reply.
+import { ACCOUNT_FAILURE } from './remote-runtimes.js';
+import { AUTH_ERROR } from './codex.js';
+import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
+import { catalogKey, idOfRuntime } from './runtimes.js';
+
+export const FAILOVER_SCOPES = ['all', 'scheduledOnly'];
+export const MAX_CHAIN = 6;
+const COMPACT_RE = /^\/compact(?:\s|$)/;
+// What explainRemote (remote-runtimes.js) says when the computer cannot be reached.
+const UNREACHABLE = /连不上|断开太久/;
+export const REASON_TEXT = {
+  limit: '额度已用完', balance: '余额不足', login: '登录已失效', verify: '账号验证未通过', offline: '电脑连不上',
+};
+
+const bad = (message) => Object.assign(new Error(message), { status: 400 });
+const clip = (s, n = 200) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+// 「Claude 额度已用完」, 「Codex · ChatGPT（GPT-5.5）继续」: a space only after Latin text.
+const sp = (s) => (/[A-Za-z0-9]$/.test(s) ? `${s} ` : s);
+/** 「Claude 额度已用完」 */
+const why = (name, cause) => `${sp(name)}${REASON_TEXT[cause.kind]}`;
+
+/** The owner's setting as kept in prefs.json (`prefs.failover`); off until turned on. */
+export function failoverSettings(prefs) {
+  const f = prefs?.failover && typeof prefs.failover === 'object' ? prefs.failover : {};
+  return {
+    enabled: f.enabled === true,
+    scope: FAILOVER_SCOPES.includes(f.scope) ? f.scope : 'all',
+    chain: (Array.isArray(f.chain) ? f.chain : []).filter((e) => e && typeof e.runtime === 'string' && e.runtime)
+      .slice(0, MAX_CHAIN).map((e) => ({ runtime: e.runtime, model: e.model || null, effort: e.model && e.effort ? e.effort : null })),
+  };
+}
+
+/**
+ * A change from the page or the assistant-tasks tools, checked against what is installed.
+ * `chain` replaces the whole list; a runtime listed twice is kept once; without a model the
+ * runtime's default model and effort are used.
+ */
+export function cleanFailover(patch, current, { resolveRuntime, catalog }) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw bad('设置格式错误');
+  const next = { ...current };
+  if (patch.enabled !== undefined) next.enabled = patch.enabled === true;
+  if (patch.scope !== undefined) {
+    if (!FAILOVER_SCOPES.includes(patch.scope)) throw bad('适用范围只能是 all 或 scheduledOnly');
+    next.scope = patch.scope;
+  }
+  if (patch.chain !== undefined) {
+    if (!Array.isArray(patch.chain)) throw bad('换用顺序格式错误');
+    if (patch.chain.length > MAX_CHAIN) throw bad(`换用顺序最多 ${MAX_CHAIN} 个服务`);
+    next.chain = [];
+    for (const raw of patch.chain) {
+      const id = String(raw?.runtime || '');
+      const rt = resolveRuntime(id);
+      if (!rt) throw bad(`没有这个 AI 服务或账号：${id || '（空）'}`);
+      if (next.chain.some((e) => e.runtime === id)) continue;
+      let model = raw.model ? String(raw.model) : null;
+      let effort = model && raw.effort ? String(raw.effort) : null;
+      const key = catalogKey(rt);
+      // A computer that is off has no model list yet: its model is checked when the reply moves.
+      if (model && catalog.modelsFor(key).length) {
+        let m;
+        try { m = catalog.validate(model, effort, key); } catch (err) { throw bad(err.message); }
+        model = m.value;
+        effort = effort || null;
+      }
+      next.chain.push({ runtime: id, model, effort });
+    }
+  }
+  return next;
+}
+
+const kindOf = (text) => (/balance|out of credits/i.test(text) ? 'balance' : /limit|quota/i.test(text) ? 'limit' : 'login');
+
+/**
+ * Why a finished reply may move on, from the same words the services use to mark themselves
+ * unavailable (ACCOUNT_FAILURE, Codex's AUTH_ERROR, Antigravity's VALIDATION_REQUIRED) or a
+ * computer that cannot be reached; null for everything else.
+ */
+export function failoverCause({ status, error, provider = null, remote = false }) {
+  if (status !== 'error' || !error) return null;
+  const text = String(error);
+  if (remote && UNREACHABLE.test(text)) return { kind: 'offline', text };
+  if (ACCOUNT_FAILURE.test(text)) return { kind: kindOf(text), text };
+  if (provider === 'codex' && AUTH_ERROR.test(text)) return { kind: 'login', text };
+  if (provider === 'gemini' && VERIFICATION_REQUIRED.test(text)) return { kind: 'verify', text };
+  return null;
+}
+
+/** A service that says it cannot take replies now (checked before a scheduled task starts). */
+export function unavailableCause(availability) {
+  const a = availability || {};
+  if (a.state === 'offline') return { kind: 'offline', text: a.message || '' };
+  if (a.state === 'authentication_required') return { kind: 'login', text: a.message || '' };
+  if (a.state === 'verification_required') return { kind: 'verify', text: a.message || '' };
+  if (a.state === 'error' && ACCOUNT_FAILURE.test(a.message || '')) return { kind: kindOf(a.message), text: a.message };
+  return null;
+}
+
+const textOf = (msg) => (msg?.parts || []).map((p) => p.text || '').join('');
+
+export class Failover {
+  /** @param rt  runtime-manager.js; @param runs  RunManager; @param scheduler  TaskScheduler */
+  constructor({ log = console, rt, catalog, runs, store, audit = null, notifications = null, scheduler = null, getPrefs, setPrefs }) {
+    Object.assign(this, { log, rt, catalog, runs, store, audit, notifications, scheduler, getPrefs, setPrefs });
+    this.chats = null;
+  }
+
+  /**
+   * Connects the chat routes (they start the new reply) and the assistant-tasks tools. Returns
+   * the scheduler's `fire`: a task whose runtime cannot take replies starts on the chain instead.
+   */
+  attach(chats, taskMcp = null) {
+    this.chats = chats;
+    if (taskMcp) taskMcp.failover = this;
+    return (task) => this.fireTask(task, chats.fireScheduledTask);
+  }
+
+  settings() { return failoverSettings(this.getPrefs()); }
+
+  async update(patch) {
+    const next = cleanFailover(patch, this.settings(), { resolveRuntime: this.rt.resolveRuntime, catalog: this.catalog });
+    await this.setPrefs({ ...this.getPrefs(), failover: next });
+    this.log.info(`额度用完时自动换用：${next.enabled ? `开启（${next.scope}）` : '关闭'} ${next.chain.map((e) => e.runtime).join(' → ')}`);
+    return next;
+  }
+
+  applies(scheduled) {
+    const s = this.settings();
+    return s.enabled && s.chain.length > 0 && (s.scope === 'all' || scheduled);
+  }
+
+  /** The chain's runtimes this reply has not used yet, in order. */
+  candidates(tried) {
+    const out = [];
+    for (const e of this.settings().chain) {
+      const rt = this.rt.resolveRuntime(e.runtime);
+      const id = rt && idOfRuntime(rt);
+      if (!id || tried.includes(id) || out.some((c) => c.id === id)) continue;
+      out.push({ ...e, id, rt });
+    }
+    return out;
+  }
+
+  nameOf(rt, model = null) {
+    const id = idOfRuntime(rt);
+    const entry = this.rt.runtimeList().find((r) => r.id === id);
+    const name = entry?.short || entry?.name || this.rt.providerName(rt?.provider) || id;
+    const m = model && this.catalog.find(model, catalogKey(rt));
+    return m ? `${name}（${m.displayName}）` : name;
+  }
+
+  /** The card the new reply opens with; `tried` keeps every runtime used, so none is used twice. */
+  lead(from, to, cause, tried) {
+    const fromName = this.nameOf(from);
+    const toName = this.nameOf(to.rt, to.model);
+    return {
+      type: 'notice',
+      text: `${why(fromName, cause)}，这条回复改由 ${sp(toName)}继续。`,
+      failover: {
+        from: idOfRuntime(from), to: to.id, fromName, toName, reason: cause.kind, detail: clip(cause.text), tried: [...tried], at: new Date().toISOString(),
+      },
+    };
+  }
+
+  /**
+   * Called as a reply settles (run-hooks.js). True when it moves to the next runtime: the new
+   * reply then reports the outcome, and `giveUp` reports this one if none could start.
+   */
+  take(run, status, error, giveUp) {
+    const { msg, conv } = run;
+    if (!this.chats || run.stopRequested || run.timedOut || !msg?.requested) return false;
+    const cause = failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote) });
+    if (!cause) return false;
+    const taskId = run.scheduledTaskId || msg.scheduledTaskId || null;
+    if (!this.applies(Boolean(taskId))) return false;
+    const user = conv.messages.find((m) => m.id === msg.parentId);
+    if (!user || COMPACT_RE.test(textOf(user))) return false;
+    const earlier = msg.parts.find((p) => p.failover)?.failover.tried || [];
+    const tried = [...new Set([...earlier, idOfRuntime(msg.requested)])];
+    const list = this.candidates(tried);
+    if (!list.length) {
+      this.record(conv, 'exhausted', `${why(this.nameOf(msg.requested), cause)}，没有可换用的服务：${clip(cause.text, 160)}`);
+      return false;
+    }
+    this.moveOn(run, cause, tried, list, taskId)
+      .then((moved) => { if (!moved) giveUp(); })
+      .catch((err) => { this.log.warn('自动换用失败', err.message); giveUp(); });
+    return true;
+  }
+
+  async moveOn(run, cause, tried, list, taskId) {
+    const { msg, conv } = run;
+    const task = taskId ? this.scheduler?.get(taskId) : null;
+    const extra = taskId ? {
+      scheduledTaskId: taskId, permissionModeOverride: task?.permissionMode || 'inherit', timeoutSec: task?.timeoutSec || 600,
+    } : {};
+    for (const c of list) {
+      // The owner went on with this chat meanwhile: the failed reply stays as it is.
+      if (this.store.get(conv.id) !== conv || this.runs.isRunning(conv.id) || conv.leafId !== msg.id) return false;
+      tried.push(c.id);
+      const lead = this.lead(msg.requested, c, cause, tried);
+      try {
+        const started = await this.chats.answerAgain(conv, {
+          userMessageId: msg.parentId, runtime: c.id, model: c.model || '', effort: c.effort || '',
+        }, null, { lead, ...extra });
+        if (taskId) this.scheduler?.runLog.alias(run.id, started.run.id);
+        this.announce(conv, lead, cause, taskId);
+        return true;
+      } catch (err) {
+        this.log.warn(`自动换用到 ${c.id} 没能开始：${err.message}`);
+      }
+    }
+    this.record(conv, 'exhausted', `${why(this.nameOf(msg.requested), cause)}，换用的服务都没能开始`);
+    return false;
+  }
+
+  /** scheduler.fire: a task whose own runtime says it cannot take replies starts on the chain. */
+  async fireTask(task, fire) {
+    try {
+      return await fire(task);
+    } catch (err) {
+      if (err.retry || !this.applies(true)) throw err;
+      const own = this.rt.providerOfTask(task);
+      const from = own && this.rt.resolveRuntime(idOfRuntime(own));
+      const cause = from && unavailableCause(this.rt.serviceOf(catalogKey(from))?.availability);
+      if (!cause) throw err;
+      const tried = [idOfRuntime(from)];
+      for (const c of this.candidates(tried)) {
+        tried.push(c.id);
+        const lead = this.lead(from, c, cause, tried);
+        try {
+          const started = await fire({
+            ...task, provider: c.rt.provider, account: c.rt.account ?? null, machine: c.rt.machine || null,
+            model: c.model, effort: c.effort, failoverLead: lead,
+          });
+          this.announce(this.store.get(started.conversationId) || { id: started.conversationId, title: task.name }, lead, cause, task.id);
+          return started;
+        } catch (next) {
+          if (next.retry) throw next;
+          this.log.warn(`定时任务换用到 ${c.id} 没能开始：${next.message}`);
+        }
+      }
+      throw err;
+    }
+  }
+
+  announce(conv, lead, cause, taskId = null) {
+    const f = lead.failover;
+    this.record(conv, cause.kind, `${f.fromName} → ${f.toName}：${clip(cause.text, 160)}`);
+    this.notifications?.dispatch({
+      kind: 'failover', severity: 'high',
+      title: `已换用 ${f.toName}：${conv.title || '对话'}`,
+      body: `${why(f.fromName, cause)}${cause.text ? `（${clip(cause.text, 120)}）` : ''}，这条回复改由 ${sp(f.toName)}继续。`,
+      convId: conv.id || null, taskId,
+    }).catch(() => {});
+    this.log.info(`自动换用 conv=${conv.id} ${f.from} → ${f.to}（${cause.kind}）`);
+  }
+
+  record(conv, decision, summary) {
+    this.audit?.record({ action: 'failover', actor: 'system', convId: conv?.id || null, projectId: conv?.projectId || null, decision, summary }).catch(() => {});
+  }
+
+  /** The assistant-tasks tools (failover-tools.js). */
+  async toolCall(name, args = {}) {
+    if (name === 'set_failover_chain') return { failover: await this.update(args) };
+    return {
+      ...this.settings(),
+      runtimes: this.rt.runtimeList().map((r) => ({
+        runtime: r.id, name: r.name, available: r.available, defaultModel: r.defaultModel?.model || null,
+        models: r.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
+      })),
+    };
+  }
+}

@@ -4,7 +4,7 @@
 import { el } from './dom.js';
 import { icon } from './icons.js';
 import {
-  PERM_CHOICES, PERM_LABEL, WIDGET_MAP, evaluateSlotItemVisible, getRuntimeFacts,
+  WIDGET_MAP, evaluateSlotItemVisible, getRuntimeFacts,
   getSurface, getWidgetState, onSurfaceChange, onWidgetStateChange, runWidget, setFocusWidgetHandler,
 } from './widget-registry.js';
 import { getUiConfig, isModuleAvailable, isModuleEnabled, onLifecycleChange, onUiConfigChange } from './ui-prefs.js';
@@ -41,41 +41,10 @@ function widgetIconEl(def, st, size = 18) {
   return icon(def.icon, size);
 }
 
-function buildPermSubmenu() {
-  const cur = h.prefs?.()?.permissionMode || 'auto';
-  return {
-    title: '执行权限模式',
-    backLabel: '返回',
-    items: PERM_CHOICES.map(([value, label, , desc]) => ({
-      icon: value === cur ? 'check' : 'shield',
-      label,
-      badge: value === cur ? '当前' : '',
-      badgeTone: value === cur ? 'accent' : '',
-      danger: value === 'bypassPermissions',
-      active: value === cur,
-      run: async () => {
-        if (value === cur) return;
-        await h.setPermissionMode?.(value, label, desc);
-      },
-    })),
-  };
-}
-
 function toMenuItem(item, slotId) {
   const def = WIDGET_MAP[item.id];
   const st = getWidgetState(item.id);
   const label = st.label || def.label;
-  if (def.submenu && item.id === 'perm') {
-    const cur = h.prefs?.()?.permissionMode || 'auto';
-    return {
-      icon: def.icon,
-      label: '权限模式',
-      badge: PERM_LABEL[cur] || cur,
-      badgeTone: cur === 'bypassPermissions' ? 'danger' : '',
-      dot: cur === 'bypassPermissions' ? 'danger' : 'none',
-      submenu: buildPermSubmenu,
-    };
-  }
   return {
     icon: def.icon,
     iconNode: typeof st.iconFactory === 'function' ? st.iconFactory(18) : null,
@@ -133,11 +102,6 @@ function renderComposerSlot(surface) {
     }
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (def.submenu && item.id === 'perm') {
-        const sub = buildPermSubmenu();
-        openMenu(btn, sub.items, { title: sub.title });
-        return;
-      }
       runWidget(item.id, btn, 'composer_bar');
     });
     host.append(btn);
@@ -167,7 +131,7 @@ export function openPlusMenu(anchor) {
   if (items.length) items.push({ divider: true });
   items.push({
     icon: 'sliders',
-    label: '自定义工具栏…',
+    label: '调整按钮与菜单布局…',
     run: () => h.openLayoutEditor?.(),
   });
   openMenu(anchor, items);
@@ -211,11 +175,6 @@ function renderTopbarTools(surface) {
     }
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (def.submenu && item.id === 'perm') {
-        const sub = buildPermSubmenu();
-        openMenu(btn, sub.items, { title: sub.title });
-        return;
-      }
       runWidget(item.id, btn, 'topbar_tools');
     });
     host.append(btn);
@@ -233,7 +192,9 @@ function renderTopbarMenuTrigger(surface) {
   if (!items.length) return;
 
   let iconName = 'panels';
-  let tip = '工具面板';
+  // Say what is inside rather than a generic 「工具面板」: 「文件、终端、浏览器」.
+  const names = items.map((x) => WIDGET_MAP[x.id]?.short).filter(Boolean);
+  let tip = names.length > 4 ? `${names.slice(0, 3).join('、')} 等 ${names.length} 项` : names.join('、');
   if (items.length === 1) {
     const def = WIDGET_MAP[items[0].id];
     const st = getWidgetState(items[0].id);

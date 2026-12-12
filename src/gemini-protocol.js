@@ -229,30 +229,8 @@ export function resolveGeminiMode(session, permissionMode) {
   return candidates.find((id) => set.has(id)) || null;
 }
 
-export function historyText(conv, parentId) {
-  const full = pathTo(conv, parentId);
-  let startIdx = 0;
-  let compactPrefix = '';
-  for (let i = full.length - 1; i >= 0; i--) {
-    const m = full[i];
-    if (m.role !== 'assistant') continue;
-    const cp = (m.parts || []).find((p) => p.type === 'compact' && p.state === 'done' && p.summary);
-    if (cp) {
-      startIdx = i + 1;
-      compactPrefix = `[已压缩的前序对话摘要]\n${cp.summary}`;
-      break;
-    }
-  }
-  const body = full.slice(startIdx).map((m) => {
-    const text = (m.parts || []).filter((p) => p.type === 'text' || p.type === 'followup').map((p) => p.text || '').join('\n');
-    const files = (m.attachments || []).map((f) => f.name).join(', ');
-    const cut = m.role === 'assistant' && (m.status === 'stopped' || m.status === 'interrupted')
-      ? (text ? '\n[上一条回复在此处被用户打断]' : '[上一条回复在输出文字前被用户打断]')
-      : '';
-    return `${m.role}: ${text}${cut}${files ? `\n附件：${files}` : ''}`;
-  }).join('\n\n');
-  return [compactPrefix, body].filter(Boolean).join('\n\n');
-}
+/** The branch's visible history (with tool notes) within the carry budget: see handoff.js. */
+export { historyText } from './handoff.js';
 
 export async function ensureShadowHome(geminiDir, box = '.agy-home') {
   const target = resolve(geminiDir);
@@ -271,13 +249,15 @@ export async function ensureShadowHome(geminiDir, box = '.agy-home') {
   return { home, xdgConfig, xdgCache };
 }
 
-export function geminiSessionPlan(conv, parentId, cwd = null, account = null) {
+export function geminiSessionPlan(conv, parentId, cwd = null, account = null, machine = null) {
   const prior = pathTo(conv, parentId).filter((m) => m.role === 'assistant').at(-1);
   if (prior?.provider !== 'gemini' || !prior.geminiPersistent || !prior.geminiSessionId) return { mode: 'new' };
   // Never resume a session whose last turn was stopped/errored before completing: the CLI may not
   // have persisted the aborted user turn, so starting fresh with visible history preserves context.
   if (prior.status && prior.status !== 'done') return { mode: 'new' };
   if ((prior.account || null) !== (account || null)) return { mode: 'new' };
+  // Sessions live on the computer that ran them (remote-runtimes.js).
+  if ((prior.machine || null) !== (machine || null)) return { mode: 'new' };
   if (cwd && prior.cwd && prior.cwd !== cwd) return { mode: 'new' };
   if (conv.tips?.[`gemini:${prior.geminiSessionId}`] === prior.id) {
     return { mode: 'resume', sessionId: prior.geminiSessionId };

@@ -110,9 +110,13 @@ test('remote machines: configured from ssh aliases, browsed read-only inside the
   res = await get(`${base}/raw?${q({ root: '/home/me/work', path: '子 目录/a.txt', download: 1 })}`);
   assert.equal(res.text, 'hello');
   assert.match(res.headers['content-disposition'], /^attachment/);
-  // Larger than the remote preview limit: refused before anything is copied.
+  // Larger than the remote preview limit: described, not copied; its bytes stream on download.
   res = await get(`${base}/file?${q({ root: '/home/me/work', path: 'big.bin' })}`);
-  assert.equal(res.status, 413);
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual([res.json.file.kind, res.json.file.size], ['binary', 3000]);
+  assert.match(res.json.file.note, /可以直接下载/);
+  res = await get(`${base}/raw?${q({ root: '/home/me/work', path: 'big.bin' })}`);
+  assert.equal(res.text.length, 3000);
   assert.equal((await get(`${base}/file?${q({ root: '/home/me/work', path: 'nope.txt' })}`)).status, 404);
 
   res = await get(`${base}/status?force=1`);

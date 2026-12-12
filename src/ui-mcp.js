@@ -1,4 +1,5 @@
 // Flat, zero-oneOf MCP tools for real-time MambaBot UI customization (Claude / Codex / Antigravity safe).
+import { FAILOVER_TOOL_NAMES } from './failover-tools.js';
 import { DISTILL_DAYS_OPTIONS } from './memory-hub.js';
 import { GUIDANCE_MODES, LIFECYCLE_STAGES } from './lifecycle.js';
 import {
@@ -51,7 +52,7 @@ export const UI_TOOLS = [
               widget: { type: 'string', description: `控件 id（${WIDGET_IDS.join(' / ')}）。` },
               slot: { type: 'string', description: `目标槽位 id（${SLOT_IDS.join(' / ')}）。` },
               fromSlot: { type: 'string', description: '仅 place(mode=move) 可选：仅从该源槽位移出。' },
-              mode: { type: 'string', enum: ['move', 'copy'], description: 'place 专用：move（默认）=移动；copy=保留原位并新增入口。' },
+              mode: { type: 'string', enum: ['move', 'copy'], description: 'place 专用：始终是移动。每个控件在同一端只放一处，传 copy 也按 move 处理并返回 DUPLICATE_MERGED 提示。' },
               position: { type: 'string', enum: ['start', 'end', 'before', 'after'], description: 'place 专用位置，默认 end。' },
               anchor: { type: 'string', description: 'position 为 before/after 时的参照控件 id。' },
               order: { type: 'array', items: { type: 'string' }, description: 'reorder 专用：按期望顺序列出置顶或完整 widget id，未列出项按原顺序顺延。' },
@@ -84,7 +85,7 @@ export const UI_TOOLS = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        preset: { type: 'string', enum: UI_PRESET_IDS, description: '一键应用预设：simple 极简对话 / standard 标准工作台 / pro 专业极客' },
+        preset: { type: 'string', enum: UI_PRESET_IDS, description: '一键应用预设：simple 极简对话 / standard 标准 / pro 专业极客' },
         density: { type: 'string', enum: DENSITIES, description: '界面密度：compact / comfortable / spacious' },
         reason: { type: 'string', description: '可选：简短中文改动说明（展示在网页提示与撤销历史中）' },
         expectedRev: { type: 'integer', description: '可选乐观锁版本号' },
@@ -193,7 +194,7 @@ export const UI_TOOLS = [
       type: 'object',
       additionalProperties: false,
       properties: {
-        scope: { type: 'string', enum: ['all', 'layout', ...SURFACE_IDS], description: '默认 all（全部恢复标准工作台）；layout=仅恢复双端槽位布局；desktop/touch=仅恢复单端布局。' },
+        scope: { type: 'string', enum: ['all', 'layout', ...SURFACE_IDS], description: '默认 all（全部恢复为标准预设）；layout=仅恢复双端槽位布局；desktop/touch=仅恢复单端布局。' },
         reason: { type: 'string', description: '可选说明。' },
       },
     },
@@ -209,6 +210,11 @@ export const SAFE_UI_MCP_TOOLS = [
   'edit_ui_layout',
   'undo_ui_config',
   'reset_ui_config',
+  // The owner's own 额度用完时自动换用 chain (failover.js): shown and undone in Settings.
+  ...FAILOVER_TOOL_NAMES,
+  // cli-settings-mcp.js: only harmless CLI settings are offered, and only MambaBot's replies change.
+  'get_cli_settings',
+  'set_cli_setting',
 ];
 
 const SAFE_SET = new Set(SAFE_UI_MCP_TOOLS);

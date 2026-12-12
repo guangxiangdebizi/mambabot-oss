@@ -2,8 +2,10 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson } from './fsutil.js';
 import { MEDIA_SERVER } from './media.js';
+import { FILE, TUNNEL } from './run-link.js';
 import { TASK_SERVER } from './schedule.js';
 import { SAFE_UI_MCP_TOOLS } from './ui-mcp.js';
+import { SAFE_SNIPPET_TOOLS } from './snippets.js';
 
 const READONLY_TASK_TOOLS = [
   'list_scheduled_tasks', 'list_task_runs', 'list_todos',
@@ -32,8 +34,29 @@ export class RunTools {
     return this.file(runId);
   }
 
+  /**
+   * A reply on one of the owner's other computers: tasks and media, reached through the run's
+   * tunnel (run-host.cjs) and taken back when it ends like any other. Claude gets a config file
+   * written there (no token on a command line), Codex and Antigravity a server list.
+   */
+  async forRemote(runId, provider) {
+    const via = (s) => ({ ...s, url: s.url.replace(/^http:\/\/[^/]+/, `http://${TUNNEL}`) });
+    const servers = { [TASK_SERVER]: via(this.taskMcp.serverFor(runId)), [MEDIA_SERVER]: via(this.mediaMcp.serverFor(runId)) };
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    await writeFile(join(this.dir, `mcp-${runId}.json`), JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
+    if (provider === 'claude') {
+      return { extraArgs: ['--mcp-config', `${FILE}${JSON.stringify({ mcpServers: servers })}`, '--allowedTools', this.allowedToolsArg()] };
+    }
+    return {
+      mcpServers: Object.entries(servers).map(([name, s]) => ({
+        name, type: 'http', url: s.url, headers: Object.entries(s.headers).map(([header, value]) => ({ name: header, value })),
+      })),
+    };
+  }
+
   async restore(runId, convId) {
-    const { mcpServers = {} } = await readJson(this.file(runId), {}).catch(() => ({}));
+    const read = (file) => readJson(file, null).catch(() => null);
+    const { mcpServers = {} } = (await read(this.file(runId))) || (await read(join(this.dir, `mcp-${runId}.json`))) || {};
     const token = (name) => /^Bearer (\S+)$/.exec(mcpServers[name]?.headers?.Authorization || '')?.[1];
     if (token(TASK_SERVER)) this.taskMcp.adopt(runId, token(TASK_SERVER));
     if (token(MEDIA_SERVER)) this.mediaMcp.adopt(runId, token(MEDIA_SERVER));
@@ -42,7 +65,7 @@ export class RunTools {
 
   /** Comma-separated Claude CLI --allowedTools list for read-only & reversible safe UI MCP tools. */
   allowedToolsArg() {
-    const taskTools = [...READONLY_TASK_TOOLS, ...SAFE_UI_MCP_TOOLS].map((t) => `mcp__${TASK_SERVER}__${t}`);
+    const taskTools = [...READONLY_TASK_TOOLS, ...SAFE_UI_MCP_TOOLS, ...SAFE_SNIPPET_TOOLS].map((t) => `mcp__${TASK_SERVER}__${t}`);
     return [...taskTools, `mcp__${MEDIA_SERVER}__show_file`].join(',');
   }
 

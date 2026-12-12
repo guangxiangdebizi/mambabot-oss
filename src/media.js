@@ -33,10 +33,12 @@ export class MediaMcp {
   /**
    * @param show (runId, file) => Promise<boolean>  adds the copied upload to that run's reply;
    *   false when the run is gone
+   * @param fetchRemote (runId, path) => Promise<{ path, size, cleanup } | null>  for a run on
+   *   another computer, its file copied here (remote-show-file.js); null for a run on this server
    */
-  constructor({ cfg, uploads, show, cwdOf = null, hostFiles = new HostFiles(cfg) }) {
+  constructor({ cfg, uploads, show, cwdOf = null, hostFiles = new HostFiles(cfg), fetchRemote = null }) {
     // Credentials never leave the host through this tool, even if a page or file asks for it.
-    Object.assign(this, { cfg, uploads, show, cwdOf, hostFiles });
+    Object.assign(this, { cfg, uploads, show, cwdOf, hostFiles, fetchRemote });
     this.tokens = new Map();
     this.counts = new Map();
   }
@@ -70,17 +72,25 @@ export class MediaMcp {
     if (!raw) throw new Error('缺少 path');
     let path;
     let size;
+    let cleanup = null;
+    const n = (this.counts.get(runId) || 0) + 1;
+    if (n > MAX_PER_RUN) throw new Error(`每条回复最多展示 ${MAX_PER_RUN} 个文件`);
     try {
-      ({ real: path, size } = await this.hostFiles.file(raw, this.cwdOf?.(runId) || this.cfg.claudeCwd));
+      const fetched = await this.fetchRemote?.(runId, raw);
+      if (fetched) ({ path, size, cleanup } = fetched);
+      else ({ real: path, size } = await this.hostFiles.file(raw, this.cwdOf?.(runId) || this.cfg.claudeCwd));
     } catch (err) {
       if (err.status === 400) throw new Error('只能展示文件，不能展示目录');
       throw new Error(err.status === 403 ? '这个位置的文件含有凭据，不能展示' : err.message);
     }
-    if (!size) throw new Error('文件是空的');
-    if (size > MAX_UPLOAD) throw new Error(`文件超过 ${MAX_UPLOAD / 1024 / 1024} MB 上限`);
-    const n = (this.counts.get(runId) || 0) + 1;
-    if (n > MAX_PER_RUN) throw new Error(`每条回复最多展示 ${MAX_PER_RUN} 个文件`);
-    const item = await this.uploads.importFile(path);
+    let item;
+    try {
+      if (!size) throw new Error('文件是空的');
+      if (size > MAX_UPLOAD) throw new Error(`文件超过 ${MAX_UPLOAD / 1024 / 1024} MB 上限`);
+      item = await this.uploads.importFile(path);
+    } finally {
+      await cleanup?.();
+    }
     const caption = String(args.caption || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!(await this.show(runId, { attachment: this.uploads.publicView(item), caption }))) throw new Error('这条回复已经结束');
     this.counts.set(runId, n);

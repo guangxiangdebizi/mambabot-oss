@@ -25,10 +25,11 @@ const ALL_SLOTS = [...SLOT_IDS];
 export const WIDGET_DEFS = [
   { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'file', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['upload_file', 'attach', 'attachment'] },
   { id: 'slash', label: '插入指令 (/)', short: '指令', icon: 'slash', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['slash_cmd', 'commands'] },
-  { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', submenu: true, allowedSlots: ALL_SLOTS, aliases: ['permission_mode', 'permission', 'permissions'] },
+  { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', allowedSlots: ALL_SLOTS, aliases: ['permission_mode', 'permission', 'permissions'] },
   { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', allowedSlots: ALL_SLOTS, aliases: ['context_meter', 'ctx', 'status'] },
   { id: 'compact', label: '压缩上下文', short: '压缩', icon: 'collapse', category: 'composer', displayKind: 'action', runtimeFeature: 'compact', supportsRule: true, defaultWhen: 'conditional', defaultConditions: [{ fact: 'context_pct', op: '>=', value: 75 }, { fact: 'can_compact', op: '==', value: true }], allowedSlots: ALL_SLOTS, aliases: ['compact_action', 'compress'] },
   { id: 'model', label: '模型与推理强度', short: '模型', icon: 'sliders', category: 'composer', displayKind: 'state', allowedSlots: ALL_SLOTS, aliases: ['model_picker', 'composer_model'] },
+  { id: 'voice', label: '语音输入', short: '语音', icon: 'mic', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['mic', 'microphone', 'speech', 'dictation'] },
   { id: 'files', label: '文件与阅读器', short: '文件', icon: 'folder', category: 'panel', displayKind: 'action', module: 'files', allowedSlots: ALL_SLOTS, aliases: ['files_panel', 'file', 'reader'] },
   { id: 'terminal', label: '终端面板', short: '终端', icon: 'terminal', category: 'panel', displayKind: 'action', module: 'terminal', allowedSlots: ALL_SLOTS, aliases: ['terminal_panel', 'term'] },
   { id: 'browser', label: '云端浏览器', short: '浏览器', icon: 'globe', category: 'panel', displayKind: 'action', module: 'browser', requires: 'browser', allowedSlots: ALL_SLOTS, aliases: ['browser_panel'] },
@@ -63,47 +64,49 @@ export const CONDITION_OPS = ['==', '!=', '>=', '<=', '>', '<', 'in'];
 
 const it = (id, extra) => (extra ? { id, ...extra } : { id });
 
+// Each widget has one place per preset and surface: Settings and plan usage are reached from the
+// sidebar's 设置 row (not the + menu), panels from the top-right menu, and 旁路提问 from the + menu.
 export const DEFAULT_LAYOUTS = {
   simple: {
     desktop: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files')],
     },
     touch: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
       topbar_menu: [it('files')],
     },
   },
   standard: {
     desktop: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
-      topbar_menu: [it('files'), it('terminal'), it('browser'), it('side')],
+      topbar_menu: [it('files'), it('terminal'), it('browser')],
     },
     touch: {
-      composer_bar: [],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact'), it('usage'), it('settings')],
+      composer_bar: [it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('side'), it('context'), it('compact')],
       topbar_tools: [it('notify')],
-      topbar_menu: [it('files'), it('terminal'), it('browser'), it('side')],
+      topbar_menu: [it('files'), it('terminal'), it('browser')],
     },
   },
   pro: {
     desktop: {
-      composer_bar: [it('perm'), it('context'), it('compact')],
-      composer_plus: [it('upload'), it('slash'), it('git'), it('workbench'), it('usage'), it('settings')],
+      composer_bar: [it('perm'), it('context'), it('compact'), it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash')],
       topbar_tools: [it('files'), it('terminal'), it('browser'), it('side'), it('notify')],
       topbar_menu: [it('git'), it('tasks'), it('monitor')],
     },
     touch: {
-      composer_bar: [it('context')],
-      composer_plus: [it('upload'), it('slash'), it('perm'), it('compact'), it('git'), it('side'), it('usage'), it('settings')],
+      composer_bar: [it('context'), it('voice', { display: 'icon' })],
+      composer_plus: [it('upload'), it('slash'), it('perm'), it('compact'), it('side')],
       topbar_tools: [it('notify')],
-      topbar_menu: [it('files'), it('terminal'), it('browser'), it('side'), it('git')],
+      topbar_menu: [it('files'), it('terminal'), it('browser'), it('git')],
     },
   },
 };
@@ -508,7 +511,11 @@ export function applyLayoutOps(currentCfg, { ops = [], surface = 'both', autoEna
     if (!wDef.allowedSlots.includes(slotId)) {
       throw fail('ILLEGAL_SLOT_FOR_WIDGET', `控件 ${wid} 不支持放入槽位 ${slotId}`, { opIndex, widget: wid, slot: slotId, allowedSlotsForWidget: wDef.allowedSlots });
     }
-    const mode = rawOp.mode || 'move';
+    // One place per widget and surface (ui-layout-migrate.js): a copy would be a second path to
+    // the same thing, so it is placed as a move and the caller is told.
+    if (rawOp.mode === 'copy') {
+      warnings.push({ code: 'DUPLICATE_MERGED', widget: wid, slot: slotId, message: `每个控件在同一端只放一处：「${wDef.label}」已移到 ${slotId}，原位置不再保留。` });
+    }
     const fromSlot = rawOp.fromSlot ? reqSlot(rawOp.fromSlot) : null;
     const position = rawOp.position || 'end';
     const anchor = rawOp.anchor ? reqWidget(rawOp.anchor) : null;
@@ -525,18 +532,13 @@ export function applyLayoutOps(currentCfg, { ops = [], surface = 'both', autoEna
 
     for (const s of targets) {
       let existing = null;
-      if (mode === 'move') {
-        const removeFrom = fromSlot ? [fromSlot] : SLOT_IDS;
-        for (const sid of removeFrom) {
-          const idx = next.layout[s][sid].findIndex((x) => x.id === wid);
-          if (idx >= 0) {
-            if (!existing) existing = next.layout[s][sid][idx];
-            next.layout[s][sid].splice(idx, 1);
-          }
+      // Taken out of every slot (fromSlot first, so its rules travel with it), placed in one.
+      for (const sid of fromSlot ? [fromSlot, ...SLOT_IDS.filter((x) => x !== fromSlot)] : SLOT_IDS) {
+        const idx = next.layout[s][sid].findIndex((x) => x.id === wid);
+        if (idx >= 0) {
+          if (!existing) existing = next.layout[s][sid][idx];
+          next.layout[s][sid].splice(idx, 1);
         }
-      } else {
-        const idx = next.layout[s][slotId].findIndex((x) => x.id === wid);
-        if (idx >= 0) { existing = next.layout[s][slotId][idx]; next.layout[s][slotId].splice(idx, 1); }
       }
       const item = patchRule(existing || { id: wid });
       const list = next.layout[s][slotId];

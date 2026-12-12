@@ -1,6 +1,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
+import { pipeline } from 'node:stream';
 import { OFFICE_KINDS, OfficeError, officePart, officePreview } from './office.js';
 
 // What the in-page reader needs for one file on this host: its kind and, for text, tables
@@ -270,9 +271,10 @@ export function parseRange(header, size) {
 /**
  * Streams a file: inline for types that cannot script (images, audio, video; SVG under a
  * sandbox CSP), as an attachment otherwise; honours a single byte range. `etag` names this
- * version of the file when its date on disk does not.
+ * version of the file when its date on disk does not. `open(start, end)` supplies the bytes
+ * when they are not in a local file (a remote machine's stream); it is dropped with the response.
  */
-export function sendFile(req, res, { path, name, size, type, download = false, cache = 'no-cache', html = false, etag = null }) {
+export function sendFile(req, res, { path, name, size, type, download = false, cache = 'no-cache', html = false, etag = null, open = null }) {
   const svg = type === 'image/svg+xml';
   // An HTML file rendered in the reader's iframe: no script, no network, framed only by this app.
   const asHtml = html && !download && kindOf(name) === 'html';
@@ -307,6 +309,10 @@ export function sendFile(req, res, { path, name, size, type, download = false, c
   headers['Content-Length'] = size ? end - start + 1 : 0;
   res.writeHead(range ? 206 : 200, headers);
   if (req.method === 'HEAD' || !size) return res.end();
+  if (open) {
+    pipeline(open(start, end), res, () => {});
+    return undefined;
+  }
   createReadStream(path, { start, end }).on('error', () => res.destroy()).pipe(res);
   return undefined;
 }

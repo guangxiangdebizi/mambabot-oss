@@ -5,12 +5,12 @@ import { TOOL_NAME } from './remote-runtimes.js';
 import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
 
-export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis)(\/|$)/;
+export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis|failover)(\/|$)/;
 
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
-  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null,
+  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null,
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -140,6 +140,14 @@ export function createAccountRoutes({
 
   async function uiApi(req, res, path, method) {
     if (path === '/api/capabilities' && method === 'GET') return sendJson(res, 200, ui.capabilities());
+    // 额度用完时自动换用 (failover.js), edited in Settings › AI 服务.
+    if (path === '/api/failover' && failover) {
+      if (method === 'GET') return sendJson(res, 200, { failover: failover.settings() });
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        try { return sendJson(res, 200, { failover: await failover.update(body) }); } catch (err) { throw err.status ? new HttpError(err.status, err.message) : err; }
+      }
+    }
     if (path === '/api/events' && method === 'GET') {
       const init = { ui: { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), init: true, mutation: null } };
       if (versionService) init.version = { version: versionService.summary() };

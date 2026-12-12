@@ -6,6 +6,7 @@
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { getContextMeter, formatContextLabels } from './context-meter.js';
+import { paletteSnippetRows } from './snippets.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -43,10 +44,11 @@ function staticCommands() {
     { id: 'open-tasks', group: '面板与工作台', icon: 'clock', label: '打开定时任务', run: () => h.openTasks?.() },
     { id: 'open-monitor', group: '面板与工作台', icon: 'monitor', label: '打开设备监控', run: () => h.openMonitor?.() },
     { id: 'open-usage', group: '账户与设置', icon: 'gauge', label: '查看实时额度、用量与归因账本', run: () => h.openUsage?.() },
-    { id: 'open-layout', group: '账户与设置', icon: 'sliders', label: '自定义界面控件与插槽布局', run: () => h.openSettings?.('layout-editor') },
+    { id: 'open-layout', group: '账户与设置', icon: 'sliders', label: '调整按钮与菜单布局', run: () => h.openSettings?.('layout-editor') },
     { id: 'open-perm', group: '账户与设置', icon: 'shield', label: '权限模式与安全策略', run: () => h.openSettings?.('security') },
     { id: 'open-doctor', group: '账户与设置', icon: 'shield', label: '运行环境健康体检 (Doctor)', run: () => h.openSettings?.('doctor') },
     { id: 'open-ext', group: '账户与设置', icon: 'sparkles', label: '管理扩展、MCP 服务与技能', run: () => h.openSettings?.('extensions') },
+    { id: 'open-snippets', group: '账户与设置', icon: 'braces', label: '管理常用 Prompt 模板', run: () => h.openSettings?.('snippets') },
     { id: 'open-settings', group: '账户与设置', icon: 'settings', label: '打开设置', run: () => h.openSettings?.() },
     { id: 'open-model', group: '账户与设置', icon: 'sliders', label: '切换 AI 服务 / 模型 / 推理强度', run: () => h.openModelPop?.() },
   ];
@@ -92,7 +94,9 @@ function runPaletteItem(i) {
 
 async function queryPalette(raw) {
   const q = String(raw || '').trim().toLowerCase();
-  const cmds = staticCommands().filter((c) => !q || c.label.toLowerCase().includes(q) || (c.hint || '').toLowerCase().includes(q));
+  const found = staticCommands().filter((c) => !q || c.label.toLowerCase().includes(q) || (c.hint || '').toLowerCase().includes(q));
+  const tpl = paletteSnippetRows(q, () => { if (palOpen) queryPalette($('pal-input')?.value || ''); });
+  const cmds = q ? [...tpl, ...found] : [...found, ...tpl];
   palItems = cmds;
   palIdx = 0;
   renderPaletteList();

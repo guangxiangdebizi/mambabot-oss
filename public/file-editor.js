@@ -1,12 +1,33 @@
 // Writable Project File Operations, Inline Text/Code Editor, Directory Search/Grep & Drag-Upload.
 // Plugs cleanly into public/files.js without bloating it past the 600-line architectural ratchet.
+// The same operations work on a folder of a remote machine once the owner allows writing there.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
 
-let h = null; // { api, toast, confirm, askName, quoteToChat, getState, openFilePath, reloadTree, reloadCurrentFile }
-let editing = null; // { key, path, mtimeMs, original, dirty }
+let h = null; // { api, toast, confirm, askName, quoteToChat, getState, remoteWritable, openFilePath, reloadTree, reloadCurrentFile }
+let editing = null; // { fs, path, mtimeMs, size, original, dirty }
+
+const READ_ONLY = '这个目录是只读的。在「设置 › 远程机器」里打开「允许写入」后可以修改。';
+const qs = (o) => {
+  const s = Object.entries(o).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  return s ? `?${s}` : '';
+};
+
+/** File operation URLs and bodies for a project's folder (`key`) or a remote machine's (`remote`). */
+function fsOf({ key, remote = null }) {
+  const base = remote ? `/api/machines/${encodeURIComponent(remote.machineId)}/fs` : `/api/projects/${encodeURIComponent(key)}/fs`;
+  const extra = remote ? { root: remote.root } : {};
+  return { url: (sub = '', o = {}) => `${base}${sub ? `/${sub}` : ''}${qs({ ...o, ...extra })}`, body: (b) => ({ ...b, ...extra }) };
+}
+
+/** The panel's current folder, when files can be changed there. */
+function currentFs() {
+  const st = h.getState();
+  if (st.remote && !h.remoteWritable?.(st.remote)) return null;
+  return fsOf({ key: st.key, remote: st.remote });
+}
 
 export function isEditingFile() { return Boolean(editing); }
 
@@ -18,12 +39,12 @@ export function closeFileEditor() {
   if (body) body.hidden = false;
 }
 
-/** Opens the inline text editor for the currently viewed project file. */
-export async function openFileEditor({ key, path, text, mtimeMs = null }) {
+/** Opens the inline text editor for the file being viewed (`remote`: on a remote machine). */
+export async function openFileEditor({ key, remote = null, path, text, mtimeMs = null, size = null }) {
   const host = $('fp-editor');
   const body = $('fp-body');
   if (!host || !body) return;
-  editing = { key, path, mtimeMs, original: text, dirty: false };
+  editing = { fs: fsOf({ key, remote }), path, mtimeMs, size, original: text, dirty: false };
 
   const bar = el('div', 'fe-bar');
   const status = el('span', 'fe-status', '编辑中');
@@ -43,6 +64,7 @@ export async function openFileEditor({ key, path, text, mtimeMs = null }) {
   const syncDirty = () => {
     if (!editing) return;
     editing.dirty = area.value !== editing.original;
+    status.classList.remove('fe-conflict');
     status.textContent = editing.dirty ? '有未保存修改 ●' : '已同步';
   };
   area.addEventListener('input', syncDirty);
@@ -63,9 +85,9 @@ export async function openFileEditor({ key, path, text, mtimeMs = null }) {
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
     try {
-      const res = await h.api(`/api/projects/${encodeURIComponent(editing.key)}/fs/file`, {
+      const res = await h.api(editing.fs.url('file'), {
         method: 'PUT',
-        body: { path: editing.path, content: area.value, expectedMtimeMs: editing.mtimeMs },
+        body: editing.fs.body({ path: editing.path, content: area.value, expectedMtimeMs: editing.mtimeMs, expectedSize: editing.size }),
       });
       editing.original = area.value;
       editing.mtimeMs = res.file?.mtimeMs ?? null;
@@ -74,6 +96,11 @@ export async function openFileEditor({ key, path, text, mtimeMs = null }) {
       closeFileEditor();
       await h.reloadCurrentFile?.();
     } catch (err) {
+      if (err.status === 409) {
+        // Changed elsewhere since it was opened: the text stays here, nothing is overwritten.
+        status.textContent = '文件已在别处修改，未保存';
+        status.classList.add('fe-conflict');
+      }
       if (err.status !== 401) h.toast(err.message);
       saveBtn.disabled = false;
       saveBtn.textContent = '保存 (Ctrl+S)';
@@ -93,13 +120,13 @@ export async function openFileEditor({ key, path, text, mtimeMs = null }) {
 }
 
 export async function createProjectFile() {
-  const st = h.getState();
-  if (st.remote) { h.toast('暂仅支持编辑本机项目文件'); return; }
+  const fs = currentFs();
+  if (!fs) { h.toast(READ_ONLY); return; }
   const rel = await h.askName('新建文件', '例如 src/helper.js 或 notes.md', '');
   if (!rel) return;
   try {
-    await h.api(`/api/projects/${encodeURIComponent(st.key)}/fs/file`, {
-      method: 'PUT', body: { path: rel.trim(), content: '', createOnly: true },
+    await h.api(fs.url('file'), {
+      method: 'PUT', body: fs.body({ path: rel.trim(), content: '', createOnly: true }),
     });
     h.toast(`已创建 ${rel.trim()}`);
     await h.reloadTree?.();
@@ -110,12 +137,12 @@ export async function createProjectFile() {
 }
 
 export async function createProjectFolder() {
-  const st = h.getState();
-  if (st.remote) { h.toast('暂仅支持本机项目目录操作'); return; }
+  const fs = currentFs();
+  if (!fs) { h.toast(READ_ONLY); return; }
   const rel = await h.askName('新建文件夹', '例如 docs/drafts', '');
   if (!rel) return;
   try {
-    await h.api(`/api/projects/${encodeURIComponent(st.key)}/fs/mkdir`, { method: 'POST', body: { path: rel.trim() } });
+    await h.api(fs.url('mkdir'), { method: 'POST', body: fs.body({ path: rel.trim() }) });
     h.toast(`已创建目录 ${rel.trim()}`);
     await h.reloadTree?.();
   } catch (err) {
@@ -124,13 +151,13 @@ export async function createProjectFolder() {
 }
 
 export async function renameProjectItem(oldPath) {
-  const st = h.getState();
-  if (st.remote) return;
+  const fs = currentFs();
+  if (!fs) return;
   const next = await h.askName('重命名 / 移动', '输入新的相对路径', oldPath);
   if (!next || next.trim() === oldPath) return;
   try {
-    await h.api(`/api/projects/${encodeURIComponent(st.key)}/fs/move`, {
-      method: 'PATCH', body: { from: oldPath, to: next.trim() },
+    await h.api(fs.url('move'), {
+      method: 'PATCH', body: fs.body({ from: oldPath, to: next.trim() }),
     });
     h.toast('已移动/重命名');
     await h.reloadTree?.();
@@ -140,11 +167,11 @@ export async function renameProjectItem(oldPath) {
 }
 
 export async function deleteProjectItem(path) {
-  const st = h.getState();
-  if (st.remote) return;
-  if (!(await h.confirm('移入项目回收站？', `“${path}”会被移入 .mambabot-trash/ 目录，可在需要时恢复。`, '删除', true))) return;
+  const fs = currentFs();
+  if (!fs) return;
+  if (!(await h.confirm('移入回收站？', `“${path}”会被移入这个目录下的 .mambabot-trash/，可在需要时恢复。`, '删除', true))) return;
   try {
-    await h.api(`/api/projects/${encodeURIComponent(st.key)}/fs?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
+    await h.api(fs.url('', { path }), { method: 'DELETE' });
     h.toast('已移入 .mambabot-trash');
     await h.reloadTree?.();
   } catch (err) {
@@ -153,13 +180,12 @@ export async function deleteProjectItem(path) {
 }
 
 export async function uploadFilesToProjectDir(files, dir = '') {
-  const st = h.getState();
-  if (st.remote) { h.toast('暂仅支持直传到本机项目目录'); return; }
+  const fs = currentFs();
+  if (!fs) { h.toast(READ_ONLY); return; }
   let ok = 0;
   for (const f of files) {
     try {
-      const qs = `dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(f.name)}`;
-      await h.api(`/api/projects/${encodeURIComponent(st.key)}/fs/upload?${qs}`, {
+      await h.api(fs.url('upload', { dir, name: f.name }), {
         method: 'POST', raw: f, headers: { 'Content-Type': 'application/octet-stream' },
       });
       ok += 1;
@@ -168,7 +194,7 @@ export async function uploadFilesToProjectDir(files, dir = '') {
     }
   }
   if (ok) {
-    h.toast(`已上传 ${ok} 个文件到项目目录`);
+    h.toast(`已上传 ${ok} 个文件`);
     await h.reloadTree?.();
   }
 }

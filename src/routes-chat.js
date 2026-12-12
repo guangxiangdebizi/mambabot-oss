@@ -3,7 +3,7 @@ import {
   buildConversationStatus, conversationSummary as summary, conversationWindow,
   filterConversations, makeTitle, messageView, sendConversationJson,
 } from './conversation-view.js';
-import { historyText } from './gemini.js';
+import { carryOver } from './handoff.js';
 import { codexThreadPlan } from './codex.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { explainRemote } from './remote-runtimes.js';
@@ -110,7 +110,7 @@ export function createChatRoutes({
     const sameMachine = Boolean(m && m.host === host);
     return {
       host, name, os: remoteHosts.osOf(host), cwd: sameMachine ? displayPath(project.remote.path) : remoteHosts.homeOf(host) || '',
-      sameMachine,
+      sameMachine, mcp: Boolean(cfg.durableRuns), // MambaBot's MCP servers, through the run's tunnel (run-tools.js)
       spawn: remoteHosts.spawner(host, sel.provider, { env: { NO_COLOR: '1' }, durable: cfg.durableRuns }),
       attach: (opts) => remoteHosts.attach(host, opts),
       onModels: (raw) => remoteSvcs.service(key)?.update?.(raw),
@@ -196,7 +196,7 @@ export function createChatRoutes({
 
   async function startTurn(conv, {
     parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false,
-    clientId = null, permissionModeOverride = null, timeoutSec = 0, scheduledTaskId = null,
+    clientId = null, permissionModeOverride = null, timeoutSec = 0, scheduledTaskId = null, lead = null,
   }) {
     const prefs = getPrefs();
     const projObj = conv.projectId ? projects.get(conv.projectId) : null;
@@ -205,17 +205,14 @@ export function createChatRoutes({
     const effPerm = (permissionModeOverride && permissionModeOverride !== 'inherit') ? permissionModeOverride
       : (projCfg?.defaultPermissionMode && projCfg.defaultPermissionMode !== 'inherit' ? projCfg.defaultPermissionMode : prefs.permissionMode);
     const selectedProvider = sel.provider || provider();
-    if (selectedProvider === 'claude' && carry) {
-      const history = historyText(conv, parentId);
-      if (history.length > 2 * 1024 * 1024) throw new HttpError(400, '当前分支历史过长，请新建对话');
-      content = [{ type: 'text', text: `从 ${carry} 切换到 Claude，以下是当前分支的可见历史：\n${history}\n\n当前消息：` },
-        ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)];
-      resume = null;
-    }
+    const carried = selectedProvider === 'claude' && carry
+      ? await carryOver(conv, parentId, { uploads, header: `从 ${carry} 切换到 Claude，以下是当前分支的可见历史：`, to: sel, toName: 'Claude' }) : null;
+    if (carried) content = [...carried.blocks, ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content)];
+    if (carry && selectedProvider === 'claude') resume = null;
     const now = new Date().toISOString();
     const assistantMessage = {
       id: crypto.randomUUID(), role: 'assistant', parentId: userMessage.id, createdAt: now, status: 'running',
-      requested: sel, parts: [], ...(clientId ? { clientId } : {}), ...(scheduledTaskId ? { scheduledTaskId } : {}),
+      requested: sel, parts: [lead, carried?.part].filter(Boolean), ...(clientId ? { clientId } : {}), ...(scheduledTaskId ? { scheduledTaskId } : {}),
     };
     conv.messages.push(assistantMessage);
     conv.leafId = assistantMessage.id;
@@ -228,7 +225,7 @@ export function createChatRoutes({
       const run = runs.start(conv, assistantMessage, content, {
         model: sel.model, effort: sel.effort, resume, runId, permissionMode: effPerm, timeoutSec,
         cwd: cwdOf(conv), project: project && { name: project.name, remote: project.remote ? { sameMachine: remote.sameMachine } : null },
-        provider: selectedProvider, compact, remote,
+        provider: selectedProvider, compact, remote, ...(remote.mcp ? await runTools.forRemote(runId, selectedProvider) : {}),
       });
       if (scheduledTaskId) run.scheduledTaskId = scheduledTaskId;
       return { assistantMessage, run };
@@ -381,7 +378,8 @@ export function createChatRoutes({
     return sendJson(res, 201, await sends.once(clientId, () => regeneratedBefore(conv, clientId), () => answerAgain(conv, body, clientId)));
   }
 
-  async function answerAgain(conv, body, clientId = null) {
+  /** `extra`: more for startTurn, e.g. the card of a reply moving to another runtime (failover.js). */
+  async function answerAgain(conv, body, clientId = null, extra = {}) {
     const userMessage = conv.messages.find((m) => m.id === body.userMessageId && m.role === 'user');
     if (!userMessage) throw new HttpError(400, '找不到要重新生成的消息');
     preflight(conv);
@@ -393,7 +391,7 @@ export function createChatRoutes({
     for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，无法重新生成`);
     const text = userMessage.parts.map((x) => x.text || '').join('');
     const content = await contentFor(text, files, sel);
-    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, clientId });
+    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, clientId, ...extra });
     await store.saveNow(conv);
     return { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
   }
@@ -566,12 +564,13 @@ export function createChatRoutes({
       if (!plan?.ok) { conv = null; plan = null; }
     }
     if (!conv) {
-      conv = await store.create({ provider: runtime.provider, account: runtime.account, ...machineField(runtime) });
+      const settings = { provider: runtime.provider, account: runtime.account, ...machineField(runtime) };
+      sel = selection(body, { settings, messages: [], leafId: null }); // a service that cannot take replies leaves no empty chat
+      conv = await store.create(settings);
       const proj = task.projectId ? projects.get(task.projectId) : null;
       if (proj) Object.assign(conv, { projectId: proj.id, cwd: proj.dir });
     }
     const parentId = plan ? conv.leafId : null;
-    if (!plan) sel = selection(body, conv);
     const userMessage = {
       id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
       parts: [{ type: 'text', text: task.prompt }], attachments: [], scheduledTask: { id: task.id, name: task.name },
@@ -580,7 +579,7 @@ export function createChatRoutes({
     if (!conv.title) conv.title = makeTitle(`定时：${task.name}`);
     const { run } = await startTurn(conv, {
       parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
-      permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec || 600, scheduledTaskId: task.id,
+      permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec || 600, scheduledTaskId: task.id, lead: task.failoverLead || null,
     });
     await store.saveNow(conv);
     return { conversationId: conv.id, runId: run.id };
@@ -589,5 +588,5 @@ export function createChatRoutes({
   /** For a reply that outlived a restart: the computer it runs on. */
   const remoteOf = (conv, msg) => remoteRunFor(msg.requested, conv, conv.projectId ? projects.get(conv.projectId) : null);
 
-  return { listConversations, createConversation, handleConversation, fireScheduledTask, remoteOf };
+  return { listConversations, createConversation, handleConversation, fireScheduledTask, remoteOf, answerAgain };
 }

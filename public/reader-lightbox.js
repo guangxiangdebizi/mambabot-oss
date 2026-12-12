@@ -35,7 +35,8 @@ function showViewerImage() {
   $('viewer-open').href = src;
   const dl = $('viewer-dl');
   if (dl) {
-    dl.href = src.includes('?') ? `${src}&download=1` : `${src}?download=1`;
+    // A drawn diagram is a blob: URL, downloaded as it is.
+    dl.href = /^(blob|data):/.test(src) ? src : (src.includes('?') ? `${src}&download=1` : `${src}?download=1`);
     dl.download = name || 'image';
   }
   const many = gallery.list.length > 1;

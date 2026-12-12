@@ -13,9 +13,14 @@ export class AcpClient {
    *   child of this process; `child` is one that already runs (a reply found after a restart)
    * @param onBytes  (n) → called before each line, with its length; false leaves the line alone
    */
+  /**
+   * `cfg.geminiSpawn` set: `agy` on one of the owner's other computers (remote-runtimes.js), with
+   * that computer's own login; `cwd` is a path there. `servers` may be a function, read when the
+   * session opens (a remote run's MCP address is known once its process is there).
+   */
   constructor(cfg, {
-    cwd = cfg.claudeCwd, geminiDir = cfg.geminiDir, servers = [], bypass = false,
-    onUpdate = () => {}, onRequest = null, start = null, child = null, onBytes = () => true,
+    cwd = cfg.remoteCwd ? cfg.remoteCwd() : cfg.claudeCwd, geminiDir = cfg.geminiDir, servers = [], bypass = false,
+    onUpdate = () => {}, onRequest = null, start = null, child = null, onBytes = () => true, runId = undefined,
   } = {}) {
     this.pending = new Map();
     this.serial = 0;
@@ -25,13 +30,13 @@ export class AcpClient {
     // The running turn: the id of its request and, once it has ended, what was answered.
     this.promptId = null;
     this.promptEnd = null;
-    this.child = child || this.launch(cfg, { cwd, dir: geminiDir || cfg.geminiDir, bypass, start });
+    this.child = child || this.launch(cfg, { cwd, dir: geminiDir || cfg.geminiDir, bypass, start, runId });
     this.child.stdin.on('error', () => {});
     this.child.stderr.on('data', (s) => { this.stderr = (this.stderr + s).slice(-4000); });
     this.child.on('error', (err) => this.fail(err));
-    this.child.on('close', () => {
+    this.child.on('close', (code) => {
       this.exited = true;
-      this.fail(new Error('Antigravity CLI 连接已关闭'));
+      this.fail(new Error(cfg.geminiExplain?.(this.stderr, code) || 'Antigravity CLI 连接已关闭'));
     });
     eachLine(this.child.stdout, (line, bytes) => { if (onBytes(bytes)) this.onLine(line); }, {
       max: MAX_LINE,
@@ -41,7 +46,11 @@ export class AcpClient {
     this.servers = servers;
   }
 
-  launch(cfg, { cwd, dir, bypass, start }) {
+  launch(cfg, { cwd, dir, bypass, start, runId }) {
+    if (cfg.geminiSpawn) {
+      const args = ['acp', '--disable-telemetry', '--process-per-session', ...(bypass ? ['--dangerously-skip-permissions'] : [])];
+      return cfg.geminiSpawn(cfg.geminiBin, args, { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'], runId, autoAck: false });
+    }
     const flavor = detectGeminiFlavor(cfg);
     const gcliHome = flavor === 'gemini-cli' && dir ? join(resolve(dir), '.gcli-home') : '';
     const env = buildGeminiEnv(cfg, gcliHome ? { HOME: gcliHome, USERPROFILE: gcliHome, GEMINI_CLI_HOME: resolve(dir) } : {});
@@ -127,7 +136,7 @@ export class AcpClient {
     const canResume = Boolean(caps.sessionCapabilities?.resume || caps.loadSession);
     const canFork = Boolean(caps.sessionCapabilities?.fork);
     const base = {
-      cwd: this.cwd, mcpServers: this.servers,
+      cwd: this.cwd, mcpServers: typeof this.servers === 'function' ? this.servers() : this.servers,
       ...(canAppend && systemAppend ? { _meta: { antigravity: { systemPrompt: { append: systemAppend } } } } : {}),
     };
     this.systemAppended = Boolean(canAppend && systemAppend);

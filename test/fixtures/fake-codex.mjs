@@ -1,6 +1,16 @@
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
+
+// MCP servers given as `-c mcp_servers.<name>={ … }` (a remote run's), header values in env vars.
+const mcpServers = {};
+process.argv.forEach((a, i) => {
+  const m = process.argv[i - 1] === '-c' && a.match(/^mcp_servers\.([\w-]+)=(.*)$/s);
+  if (!m) return;
+  const s = JSON.parse(m[2].replace(/" = /g, '": '));
+  mcpServers[m[1]] = { url: s.url, headers: Object.fromEntries(Object.entries(s.env_http_headers || {}).map(([k, v]) => [k, process.env[v]])) };
+});
 
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const reply = (id, result) => send({ id, result });
@@ -40,7 +50,12 @@ input.on('line', line => {
     case 'initialize': return reply(message.id, { userAgent: 'codex/0.169.0' });
     case 'initialized': return;
     case 'account/read': return reply(message.id, { account: process.argv.includes('--logged-out') ? null : { type: 'chatgpt', email: 'codex@example.test', planType: 'plus' }, requiresOpenaiAuth: true });
-    case 'account/rateLimits/read': return reply(message.id, { rateLimits: { primary: { usedPercent: 12, resetsAt: 1900000000 }, credits: { hasCredits: false } } });
+    case 'account/rateLimits/read': {
+      // fake-codex-usage.json in CODEX_HOME: the primary limit to report (quota warnings).
+      const usageFile = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-usage.json');
+      const primary = existsSync(usageFile) ? JSON.parse(readFileSync(usageFile, 'utf8')) : { usedPercent: 12, resetsAt: 1900000000 };
+      return reply(message.id, { rateLimits: { primary, credits: { hasCredits: false } } });
+    }
     case 'model/list': return reply(message.id, { data: models, nextCursor: null });
     case 'thread/start': return reply(message.id, { ...newThread(), model: message.params.model });
     case 'thread/resume': {
@@ -74,6 +89,7 @@ input.on('line', line => {
       const text = message.params.input.filter(p => p.type === 'text').at(-1)?.text || '';
       if (text.includes('MAMBABOT_READY')) return finish('MAMBABOT_READY');
       if (text === 'history') return finish(`THREAD:${threadId} TURNS:${before} FIRST:${message.params.input[0].text}`);
+      if (text === 'capture input') return finish(JSON.stringify(message.params.input));
       if (message.params.input.length === 1 && text.startsWith('btw ')) return finish(`SIDE:${threadId}:${before}`);
       if (text === 'slow') { timer = setTimeout(() => finish('SLOW'), 180); return; }
       if (text === 'count') {
@@ -91,6 +107,9 @@ input.on('line', line => {
         return;
       }
       if (text === 'expired') return finish('', 'failed', { message: '401 token expired, not logged in' });
+      if (text.includes('show-history')) return finish(`FIRST:${message.params.input[0].text}`);
+      if (text.includes('codex-limit')) return finish('', 'failed', { message: "You've hit your usage limit. Upgrade to Pro or try again in 3 days." });
+      if (isMcpPrompt(text)) { mcpPrompt(text, mcpServers).then(t => finish(t)); return; }
       if (['permission', 'deny', 'mcp permission', 'mcp form', 'mcp form deny', 'question'].includes(text)) {
         const id = 7000 + serial;
         const item = { id: `tool-${active}`, type: 'commandExecution', command: 'printf safe-test', cwd: '/tmp', status: 'inProgress' };

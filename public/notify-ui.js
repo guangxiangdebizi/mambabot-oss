@@ -6,6 +6,7 @@ import { el } from './dom.js';
 import { setWidgetState } from './widget-registry.js';
 import { whenInZone as when } from './tasks.js';
 import { segControl, toggleRow } from './settings-sections.js';
+import { devicePushRow } from './push-ui.js';
 
 const NOTIFY_KEY = 'aw.notify';
 const $ = (id) => document.getElementById(id);
@@ -97,7 +98,7 @@ export function closeNotifyInbox() {
   inboxOpen = false;
   setWidgetState('notify', { active: false });
   const scrim = $('pop-scrim');
-  if (scrim && !document.querySelector('.popover:not([hidden]), .acct-pop:not([hidden])')) scrim.hidden = true;
+  if (scrim && !document.querySelector('.popover:not([hidden])')) scrim.hidden = true;
 }
 
 export function openNotifyInbox(anchorEl = null) {
@@ -160,7 +161,7 @@ async function renderInbox() {
     }
     const cfgBtn = el('button', 'link-btn', '推送设置');
     cfgBtn.type = 'button';
-    cfgBtn.addEventListener('click', () => { closeNotifyInbox(); h.openSettings?.('connections'); });
+    cfgBtn.addEventListener('click', () => { closeNotifyInbox(); h.openSettings?.('push'); });
     acts.append(cfgBtn);
     head.append(acts);
 
@@ -202,6 +203,7 @@ export function initNotifyInbox(hooks) {
 /** Settings › 连接与通知: Server outbound push channels (Bark / ntfy / Telegram / IM / Webhook). */
 export function pushChannelsSection(section, sh) {
   const slot = el('div', 'set-slot');
+  const device = devicePushRow(sh); // kept across re-renders: it holds this browser's state
   let cfg = null;
   let adding = false;
 
@@ -229,7 +231,7 @@ export function pushChannelsSection(section, sh) {
       '锁屏或切出网页时，将待审批、浏览器扫码求助与定时任务失败推送到手机或群机器人。',
       cfg.enabled !== false,
       (on) => save({ enabled: on }),
-    ));
+    ), device);
     sec.append(list);
 
     const lvl = el('div', 'ui-field');

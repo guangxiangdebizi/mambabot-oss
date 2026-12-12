@@ -64,7 +64,7 @@ test('createUiAdapter editLayout atomic ops, capacity invariants, dryRun, REV_CO
     }, { actor: 'ai' });
     assert.equal(dry.dryRun, true);
     assert.equal(adapter.meta().rev, 1);
-    assert.equal(adapter.get().layout.desktop.composer_bar.length, 0);
+    assert.deepEqual(adapter.get().layout.desktop.composer_bar.map((x) => x.id), ['voice']);
 
     // 2. Real edit: move context + perm to desktop composer_bar, keep touch untouched
     const r1 = await adapter.editLayout({
@@ -78,8 +78,8 @@ test('createUiAdapter editLayout atomic ops, capacity invariants, dryRun, REV_CO
     }, { actor: 'ai' });
     assert.equal(r1.rev, 2);
     assert.equal(r1.canUndo, true);
-    assert.deepEqual(r1.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['perm', 'context']);
-    assert.deepEqual(r1.uiConfig.layout.touch.composer_bar, []);
+    assert.deepEqual(r1.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['perm', 'voice', 'context']);
+    assert.deepEqual(r1.uiConfig.layout.touch.composer_bar.map((x) => x.id), ['voice']);
     assert.equal(r1.uiConfig.composer.showPermChip, true);
     assert.equal(pushed.length, 1);
     assert.equal(pushed[0].type, 'ui');
@@ -103,7 +103,7 @@ test('createUiAdapter editLayout atomic ops, capacity invariants, dryRun, REV_CO
         { op: 'place', widget: 'model', slot: 'composer_bar' },
       ],
     }), (err) => err.extra?.code === 'SLOT_CAPACITY_EXCEEDED');
-    assert.deepEqual(adapter.get().layout.touch.composer_bar, []);
+    assert.deepEqual(adapter.get().layout.touch.composer_bar.map((x) => x.id), ['voice']);
 
     // 5. set_rule updates compact threshold cleanly
     const r2 = await adapter.editLayout({
@@ -127,10 +127,10 @@ test('createUiAdapter editLayout atomic ops, capacity invariants, dryRun, REV_CO
 
     const undone = await reloaded.undo({ steps: 1 }, { actor: 'user' });
     assert.equal(undone.rev, 4);
-    assert.deepEqual(undone.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['perm', 'context']);
+    assert.deepEqual(undone.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['perm', 'voice', 'context']);
 
     const toOne = await reloaded.undo({ targetRev: 1 }, { actor: 'user' });
-    assert.deepEqual(toOne.uiConfig.layout.desktop.composer_bar, []);
+    assert.deepEqual(toOne.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['voice']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -186,7 +186,7 @@ test('HTTP /api/ui-config/layout, /undo, /history routes work and reject unauthe
     assert.equal(res.status, 200);
     assert.ok(res.json.rev >= 2);
     assert.equal(res.json.canUndo, true);
-    assert.deepEqual(res.json.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['context']);
+    assert.deepEqual(res.json.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['voice', 'context']);
 
     const hist = await request(ctx.port, 'GET', '/api/ui-config/history', { cookie });
     assert.equal(hist.status, 200);
@@ -194,7 +194,7 @@ test('HTTP /api/ui-config/layout, /undo, /history routes work and reject unauthe
 
     const undone = await request(ctx.port, 'POST', '/api/ui-config/undo', { cookie, body: { steps: 1 } });
     assert.equal(undone.status, 200);
-    assert.deepEqual(undone.json.uiConfig.layout.desktop.composer_bar, []);
+    assert.deepEqual(undone.json.uiConfig.layout.desktop.composer_bar.map((x) => x.id), ['voice']);
   } finally {
     await ctx.app.close();
     await dirs.cleanup();

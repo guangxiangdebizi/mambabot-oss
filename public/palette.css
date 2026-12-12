@@ -96,6 +96,7 @@
 .fe-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
 .fe-acts { display: flex; gap: 6px; }
 .fe-textarea { flex: 1; width: 100%; border: 0; padding: 12px; resize: none; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.55; outline: none; }
+.fe-conflict { color: var(--danger); font-weight: 600; }
 
 /* --- Sidebar Status Filter Pills & Badges (single-row horizontal scroll!) --- */
 .sb-filters { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 5px; padding: 4px 10px 6px; }

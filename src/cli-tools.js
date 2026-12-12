@@ -14,11 +14,25 @@ import { sanitizeChildEnv } from './proc.js';
 // that is running keeps its binary while new replies start on the new one).
 
 // managed: MambaBot keeps its own copy per version (from the platform's npm package);
-// selfUpdate: the CLI's own updater, used on the owner's other computers / for Antigravity.
+// selfUpdate: the CLI's own updater, used on the owner's other computers / for Antigravity;
+// selfWhileRunning: that updater is made to run while the CLI is in use (else it waits).
+// settings: where the CLI's settings are described (cli-settings.js): the JSON Schema its vendor
+// publishes (`env`: its environment variables are settings too), or Codex's app-server;
+// `check`: a command that parses `--settings` without doing anything.
+// installer: the vendor's own install script (managed CLIs install like an update); login: what
+// the owner runs once after installing (cli-install.js).
 export const CLI_TOOLS = {
-  claude: { name: 'Claude Code', npm: '@anthropic-ai/claude-code', bin: 'claude', managed: true, selfUpdate: ['update'] },
-  codex: { name: 'Codex', npm: '@openai/codex', bin: 'codex', managed: true },
-  agy: { name: 'Antigravity CLI', npm: null, bin: 'agy', selfUpdate: ['update'] },
+  claude: {
+    name: 'Claude Code', npm: '@anthropic-ai/claude-code', bin: 'claude', managed: true, selfUpdate: ['update'], selfWhileRunning: true,
+    settings: { schema: 'https://json.schemastore.org/claude-code-settings.json', env: true }, login: ['auth', 'login'],
+  },
+  codex: { name: 'Codex', npm: '@openai/codex', bin: 'codex', managed: true, settings: { appServer: true }, login: ['login', '--device-auth'] },
+  agy: {
+    name: 'Antigravity CLI', npm: null, bin: 'agy', selfUpdate: ['update'],
+    settings: { schema: 'https://antigravity.google/schemas/v1/settings.json', check: ['help'] },
+    installer: { posix: 'https://antigravity.google/cli/install.sh', win32: 'https://antigravity.google/cli/install.ps1' },
+    login: ['acp', '--login'],
+  },
   gemini: { name: 'Gemini CLI', npm: '@google/gemini-cli', bin: 'gemini' },
 };
 

@@ -1,8 +1,13 @@
 import readline from 'node:readline';
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fromAcp, isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
 
 const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  process.stdout.write('1.5.26-fake\n');
+  process.exit(0);
+}
 if (args[0] === 'usage') {
   const home = process.env.HOME || '';
   const link = join(home, '.gemini');
@@ -36,7 +41,9 @@ if (args[0] === 'usage') {
 }
 
 const dirIdx = args.indexOf('--gemini-dir');
-const geminiDir = dirIdx >= 0 ? args[dirIdx + 1] : '';
+// Without --gemini-dir (`agy` on another computer, its own login) the CLI's default: ~/.gemini.
+const geminiDir = dirIdx >= 0 ? args[dirIdx + 1] : args[0] === 'acp' && process.env.HOME ? join(process.env.HOME, '.gemini') : '';
+if (geminiDir) mkdirSync(geminiDir, { recursive: true });
 const storePath = geminiDir ? join(geminiDir, 'fake-acp-sessions.json') : '';
 const loadSessions = () => {
   if (!storePath || !existsSync(storePath)) return {};
@@ -55,6 +62,8 @@ let model = 'gemini-test-high';
 let mode = 'default';
 let systemAppend = '';
 let permission = null;
+let mcpServers = {};
+let sessionCwd = '';
 
 const AVAILABLE_MODELS = [
   { modelId: 'gemini-test-high', name: 'Gemini Test (High)' },
@@ -146,10 +155,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       });
       break;
     case 'session/new': {
+      // What agy says without a login (over SSH it cannot use the desktop's).
+      if (process.env.FAKE_AGY_LOGGED_OUT) { emit({ id: m.id, error: { code: -32000, message: 'Authentication required' } }); break; }
       const sessions = loadSessions();
       sessionId = `fake-agy-${Date.now()}-${++seq}`;
       sessions[sessionId] = 0;
       saveSessions(sessions);
+      mcpServers = fromAcp(m.params?.mcpServers);
+      sessionCwd = m.params?.cwd || sessionCwd;
       systemAppend = m.params?._meta?.antigravity?.systemPrompt?.append || '';
       emit({ id: m.id, result: sessionPayload() });
       break;
@@ -162,6 +175,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         break;
       }
       sessionId = target;
+      mcpServers = fromAcp(m.params?.mcpServers);
+      sessionCwd = m.params?.cwd || sessionCwd;
       systemAppend = m.params?._meta?.antigravity?.systemPrompt?.append || '';
       emit({ id: m.id, result: sessionPayload() });
       break;
@@ -196,6 +211,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         answer(m.id, '⚠ Verification Required');
       } else if (text.startsWith('Reply with exactly MAMBABOT_READY')) {
         answer(m.id, model.startsWith('gemini-') ? 'MAMBABOT_READY' : `CHECK_ON:${model}`);
+      } else if (isMcpPrompt(text)) {
+        mcpPrompt(text, mcpServers).then((t) => answer(m.id, t));
+      } else if (text === 'cwd?') {
+        answer(m.id, `CWD:${process.cwd()} SESSION_CWD:${sessionCwd}`);
       } else if (text === 'which model') {
         answer(m.id, `MODEL:${model}`);
       } else if (text === 'session info') {
