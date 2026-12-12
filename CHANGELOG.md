@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-12 - v0.22.0: AI CLIs Kept on Their Latest Release, So New Models Can Be Used
+
+- **CLI 自动更新（`src/cli-tools.js`, `src/cli-updater.js`, `src/run-host.cjs`, `src/remote-runtimes.js`）**：新模型往往只在新版 CLI 的模型列表里（实测 Codex 0.169 没有 GPT-6.3-Astra，0.177.3 才有）。
+  - Every 6 hours, and when the owner taps 刷新列表 in the model menu, MambaBot compares Claude Code, Codex and Antigravity with their latest releases, here and on the connected computers.
+  - Claude Code and Codex on the server: the platform's npm package (sha512 checked) is unpacked into `~/.local/opt/mambabot-cli/<tool>/<version>`, started once to read account and models (no model call), and only then used by new replies; running replies keep their binary. The owner's own `~/.local/bin/claude` is left alone.
+  - Antigravity updates a copy of itself, which is checked the same way.
+  - A version that fails its check is remembered and skipped until a newer one is out; network or login trouble is retried next round. Old versions are removed unless a process still uses them.
+  - Other computers: Claude Code's own updater, npm for Codex. A CLI in use there is left for the next round. When the official npm registry cannot be reached (mainland China), npmmirror is tried.
+  - CLIs without a configured path are found on PATH.
+- **新模型提示与默认跟随（`src/cli-updater.js`, `src/runtime-manager.js`, `public/model-picker.js`）**：a model seen for the first time is marked 「新」 for a week and noted once in the inbox (no push). When the CLI's default model changes and new chats were on the old default, they follow; explicit choices and existing chats stay.
+- **推理强度跟着 CLI 走（`src/models.js`, `src/codex.js`, `public/model-picker.js`, `public/task-form.js`）**：levels a CLI adds (Codex's `persistent`) are kept instead of filtered out, with the CLI's own description and default level.
+- **版本可见（`public/settings-sections.js`, `src/routes-account.js`, `src/doctor.js`）**：Settings › AI 服务 shows each service's CLI version and update state; 运行环境 lists them; Doctor reports an update that keeps failing. Fixed the Codex version reading, which never matched newer CLIs.
+
 ## 2026-12-12 - v0.21.0: Pluggable Slot × Widget Engine, Realtime AI UI Customization Protocol, First-Principles Per-CLI Context Ring & Master-Detail Drilldown
 
 - **全界面可插拔 Slot × Widget 引擎与 AI 实时运行时定制协议 (`src/ui-layout-schema.js`, `src/ui-mcp.js`, `src/ui-config.js`, `public/widget-registry.js`, `public/slot-renderer.js`, `public/layout-editor.js`, `public/popover-ui.js`)**:

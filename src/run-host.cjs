@@ -399,6 +399,58 @@ function probe(spec) {
   process.exit(0);
 }
 
+/** npm's own entry next to this Node (its .cmd shim cannot be started without a shell). */
+function npmCli() {
+  const dir = path.dirname(process.execPath);
+  return [path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js'), path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')]
+    .find((p) => fs.existsSync(p)) || null;
+}
+
+/**
+ * Updates one CLI here the way it was installed: its own updater (`spec.self`), npm for an npm
+ * install of `spec.pkg`, Homebrew; prints one line with the versions before and after.
+ */
+function updateTool(spec) {
+  const run = (cmd, args) => cp.spawnSync(cmd, args, { encoding: 'utf8', timeout: 10 * 60 * 1000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  const versionOf = (r) => {
+    if (!r) return null;
+    const v = run(r.cmd, r.pre.concat(['--version']));
+    return v.status === 0 ? (String(v.stdout || '').match(/\d+\.\d+\.\d+[\w.-]*/) || [null])[0] : null;
+  };
+  const r = resolveBin(spec.tool);
+  if (!r) { sayLine({ mambabot: 1, tool: spec.tool, ok: false, error: 'not_installed' }); process.exit(0); }
+  let real = r.pre[0] || r.cmd;
+  try { real = fs.realpathSync(real); } catch { /* as found */ }
+  const norm = real.split(path.sep).join('/');
+  // A running CLI holds its files (Windows cannot replace them), and may be the owner's own
+  // session: only an updater made for that (Claude Code's own, outside npm) goes ahead.
+  const busy = WIN ? String(run('tasklist', ['/FI', `IMAGENAME eq ${spec.tool}.exe`, '/NH']).stdout || '').toLowerCase().includes(`${spec.tool}.exe`)
+    : run('pgrep', ['-x', spec.tool]).status === 0;
+  if (busy && (!spec.self || (WIN && norm.includes('/node_modules/')))) {
+    sayLine({ mambabot: 1, tool: spec.tool, ok: false, error: 'busy' });
+    process.exit(0);
+  }
+  const before = versionOf(r);
+  const want = `${spec.pkg}@${spec.version || 'latest'}`;
+  let method = 'manual';
+  let res = null;
+  let out = '';
+  const keep = (x) => { out = `${out}${x.stdout || ''}${x.stderr || ''}${x.error ? x.error.message : ''}`.slice(-2000); return x; };
+  const viaNpm = Boolean(spec.pkg && norm.includes(`/node_modules/${spec.pkg}/`) && npmCli());
+  if (spec.self) { method = 'self'; res = keep(run(r.cmd, r.pre.concat(spec.self))); }
+  // npm, also when the CLI's own updater could not reach the registry: each registry in turn
+  // (a computer in China reaches the official one only through a mirror).
+  if (viaNpm && (!res || res.status !== 0) && !busy) {
+    method = 'npm';
+    for (const reg of spec.registries && spec.registries.length ? spec.registries : [null]) {
+      res = keep(run(process.execPath, [npmCli(), 'install', '-g', want].concat(reg ? ['--registry', reg] : [])));
+      if (res.status === 0) break;
+    }
+  } else if (!res && /\/(Cellar|homebrew)\//i.test(norm)) { method = 'brew'; res = keep(run('brew', ['upgrade', spec.tool])); }
+  sayLine({ mambabot: 1, tool: spec.tool, method, path: real, before, after: res ? versionOf(resolveBin(spec.tool)) : before, ok: Boolean(res && res.status === 0), out });
+  process.exit(0);
+}
+
 /** A short-lived CLI (account and model checks) that lives and dies with the connection. */
 function runDirect(spec, rest) {
   const { child, fail } = launch(spec, process.env, (e) => { process.stderr.write(`MAMBABOT_SPAWN ${e.message}\n`); process.exit(125); });
@@ -448,6 +500,7 @@ function remoteMain(code, rest) {
       process.exit(2);
     }
     if (spec.mode === 'probe') probe(spec);
+    else if (spec.mode === 'update') updateTool(spec);
     else if (spec.mode === 'relay') relay(spec, tail, code);
     else runDirect(spec, tail);
   };

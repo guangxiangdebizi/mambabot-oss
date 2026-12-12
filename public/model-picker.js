@@ -12,13 +12,15 @@ import { setContextMeter } from './context-meter.js';
 
 const $ = (id) => document.getElementById(id);
 
-export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
-const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+// Levels a CLI adds later show under their own id with the CLI's description (`effortInfo`).
+export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra', persistent: '持续' };
+const EFFORT_RANK = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 const EFFORT_HINT = {
   low: '最快，适合简单问题', medium: '速度与质量平衡', high: '更深入的推理', xhigh: '更长时间思考',
-  max: '最充分的推理，最慢', ultra: '更高推理预算，可能自动委派子任务',
+  max: '最充分的推理，最慢', ultra: '更高推理预算，可能自动委派子任务', persistent: '适合长时间持续推进的任务',
 };
-const PRIMARY = new Set(['default', 'opus', 'sonnet', 'fable', 'haiku']);
+// Claude Code's aliases (`default`, `opus`, a family added later…) lead; full ids go under 更多.
+const isAlias = (m) => /^[a-z]+$/.test(m.value);
 export { PERM_LABEL };
 
 let h = null;
@@ -91,7 +93,7 @@ export const findModel = (value, rt = currentRuntime()) => matchModelIn(modelsOf
 
 export const modelByResolved = (id) => {
   const all = [...modelsOf(), ...h.state.runtimes.flatMap((r) => r.models)];
-  return all.find((m) => m.resolvedModel === id && !PRIMARY.has(m.value))
+  return all.find((m) => m.resolvedModel === id && !isAlias(m))
     || all.find((m) => m.resolvedModel === id)
     || matchModelIn(all, id)
     || null;
@@ -204,7 +206,9 @@ export function renderModelPop() {
     b.setAttribute('aria-checked', String(m.value === sel.model));
     b.dataset.model = m.value;
     const text = el('span', 'model-opt-text');
-    text.append(el('span', 'model-opt-name', m.value === 'default' ? `默认（${m.description.split('·')[0].trim()}）` : m.displayName));
+    const name = el('span', 'model-opt-name', m.value === 'default' ? `默认（${m.description.split('·')[0].trim()}）` : m.displayName);
+    if (m.fresh) name.append(el('span', 'model-opt-new', '新'));
+    text.append(name);
     text.append(el('span', 'model-opt-desc', m.value === 'default' ? '跟随 Claude Code 推荐的模型' : m.description));
     const check = el('span', 'model-opt-check');
     check.append(icon('check', 18));
@@ -247,9 +251,9 @@ export function renderModelPop() {
   }
 
   const models = modelsOf(sel.runtime);
-  const hasAliases = models.some((m) => PRIMARY.has(m.value));
-  ui.modelList.replaceChildren(...models.filter((m) => !hasAliases || PRIMARY.has(m.value)).map(option));
-  const more = hasAliases ? models.filter((m) => !PRIMARY.has(m.value)) : [];
+  const hasAliases = models.some((m) => m.value === 'default');
+  ui.modelList.replaceChildren(...models.filter((m) => !hasAliases || isAlias(m)).map(option));
+  const more = hasAliases ? models.filter((m) => !isAlias(m)) : [];
   ui.modelListMore.replaceChildren(...more.map(option));
   ui.modelMore.hidden = !more.length;
   if (more.some((m) => m.value === sel.model)) {
@@ -274,7 +278,7 @@ export function renderModelPop() {
   }
   ui.effortHint.textContent = !efforts.length
     ? '此模型不支持调节推理强度'
-    : (sel.effort ? (EFFORT_HINT[sel.effort] || '') : (sel.info?.defaultEffort ? `默认使用「${EFFORT_LABEL[sel.info.defaultEffort] || sel.info.defaultEffort}」强度` : '由当前 AI 服务决定'));
+    : (sel.effort ? (EFFORT_HINT[sel.effort] || sel.info?.effortInfo?.[sel.effort] || '') : (sel.info?.defaultEffort ? `默认使用「${EFFORT_LABEL[sel.info.defaultEffort] || sel.info.defaultEffort}」强度` : '由当前 AI 服务决定'));
   const live = h.isLive();
   ui.modelTiming.hidden = !live;
   ui.modelTiming.textContent = live ? '当前回复仍在进行，所做更改从下一条回复开始生效。' : '';

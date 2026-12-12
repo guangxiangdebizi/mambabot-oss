@@ -19,7 +19,7 @@ async function probeBin(bin, args = ['--version']) {
   }
 }
 
-export async function runDoctor({ cfg, runtimeList, notifications, machines, browser }) {
+export async function runDoctor({ cfg, runtimeList, notifications, machines, browser, clis = null }) {
   const checks = [];
   const runtimes = runtimeList?.() || [];
   const availableRuntimes = runtimes.filter((r) => r.available);
@@ -55,6 +55,20 @@ export async function runDoctor({ cfg, runtimeList, notifications, machines, bro
       : '尚未检测到可用的 AI 引擎（Claude Code / Codex / Antigravity）',
     hint: availableRuntimes.length > 0 ? '' : '请在服务器上登录至少一个 CLI（如 claude login / codex login），或在设置 › AI 服务里检查连接。',
   });
+
+  // 3b. AI CLIs kept current (cli-updater.js): an update that keeps failing blocks new models.
+  const cliProblems = clis?.problems?.() || [];
+  if (clis) {
+    checks.push({
+      id: 'cli-updates',
+      title: 'AI 命令行工具更新',
+      status: cliProblems.length ? 'warn' : 'ok',
+      detail: cliProblems.length
+        ? cliProblems.map((p) => `${p.name}${p.host ? `（${p.host}）` : ''}：${p.message}`).join('；').slice(0, 300)
+        : (clis.autoUpdate ? '自动跟随最新版本，新模型出来后几小时内可用' : '自动更新已关闭（AW_CLI_AUTO_UPDATE=0）'),
+      hint: cliProblems.length ? '新版本没通过检查时会继续用旧版本，下一个新版本出来会再试；多半要等 MambaBot 更新适配。' : '',
+    });
+  }
 
   // 4. Plaintext initial-login-secret hygiene
   const hasInitialSecret = await access(join(cfg.configDir, SECRET_FILE)).then(() => true, () => false);

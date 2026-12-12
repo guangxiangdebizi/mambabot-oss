@@ -10,7 +10,7 @@ import { HttpError, readBody, sendJson } from './http.js';
 export const ECOSYSTEM_PATH = /^\/api\/(devices|extensions|doctor|usage\/analytics|browser\/control)(\/|$)/;
 
 export function createEcosystemRoutes({
-  cfg, devices, extensions, usageLedger, projects, runtimeList, notifications, machines, browser, uploads,
+  cfg, devices, extensions, usageLedger, projects, runtimeList, notifications, machines, browser, uploads, clis = null,
 }) {
   async function api(req, res, url, method) {
     const path = url.pathname;
@@ -36,7 +36,7 @@ export function createEcosystemRoutes({
     }
 
     if (path === '/api/doctor' && method === 'GET') {
-      return sendJson(res, 200, await runDoctor({ cfg, runtimeList, notifications, machines, browser }));
+      return sendJson(res, 200, await runDoctor({ cfg, runtimeList, notifications, machines, browser, clis }));
     }
 
     if (path === '/api/usage/analytics' && method === 'GET') {

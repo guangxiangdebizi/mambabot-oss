@@ -37,6 +37,7 @@ export const REMOTE_FEATURES = {
 };
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROBE_TIMEOUT_MS = 60 * 1000;
+const UPDATE_TIMEOUT_MS = 11 * 60 * 1000;
 const STATUS_TTL_MS = 10 * 60 * 1000;
 const OFFLINE_TTL_MS = 2 * 60 * 1000;
 const MAX_HOSTS = 20;
@@ -306,8 +307,21 @@ export class RemoteHosts {
     return this.view(h);
   }
 
-  /** One launcher call that prints a single JSON line (probe mode). */
-  exec(host, os, spec) {
+  /**
+   * Updates `tool` on `host` the way it was installed there (run-host.cjs `update`): its own
+   * updater, npm or Homebrew. Resolves to { ok, method, before, after, out } or { error }.
+   */
+  async updateTool(host, tool, { pkg = null, self = null, version = null, registries = [] } = {}) {
+    if (!this.get(host)) throw Object.assign(new Error('这台电脑没有接入'), { status: 404 });
+    const os = this.osOf(host) || (await this.probe(host), this.osOf(host));
+    if (!os) return { ok: false, error: '连不上这台电脑' };
+    const res = await this.exec(host, os, { mode: 'update', tool, pkg, self, version, registries }, UPDATE_TIMEOUT_MS);
+    if (!res.info) return { ok: false, error: res.error || '更新没有返回结果' };
+    return res.info;
+  }
+
+  /** One launcher call that prints a single JSON line (probe and update modes). */
+  exec(host, os, spec, timeoutMs = PROBE_TIMEOUT_MS) {
     return new Promise((resolve) => {
       let child;
       try {
@@ -334,7 +348,7 @@ export class RemoteHosts {
           error: info ? '' : timedOut ? '连接超时' : noNode ? '这台电脑上没有 node（需要 Node.js 才能远程启动 CLI）' : (first.slice(0, 200) || `连接失败（退出码 ${code}）`),
         });
       };
-      const timer = setTimeout(() => { child.kill('SIGKILL'); finish(-1, true); }, PROBE_TIMEOUT_MS);
+      const timer = setTimeout(() => { child.kill('SIGKILL'); finish(-1, true); }, timeoutMs);
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
       child.stdout.on('data', (c) => { if (out.length < 65536) out += c; });

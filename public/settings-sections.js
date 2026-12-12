@@ -77,6 +77,8 @@ export function providersSection(section, h) {
           const text = el('span', 'perm-text');
           const desc = p.remote && !p.remote.available ? p.remote.message || '暂不可用' : p.email || '本机已登录账号';
           text.append(el('span', 'perm-label', p.name), el('span', 'perm-desc', desc));
+          // Its CLI's version, kept current by MambaBot (cli-updater.js): 「Codex 0.177.3 · 最新」.
+          if (p.cli?.text) text.append(el('span', `perm-desc set-cli-line${p.cli.state === 'error' ? ' is-warn' : ''}`, p.cli.text));
           opt.append(input, text);
           item.append(opt);
           if (p.availability) {

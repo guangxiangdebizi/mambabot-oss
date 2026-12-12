@@ -5,12 +5,12 @@ import { TOOL_NAME } from './remote-runtimes.js';
 import { PRESET_META } from './ui-config.js';
 import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
 
-export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version)(\/|$)/;
+export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis)(\/|$)/;
 
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
-  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [],
+  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null,
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -182,7 +182,13 @@ export function createAccountRoutes({
     }
     if (path === '/api/version/changelog' && method === 'GET' && versionService) {
       const entries = await versionService.readChangelog();
-      return sendJson(res, 200, { version: versionService.summary(), entries, clis: cliVersions() });
+      return sendJson(res, 200, { version: versionService.summary(), entries, clis: clis ? clis.summary() : cliVersions() });
+    }
+    // AI CLIs kept current (cli-updater.js): their versions, and a check started by the owner.
+    if (path === '/api/clis' && method === 'GET' && clis) return sendJson(res, 200, clis.view());
+    if (path === '/api/clis/check' && method === 'POST' && clis) {
+      clis.checkAll({ manual: true }).catch((err) => log.warn('CLI 更新检查失败', err.message));
+      return sendJson(res, 202, clis.view());
     }
     if (path === '/api/version/check' && method === 'POST' && versionService) {
       const v = await versionService.check({ force: true });
@@ -226,19 +232,20 @@ export function createAccountRoutes({
     return sendJson(res, 200, {
       active: remote || provider(),
       providers: [
-        { id: 'claude', name: 'Claude', email: claudeLabel, active: local('claude') },
+        { id: 'claude', name: 'Claude', email: claudeLabel, active: local('claude'), cli: clis?.forProvider('claude') || null },
         ...(cfg.geminiBin ? [{
           id: 'gemini', name: `${geminiBrand} · Google AI`, email: [gemSvc.email, gemSvc.plan].filter(Boolean).join(' · '),
-          active: local('gemini'), availability: gemSvc.availability,
+          active: local('gemini'), availability: gemSvc.availability, cli: clis?.forProvider('gemini') || null,
           webUrl: `https://gemini.google.com/app${gemSvc.email ? `?authuser=${encodeURIComponent(gemSvc.email)}` : ''}`, webLabel: '打开 Gemini 网页',
         }] : []),
         ...(cfg.codexBin ? [{
           id: 'codex', name: 'Codex · ChatGPT', email: [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · '),
           active: local('codex'), availability: codex.availability, webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT',
+          cli: clis?.forProvider('codex') || null,
         }] : []),
         ...runtimeList().filter((r) => r.machine).map((r) => ({
           id: r.id, name: r.name, email: r.detail, active: r.id === remote, machine: r.machine,
-          remote: { available: r.available, message: r.message },
+          remote: { available: r.available, message: r.message }, cli: clis?.forProvider(r.id) || null,
         })),
       ],
     });

@@ -52,10 +52,17 @@ export function codexInput(content) {
 }
 
 export function codexModels(list) {
-  return (list || []).filter(m => typeof m.model === 'string' && m.model).map(m => ({
-    value: m.model, resolvedModel: m.model, displayName: m.displayName || m.model, description: m.description || '',
-    efforts: (m.supportedReasoningEfforts || []).map(e => e.reasoningEffort).filter(e => typeof e === 'string'),
-  }));
+  return (list || []).filter(m => typeof m.model === 'string' && m.model).map(m => {
+    const efforts = (m.supportedReasoningEfforts || []).filter(e => typeof e?.reasoningEffort === 'string');
+    return {
+      value: m.model, resolvedModel: m.model, displayName: m.displayName || m.model, description: m.description || '',
+      efforts: efforts.map(e => e.reasoningEffort),
+      // What the CLI says about each level and which one it uses by default: the picker shows these
+      // as they are, so a level added in a newer Codex needs no change here.
+      effortInfo: Object.fromEntries(efforts.filter(e => e.description).map(e => [e.reasoningEffort, String(e.description)])),
+      ...(typeof m.defaultReasoningEffort === 'string' ? { defaultEffort: m.defaultReasoningEffort } : {}),
+    };
+  });
 }
 
 /**
@@ -273,7 +280,8 @@ export class CodexService {
     this.defaultModel = models.data.find(m => m.isDefault)?.model || this.models[0].value;
     this.account = { email: account.account.email, plan: account.account.planType, provider: 'ChatGPT / Codex' };
     this.usage = rateUsage(usage); this.fetchedAt = new Date().toISOString();
-    this.version = client.info?.userAgent?.match(/codex[^/]*\/([^ ]+)/i)?.[1] || null;
+    // `<originator>/<codex version> (os…)`: the originator is our clientInfo name, not "codex".
+    this.version = client.info?.userAgent?.match(/^[^/\s]+\/(\d+\.\d+\.\d+[^\s]*)/)?.[1] || null;
   }
   refresh() {
     if (this.probing) return this.probing;

@@ -14,6 +14,7 @@ import { ModelCatalog } from './models.js';
 import { geminiContext, geminiSessionPlan } from './gemini.js';
 import { catalogKey, idOfRuntime } from './runtimes.js';
 import { createRuntimeManager } from './runtime-manager.js';
+import { CliUpdater, prepareClis } from './cli-updater.js';
 import { UploadStore } from './uploads.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BrowserManager } from './browser.js';
@@ -86,6 +87,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const events = new AppEvents();
   const setPrefs = async (next) => { prefs = next; await writeJsonAtomic(prefsPath, prefs); };
 
+  await prepareClis(cfg, log);
   const rt = await createRuntimeManager({ cfg, log, catalog, getPrefs: () => prefs });
   const maxRuns = () => prefs.maxRuns || cfg.maxRuns;
   const linkStats = await new LinkStats(cfg.dataDir, log).load();
@@ -144,6 +146,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const ui = await createUiAdapter({ cfg, store, runtimeList: rt.runtimeList, events, version: APP_VERSION });
   const notifications = await new NotificationHub({ dataDir: cfg.dataDir, events, log }).load();
   const notifyRoutes = createNotifyRoutes({ notifications });
+  const clis = (await new CliUpdater({ cfg, log }).load()).attach({
+    rt, catalog, notifications, getPrefs: () => prefs, setPrefs,
+    isBusy: (id) => [...runs.active.values()].some((r) => idOfRuntime(r.conv?.settings) === id),
+  });
+  clis.schedule();
   const fileOps = createFileOpsRoutes({ projects });
   scheduler.projectExists = (id) => Boolean(projects.get(id));
   scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.list() });
@@ -332,7 +339,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
   const ecosystemRoutes = createEcosystemRoutes({
-    cfg, devices, extensions, usageLedger, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads,
+    cfg, devices, extensions, usageLedger, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
   });
 
   if (cfg.durableRuns) {
@@ -350,7 +357,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
-    codex: rt.codex, remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions,
+    codex: rt.codex, remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions, clis,
     getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
@@ -413,6 +420,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/models/refresh' && method === 'POST') {
       const body = await readBody(req);
       const target = typeof body.runtime === 'string' && body.runtime ? rt.resolveRuntime(body.runtime) : null;
+      if (cfg.autoCheckServices !== false) clis.checkAll({ manual: true }).catch(() => {}); // a missing model is often an old CLI
       try { await catalog.refresh(target ? catalogKey(target) : undefined); } catch (err) { throw new HttpError(502, `刷新模型列表失败：${err.message}`); }
       return sendJson(res, 200, modelsPayload());
     }
@@ -522,7 +530,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
-    remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications,
+    remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications, clis,
     pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
@@ -532,6 +540,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       monitor.stop();
       memory.stop();
       versionService.stop();
+      clis.stop();
       events.closeAll();
       terminal.shutdown();
       pty.shutdown();

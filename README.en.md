@@ -93,6 +93,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 <br>
 
 - **Model and effort**: the models come straight from the CLI (Opus, Sonnet, Haiku…), chosen per chat. If the model actually used differs from the one you picked, the page says so.
+- **CLIs kept on their latest release**: a new model often shows up only in a newer CLI. Every 6 hours MambaBot checks Claude Code, Codex and Antigravity (also on your connected computers), puts a new version beside the old one, and lets new replies use it only after it starts and lists its models; otherwise the old one stays. Models seen for the first time are marked 「新」 in the menu, and if you were on the CLI's default model, new chats follow its new default (existing chats keep theirs). CLIs without a configured path are found on PATH.
 - **Branches**: editing any message or regenerating any reply forks a new branch from that point (`‹ 1/2 ›`); switch back any time.
 - **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break.
 - **Instant sending**: your message shows at once and is retried by itself when the network drops; every message carries its own id, so nothing is sent twice. Each chat has its own composer, so unsent text and attachments stay with their chat, even across reloads.
@@ -351,7 +352,7 @@ After signing in, just say what you want. A few to start with:
 
 More:
 
-- **Use your ChatGPT / Codex subscription**: sign in on the server with `CODEX_HOME=~/.config/mambabot-codex codex login`, set `AW_CODEX_BIN` in `site.env`, restart, and pick "Codex · ChatGPT" in the model menu.
+- **Use your ChatGPT / Codex subscription**: sign in on the server with `CODEX_HOME=~/.config/mambabot-codex codex login`, set `AW_CODEX_BIN` in `site.env` (not needed when `codex` is on PATH), restart, and pick "Codex · ChatGPT" in the model menu. From then on MambaBot keeps Codex up to date.
 - **Use Antigravity / Gemini**: sign in and fill `~/.config/assistant-web/gemini.env` as in [docs/gemini.md](docs/gemini.md), restart, and pick "Antigravity · Google AI".
 - **Several Claude accounts**: see "Several Claude accounts" under [Configuration](#configuration).
 - **Notes about this machine for the AI**: write what the AI should know (cores and memory, whether `sudo` works, what each SSH alias points to) in `~/.config/assistant-web/handoff.md`; it is added to every reply.
@@ -379,6 +380,8 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_CLAUDE_ACCOUNTS` | — | Your own Claude accounts on this host, `name\|config dir`, comma-separated |
 | `AW_CLAUDE_TZ` | inherits `TZ` | Time zone for Claude CLI processes only; `system` follows the host |
 | `AW_CODEX_BIN` / `AW_CODEX_HOME` | off / `~/.config/mambabot-codex` | The official Codex binary and its own config directory |
+| `AW_CLI_AUTO_UPDATE` / `AW_CLI_ROOT` | `1` / `~/.local/opt/mambabot-cli` | Keep the CLIs on their latest release (`0`: off); where MambaBot keeps its own copies, one per version |
+| `AW_NPM_REGISTRY` / `AW_NPM_MIRRORS` | official / `https://registry.npmmirror.com` | npm registry for CLI downloads; mirrors are tried when it cannot be reached |
 | `AW_CODEX_EMAIL` | — | Optional: the ChatGPT email Codex must be signed in with |
 | `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | off / `~/.config/mambabot-antigravity` | The Antigravity CLI (`agy`) or official `gemini` binary and its config directory |
 | `AW_GEMINI_ACCOUNTS` | — | Several Antigravity / Gemini profile directories, `name\|dir` |

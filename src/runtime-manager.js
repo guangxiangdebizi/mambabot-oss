@@ -217,6 +217,9 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     return p ? { provider: p, account: p === 'claude' ? visibleClaudeAccounts()[0]?.id ?? null : null } : null;
   };
 
+  // A model first seen in the last days carries `fresh` (cli-updater.js), shown as 「新」 in the picker.
+  const withFresh = (list) => (catalog.isFresh ? list.map((m) => (catalog.isFresh(m) ? { ...m, fresh: true } : m)) : list);
+
   function runtimeList() {
     const status = (key) => {
       const a = providerService(key)?.availability;
@@ -226,7 +229,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       const key = p === 'gemini' && account ? `gemini:${account}` : p;
       return {
         id: runtimeId(p, account), provider: p, account, name, ...(short ? { short } : {}), detail, ...status(key), features: FEATURES[p],
-        defaultModel: defaultSel(key), models: catalog.modelsFor(key),
+        defaultModel: defaultSel(key), models: withFresh(catalog.modelsFor(key)),
       };
     };
     const visible = visibleClaudeAccounts();
@@ -264,7 +267,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
         name: `${TOOL_NAME[e.provider]} · ${e.name}`, short: `${e.name} ${TOOL_NAME[e.provider]}`,
         detail: ['在这台电脑上运行', who, version ? `v${shortVersion(version)}` : ''].filter(Boolean).join(' · '),
         available: a.state === 'ready', message: a.state === 'unknown' || !a.state ? '正在连接这台电脑…' : a.message,
-        features: REMOTE_FEATURES[e.provider], defaultModel: defaultSel(e.key), models: catalog.modelsFor(e.key),
+        features: REMOTE_FEATURES[e.provider], defaultModel: defaultSel(e.key), models: withFresh(catalog.modelsFor(e.key)),
       });
     }
     return list;

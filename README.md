@@ -93,6 +93,7 @@
 <br>
 
 - **模型与推理强度**：可选的模型直接来自 CLI（Opus、Sonnet、Haiku……），每个对话单独选。运行时实际用的模型和你选的不一样时，页面会明确提示。
+- **CLI 自动跟到最新版**：新模型往往要新版 CLI 才列得出来。MambaBot 每 6 小时检查一次 Claude Code、Codex、Antigravity（包括接入的其他电脑），新版本放在旁边、确认能启动并列出模型后才让新回复用上，不行就继续用旧版。第一次出现的模型在菜单里标「新」；如果你一直用的是 CLI 的默认模型，新对话会跟着换到新的默认模型，已有对话不变。没设置路径的 CLI 会自动在 PATH 里找。
 - **分支**：编辑任何一条消息、重新生成任何一条回复，都会从当时的上下文分叉成新分支（`‹ 1/2 ›`），旧分支随时切回去。
 - **附件**：图片和文件（≤ 50 MB）直接拖进对话或粘贴。图片先在网页里压缩再上传（点缩略图上的“已压缩”可改传原图），有进度，断线后从断点接着传。
 - **发送不卡顿**：点发送后消息立刻出现，网络断了会自己重试；每条消息带唯一编号，不会重复发送。每个对话有自己的输入框，没发出去的文字和附件跟着对话走，刷新也不丢。
@@ -351,7 +352,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 
 更多玩法：
 
-- **接入 ChatGPT / Codex 订阅**：在服务器上 `CODEX_HOME=~/.config/mambabot-codex codex login` 登录，`site.env` 里填 `AW_CODEX_BIN`，重启后模型菜单里就能选“Codex · ChatGPT”。
+- **接入 ChatGPT / Codex 订阅**：在服务器上 `CODEX_HOME=~/.config/mambabot-codex codex login` 登录（`codex` 在 PATH 里就不用填 `AW_CODEX_BIN`），重启后模型菜单里就能选“Codex · ChatGPT”。之后 Codex 的版本由 MambaBot 自动更新。
 - **接入 Antigravity / Gemini**：按 [docs/gemini.md](docs/gemini.md) 登录并填写 `~/.config/assistant-web/gemini.env`，重启后选“Antigravity · Google AI”。
 - **多个 Claude 账号**：见[配置](#配置)里的“多个 Claude 账号”。
 - **写给 AI 的本机说明**：在 `~/.config/assistant-web/handoff.md` 里写这台机器的情况（几核几 G、能不能 `sudo`、SSH 别名指向哪），每次回复都会带上。
@@ -379,6 +380,8 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `AW_CLAUDE_ACCOUNTS` | — | 你自己在这台机器上的多个 Claude 账号，格式 `名称\|配置目录`，逗号分隔 |
 | `AW_CLAUDE_TZ` | 继承 `TZ` | 单独覆盖 Claude CLI 子进程的时区，填 `system` 则跟随宿主机 |
 | `AW_CODEX_BIN` / `AW_CODEX_HOME` | 未启用 / `~/.config/mambabot-codex` | 官方 Codex 可执行文件及其独立配置目录 |
+| `AW_CLI_AUTO_UPDATE` / `AW_CLI_ROOT` | `1` / `~/.local/opt/mambabot-cli` | 自动把 CLI 更新到最新版（`0` 关闭）；MambaBot 自己保存的各版本 CLI 放在哪 |
+| `AW_NPM_REGISTRY` / `AW_NPM_MIRRORS` | 官方源 / `https://registry.npmmirror.com` | 下载 CLI 用的 npm 源；官方源连不上时依次换镜像 |
 | `AW_CODEX_EMAIL` | — | 可选：校验 Codex 当前登录的 ChatGPT 邮箱 |
 | `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | 未启用 / `~/.config/mambabot-antigravity` | Antigravity CLI（`agy`）或官方 `gemini` 可执行文件及其配置目录 |
 | `AW_GEMINI_ACCOUNTS` | — | 多个 Antigravity / Gemini 账号目录，格式 `名称\|目录` |

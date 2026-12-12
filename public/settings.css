@@ -231,3 +231,7 @@
 @media (prefers-reduced-motion: reduce) {
   .ui-switch-track, .ui-switch-track::after { transition: none !important; }
 }
+
+/* AI CLI version under each service (cli-updater.js) */
+.set-cli-line { font-size: 12px; font-variant-numeric: tabular-nums; }
+.set-cli-line.is-warn { color: var(--warn); }

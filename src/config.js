@@ -50,6 +50,13 @@ export function loadConfig(overrides = {}) {
     codexPrefixArgs: [],
     codexHome: env.AW_CODEX_HOME || join(home, '.config/mambabot-codex'),
     codexEmail: env.AW_CODEX_EMAIL || '',
+    // AI CLIs (cli-updater.js): kept on their latest release so new models can be used; MambaBot's
+    // own copies of Claude Code / Codex / Antigravity live here, one directory per version.
+    cliRoot: env.AW_CLI_ROOT || join(home, '.local/opt/mambabot-cli'),
+    cliAutoUpdate: env.AW_CLI_AUTO_UPDATE !== '0',
+    discoverClis: env.AW_CLI_DISCOVER !== '0',
+    // Tried after the official npm registry fails (computers in mainland China).
+    npmMirrors: (env.AW_NPM_MIRRORS ?? 'https://registry.npmmirror.com').split(',').map((s) => s.trim()).filter(Boolean),
     // A directory of its own: `claude --continue` elsewhere must never pick up a web session
     // as its "most recent" one.
     claudeCwd: env.AW_CLAUDE_CWD || join(home, 'assistant-home'),

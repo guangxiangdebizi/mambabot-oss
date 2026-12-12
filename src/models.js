@@ -10,6 +10,8 @@ import { claudeEnv } from './claude-accounts.js';
 const PROBE_TIMEOUT_MS = 20000;
 const REFRESH_MS = 6 * 60 * 60 * 1000;
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+// Any level the CLI names is kept (a newer CLI may add one); only malformed ids are dropped.
+const EFFORT_ID = /^[a-z][a-z0-9_-]{0,23}$/;
 
 export function normalizeModels(list) {
   if (!Array.isArray(list)) return [];
@@ -21,7 +23,7 @@ export function normalizeModels(list) {
       displayName: String(m.displayName || m.value),
       description: String(m.description || ''),
       efforts: m.supportsEffort && Array.isArray(m.supportedEffortLevels)
-        ? m.supportedEffortLevels.filter((e) => EFFORTS.includes(e)) : [],
+        ? m.supportedEffortLevels.filter((e) => typeof e === 'string' && EFFORT_ID.test(e)) : [],
     }));
 }
 
