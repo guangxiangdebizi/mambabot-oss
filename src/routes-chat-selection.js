@@ -61,15 +61,19 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
     return { provider: rt.provider, account: rt.account, ...machineField(rt), model: m.value, effort: effort || m.inferredEffort || null, ...(serviceTier ? { serviceTier } : {}) };
   }
 
+  // Chat, scheduled tasks and failover can all arrive before the first model probe finishes.
   async function ensureRemote(rt) {
-    if (rt?.machine) await remoteSvcs.ensure(catalogKey(rt));
+    if (!rt) return;
+    const key = catalogKey(rt);
+    if (rt.machine) return remoteSvcs.ensure(key);
+    const pending = rt.provider === 'claude' ? catalog.probing : serviceOf(key)?.probing;
+    if (pending && !catalog.modelsFor(key).length) await pending.catch(() => {});
   }
 
   async function chatSelection(body, conv, allowMove) {
-    // A cold start may still be loading the non-default models from Claude.
-    if (body.model && catalog.probing && !catalog.find(body.model, 'claude')) {
-      const wanted = body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
-      if (wanted?.provider === 'claude' && !wanted.machine) await catalog.probing.catch(() => {});
+    const wanted = body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
+    if (wanted?.provider === 'claude' && !wanted.machine && body.model && catalog.probing && !catalog.find(body.model, 'claude')) {
+      await catalog.probing.catch(() => {});
     }
     try {
       return { sel: selection(body, conv) };

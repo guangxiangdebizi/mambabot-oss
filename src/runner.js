@@ -63,13 +63,14 @@ export class RunManager {
     model = '', effort = '', serviceTier = null, resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
     cwd = this.cfg.claudeCwd, project = null, mcpServers = [], provider = this.provider(),
     account = null, claudeDir = this.claudeDir(), geminiDir = undefined, geminiService = undefined, geminiAccount = undefined,
+    codexHome = undefined, codexService = undefined,
     codexThread = null, compact = false, remote = null, timeoutSec = 0, stallTimeoutSec = 0,
   } = {}) {
     const armTimeout = (run) => attachRunWatchdog(this, run, { timeoutSec, stallTimeoutSec });
     const key = runnerKey(provider, this.cfg, remote);
     const backend = key === 'claude' && account && geminiAccount !== undefined ? 'gemini' : key;
     if (backend !== 'claude') return armTimeout(this[backend].start(conv, message, content, {
-      model, effort, serviceTier, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService,
+      model, effort, serviceTier, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService, codexHome, codexService,
     }));
     message.provider = 'claude';
     if (account && !remote) message.account = account;
@@ -163,7 +164,7 @@ export class RunManager {
   /** A reply must never silently come from a different model than the one selected. */
   checkModel(run) {
     const { msg } = run;
-    const req = msg.requested ? { provider: msg.requested.provider || msg.provider, machine: msg.requested.machine } : null;
+    const req = msg.requested ? { provider: msg.requested.provider || msg.provider, account: msg.requested.account, machine: msg.requested.machine } : null;
     const want = req && msg.requested.model && this.catalog?.find(msg.requested.model, catalogKey(req))?.resolvedModel;
     if (!want || !msg.modelUsed || msg.modelUsed === want) return;
     if ((req?.provider || msg.provider) === 'gemini') {

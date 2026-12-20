@@ -1,7 +1,7 @@
 import { resumePlan } from './store.js';
 import { conversationSummary as summary } from './conversation-view.js';
 import { historyText } from './gemini.js';
-import { machineField } from './runtimes.js';
+import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { progressText, sideHistoryText } from './sidequestion.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { clientIdOf } from './idempotency.js';
@@ -13,7 +13,7 @@ const IDEM_TTL_MS = 30 * 1000;
 export function createSteerRoutes({
   store, catalog, uploads, runs, projects, side, sends,
   getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
-  dirOf, geminiDirOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
+  dirOf, geminiDirOf, codexHomeOf = () => undefined, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
 }) {
   const convLocks = new Map();
   const idemCache = new Map();
@@ -166,6 +166,7 @@ export function createSteerRoutes({
 
   async function postSideQuestion(req, res, conv) {
     const rt = runtimeOf(conv);
+    if (rt.provider === 'codex' && !resolveRuntime(idOfRuntime(rt))) throw new HttpError(409, '原 Codex 空间已不可用，请重新选择');
     if (!featuresOf(rt).btw) {
       throw new HttpError(400, rt.machine ? '在其他电脑上运行的对话暂不支持旁路提问，请发送普通消息' : `${providerName(rt.provider)} 暂不支持旁路提问，请发送普通消息`);
     }
@@ -197,9 +198,10 @@ export function createSteerRoutes({
     const prefs = getPrefs();
     let sel;
     try { sel = selection({}, conv); } catch { sel = { model: conv.settings?.model || prefs.model || 'default', effort: '' }; }
-    const info = catalog.find(sel.model, rt.provider === 'gemini' && rt.account ? `gemini:${rt.account}` : rt.provider);
+    const info = catalog.find(sel.model, catalogKey(rt));
     const effort = info?.efforts?.includes('low') ? 'low' : '';
-    const codexFrom = rt.provider === 'codex' && finished?.provider === 'codex' && finished.codexPersistent && finished.codexThreadId
+    const codexFrom = rt.provider === 'codex' && finished?.provider === 'codex' && !finished.machine && finished.codexPersistent && finished.codexThreadId
+      && (finished.account || null) === (rt.account || null)
       ? { threadId: finished.codexThreadId, lastTurnId: finished.codexTurnId || null } : null;
     const geminiFrom = !live && rt.provider === 'gemini' && finished?.provider === 'gemini' && finished.geminiPersistent
       && finished.geminiSessionId && (finished.account || null) === (rt.account || null)
@@ -215,7 +217,7 @@ export function createSteerRoutes({
       entry = side.ask(conv, {
         question, anchorId: anchor?.id || null, resume: plan.resume, cwd: cwdOf(conv),
         model: sel.model, effort, progress, provider: rt.provider,
-        claudeDir: dirOf(rt.account), geminiDir: geminiDirOf(rt.account),
+        claudeDir: dirOf(rt.account), geminiDir: geminiDirOf(rt.account), codexHome: rt.provider === 'codex' ? codexHomeOf(rt.account) : undefined,
         codex: codexFrom, gemini: geminiFrom,
         history: needHistory ? historyText(conv, finished.id) : '',
         sideHistory: sideHistoryText(conv),

@@ -1,9 +1,9 @@
-// A runtime is where a reply runs: one AI service and, for Claude, one of the owner's accounts
+// A runtime is where a reply runs: one AI service and one of the owner's accounts
 // (claude-accounts.js), or a service on one of the owner's own computers (remote-runtimes.js).
 // Every chat and every scheduled task keeps its own, so switching the default in Settings only
 // changes what new chats start with.
 //
-// Ids are `codex`, `gemini`, `claude` (no accounts configured), `claude:<config dir>`, or
+// Ids are `codex`, `gemini`, `claude` (no accounts configured), `claude:<config dir>`, `codex:<config dir>`, `gemini:<config dir>`, or
 // `claude@<ssh alias>` / `codex@<ssh alias>` / `gemini@<ssh alias>` for the CLI on another
 // computer (`agy` is accepted for `gemini`, there and here).
 
@@ -12,7 +12,7 @@ export const PROVIDERS = ['claude', 'codex', 'gemini', ...ACP_ADAPTERS.map((d) =
 export const REMOTE_PROVIDERS = [...PROVIDERS];
 /** The command each service is on the owner's other computers (Antigravity's CLI is `agy`). */
 export const REMOTE_BIN = { claude: 'claude', codex: 'codex', gemini: 'agy', ...adapterField('bin') };
-const ACCOUNT_PROVIDERS = new Set(['claude', 'gemini']);
+const ACCOUNT_PROVIDERS = new Set(['claude', 'codex', 'gemini']);
 const REMOTE_RE = /^([a-z0-9-]+)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 
 export function runtimeId(provider, account = null, machine = null) {
@@ -23,10 +23,10 @@ export function runtimeId(provider, account = null, machine = null) {
 /** Id of a { provider, account, machine } (a chat's settings, a task, a selection). */
 export const idOfRuntime = (rt) => (rt ? runtimeId(rt.provider, rt.account ?? null, rt.machine ?? null) : null);
 
-/** Key of a runtime's model list in ModelCatalog: the service, `gemini:<dir>`, or `service@host`. */
+/** Key of a runtime's model list in ModelCatalog: the service, `<provider>:<dir>`, or `service@host`. */
 export const catalogKey = (rt) => {
   if (rt?.machine) return `${rt.provider}@${rt.machine}`;
-  if (rt?.provider === 'gemini' && rt?.account) return `gemini:${rt.account}`;
+  if ((rt?.provider === 'gemini' || rt?.provider === 'codex') && rt?.account) return `${rt.provider}:${rt.account}`;
   return rt?.provider;
 };
 

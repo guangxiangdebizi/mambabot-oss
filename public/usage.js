@@ -144,13 +144,13 @@ async function redeem(data, card, button) {
   pendingCredits.add(card.ref);
   button.disabled = true;
   try {
-    const target = [machineName || '服务器', account.email, account.plan].filter(Boolean).join(' · ');
+    const target = [machineName || '服务器', account.email, account.organization, account.plan].filter(Boolean).join(' · ');
     const prompt = `${target}。使用「${card.label}」。范围：${card.scope}。成功将消耗 1 次，无法撤销。`;
     if (!await h.confirm('确认使用额度重置卡？', prompt, '消耗 1 次并重置', true)) return;
     if (state.runtime !== runtime || state.data !== data || !button.isConnected) return;
     try {
       const { outcome } = await h.api('/api/account/reset-credit', { method: 'POST', body: {
-        runtime, confirm: true, email: account.email, ref: card.ref, left: data.usage.resets.left,
+        runtime, confirm: true, email: account.email, accountId: account.accountId, ref: card.ref, left: data.usage.resets.left,
       } });
       h.toast(resetOutcomes[outcome] || resetOutcomes.uncertain);
     } catch { h.toast(resetOutcomes.uncertain); }

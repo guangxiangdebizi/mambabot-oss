@@ -47,6 +47,7 @@ export class ModelCatalog {
     this.geminiOf = null;
     this.agyDefaultEffort = () => null;
     this.codex = null;
+    this.codexOf = null;
     // Model lists of the services on the owner's other computers (RemoteServices), by `service@host`.
     this.remote = null;
     this.path = join(cfg.dataDir, 'models.json');
@@ -120,13 +121,16 @@ export class ModelCatalog {
     if (key === 'gemini' || key.startsWith('gemini:')) {
       return this.geminiOf?.(key.startsWith('gemini:') ? key.slice(7) : null) || this.gemini;
     }
-    return this.external?.get(key) || (key === 'codex' ? this.codex : null);
+    if (key === 'codex' || key.startsWith('codex:')) {
+      return this.codexOf ? this.codexOf(key.startsWith('codex:') ? key.slice(6) : null) : this.codex;
+    }
+    return this.external?.get(key) || null;
   }
 
   /** `provider` is a service, `gemini:<dir>`, or `service@host` for one on the owner's other computers. */
   modelsFor(provider = this.provider()) {
     const key = String(provider || '');
-    const raw = key.includes('@') ? (this.remote?.modelsFor(key) || []) : (key !== 'claude' ? this.serviceFor(key)?.models || [] : this.models);
+    const raw = /^[^:]+@/.test(key) ? (this.remote?.modelsFor(key) || []) : (key !== 'claude' ? this.serviceFor(key)?.models || [] : this.models);
     if (/^gemini(?:[:@]|$)/.test(key)) {
       const pref = this.agyDefaultEffort?.();
       if (pref) return applyGeminiDefaultEffort(raw, pref);
@@ -154,13 +158,13 @@ export class ModelCatalog {
   }
 
   publicList(provider = this.provider()) {
-    if (String(provider).includes('@')) return { models: this.modelsFor(provider), fetchedAt: this.remote?.fetchedAt(provider) || null };
+    if (/^[^:]+@/.test(provider)) return { models: this.modelsFor(provider), fetchedAt: this.remote?.fetchedAt(provider) || null };
     return { models: this.modelsFor(provider), fetchedAt: provider !== 'claude' ? this.serviceFor(provider)?.fetchedAt : this.fetchedAt };
   }
 
   /** Starts a CLI just long enough to answer `initialize`; no model call is made. */
   refresh(provider = this.provider()) {
-    if (String(provider).includes('@')) return this.remote.refresh(provider, { force: true, manual: true }).then(() => this.publicList(provider));
+    if (/^[^:]+@/.test(provider)) return this.remote.refresh(provider, { force: true, manual: true }).then(() => this.publicList(provider));
     if (provider !== 'claude') return this.serviceFor(provider).refresh().then(() => this.publicList(provider));
     if (this.probing) return this.probing;
     this.probing = new Promise((resolve, reject) => {

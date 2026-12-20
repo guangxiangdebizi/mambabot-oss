@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { PERMISSION_MODES, runtimeId } from './runtimes.js';
+import { PERMISSION_MODES, catalogKey, runtimeId } from './runtimes.js';
 import { TaskRunLog } from './task-runs.js';
 import { SCHEDULED_TASK_TOOLS } from './scheduled-task-tools.js';
 import { TODO_TOOLS, TODO_TOOL_NAMES, todoToolCall } from './todos.js';
@@ -282,12 +282,13 @@ export class TaskScheduler {
     if (out.model !== undefined || out.effort !== undefined || out.provider !== undefined) {
       const provider = out.provider ?? existing?.provider ?? null;
       const machine = out.provider !== undefined ? out.machine ?? null : existing?.machine ?? null;
-      // The catalog key of the task's model list: its service, or `service@host` on another computer.
-      const key = provider && machine ? `${provider}@${machine}` : provider;
+      const account = out.provider !== undefined ? out.account ?? null : existing?.account ?? null;
+      const key = catalogKey({ provider, account, machine });
       let model = out.model !== undefined ? out.model : existing?.model ?? null;
       const effort = out.effort !== undefined ? out.effort : existing?.effort ?? null;
       // Another service without a model named: the old one belongs to the old service.
-      const moved = out.provider !== undefined && (out.provider !== existing?.provider || machine !== (existing?.machine ?? null));
+      const moved = out.provider !== undefined && (out.provider !== existing?.provider || machine !== (existing?.machine ?? null)
+        || (provider === 'codex' && account !== (existing?.account ?? null)));
       if (input.model === undefined && model && moved) {
         model = null;
         out.model = null;

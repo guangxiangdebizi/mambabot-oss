@@ -430,7 +430,7 @@ export class Monitor {
     this.ctlReady = null;
     this.localScript = linuxScript({
       claudeDirs: [...new Set([cfg.claudeProjectsDir || '$HOME/.claude/projects', ...(cfg.claudeAccounts || []).map((a) => a.dir && join(a.dir, 'projects')).filter(Boolean)])],
-      codexHomes: [...new Set(['$HOME/.codex', cfg.codexHome].filter(Boolean))],
+      codexHomes: [...new Set(['$HOME/.codex', cfg.codexHome, ...(cfg.codexAccounts || []).map((a) => a.dir)].filter(Boolean))],
     });
     this.remoteLinux = linuxScript();
     this.winEncoded = encodePowerShell(WINDOWS_SCRIPT);

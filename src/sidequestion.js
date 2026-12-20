@@ -141,7 +141,7 @@ export class SideQuestions {
 
   ask(conv, {
     question, anchorId, resume, cwd, model, effort, progress, provider = 'claude',
-    claudeDir = this.claudeDir(), geminiDir = this.cfg.geminiDir, codex = null, gemini = null,
+    claudeDir = this.claudeDir(), geminiDir = this.cfg.geminiDir, codexHome = this.cfg.codexHome, codex = null, gemini = null,
     history = '', sideHistory = '', allowTools = false,
   }) {
     if (this.runningFor(conv.id)) throw Object.assign(new Error('上一个旁路提问还没有回答完，可点停止或稍等'), { status: 409 });
@@ -160,7 +160,7 @@ export class SideQuestions {
       ...(progress ? ['', '主任务当前这一轮还在进行，已经完成的进度如下：', progress] : []),
       ...(sideHistory ? ['', '同一旁路面板里前序的问答记录（供连续追问参考）：', sideHistory] : []),
     ].join('\n');
-    if (provider === 'codex') return this.askCodex(conv, entry, { question, cwd, model, effort, codex, history, system, allowTools });
+    if (provider === 'codex') return this.askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, history, system, allowTools });
     if (provider === 'gemini') return this.askGemini(conv, entry, { question, cwd, model, effort, gemini, geminiDir, history, system, allowTools });
 
     const args = [
@@ -268,10 +268,10 @@ export class SideQuestions {
   }
 
   /** Codex side question: OS-enforced `read-only` sandbox allows safe inspection commands without writes. */
-  askCodex(conv, entry, { question, cwd, model, effort, codex, history, system }) {
+  askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, history, system }) {
     let streamed = '';
     let lastPush = 0;
-    const client = new CodexClient(this.cfg, { cwd, onNotification: (method, p) => {
+    const client = new CodexClient(this.cfg, { cwd, codexHome, onNotification: (method, p) => {
       if (entry.status !== 'running') return;
       if (method === 'item/agentMessage/delta') {
         streamed += p.delta;
@@ -282,7 +282,7 @@ export class SideQuestions {
         this.onUpdate?.(conv, entry, false);
       }
     } });
-    const slot = { child: client.child, entry, conv, convId: conv.id, client };
+    const slot = { child: client.child, entry, conv, convId: conv.id, client, codexHome };
     this.active.set(entry.id, slot);
     slot.timer = setTimeout(() => { this.end(conv, entry, 'error', '旁路提问超时（3 分钟）'); client.close(); }, TIMEOUT_MS);
     const params = { model: model || null, cwd, approvalPolicy: 'never', sandbox: 'read-only', developerInstructions: system, ephemeral: true };

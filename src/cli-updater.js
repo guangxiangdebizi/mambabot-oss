@@ -150,6 +150,7 @@ export class CliUpdater {
   forProvider(id) {
     const s = String(id || '');
     const t = this.targets().find((x) => x.id === s || (s.startsWith('gemini') && !s.includes('@') && !x.host && (x.tool === 'agy' || x.tool === 'gemini'))
+      || (s.startsWith('codex:') && x.id === 'codex')
       || (s.startsWith('claude') && !s.includes('@') && x.id === 'claude'));
     if (!t) return null;
     const i = this.itemOf(t);
@@ -311,7 +312,11 @@ export class CliUpdater {
   async refreshLocal(tool) {
     const again = async (svc, fn) => { if (svc?.probing) await svc.probing.catch(() => {}); return fn(); };
     if (tool === 'claude') return again(this.catalog, () => this.catalog.refresh('claude'));
-    if (tool === 'codex') return again(this.rt.codex, () => this.rt.codex.refresh());
+    if (tool === 'codex') {
+      const accounts = this.rt.visibleCodexAccounts?.() || [];
+      const svcs = accounts.length ? accounts.map((a) => this.rt.codexService(a.id)) : [this.rt.codex];
+      return Promise.all(svcs.map((svc) => again(svc, () => svc.refresh())));
+    }
     const accounts = this.rt.visibleGeminiAccounts?.() || [];
     const svcs = accounts.length ? accounts.map((a) => this.rt.geminiService(a.id)) : [this.rt.gemini];
     return Promise.all(svcs.map((svc) => again(svc, () => svc.refresh())));

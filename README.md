@@ -398,9 +398,10 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `AW_CLAUDE_ACCOUNTS` | — | 你自己在这台机器上的多个 Claude 账号，格式 `名称\|配置目录`，逗号分隔 |
 | `AW_CLAUDE_TZ` | 继承 `TZ` | 单独覆盖 Claude CLI 子进程的时区，填 `system` 则跟随宿主机 |
 | `AW_CODEX_BIN` / `AW_CODEX_HOME` | 未启用 / `~/.config/mambabot-codex` | 官方 Codex 可执行文件及其独立配置目录 |
+| `AW_CODEX_ACCOUNTS` | — | 多个 Codex 账号或 ChatGPT Team 空间目录，格式 `名称\|目录`，逗号分隔；也可在网页设置里直接添加 |
 | `AW_CLI_AUTO_UPDATE` / `AW_CLI_ROOT` | `1` / `~/.local/opt/mambabot-cli` | 自动把 CLI 更新到最新版（`0` 关闭）；MambaBot 自己保存的各版本 CLI 放在哪 |
 | `AW_NPM_REGISTRY` / `AW_NPM_MIRRORS` | 官方源 / `https://registry.npmmirror.com` | 下载 CLI 用的 npm 源；官方源连不上时依次换镜像 |
-| `AW_CODEX_EMAIL` | — | 可选：校验 Codex 当前登录的 ChatGPT 邮箱 |
+| `AW_CODEX_EMAIL` | — | 可选，校验 Codex 主目录的 ChatGPT 邮箱 |
 | `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | 未启用 / `~/.config/mambabot-antigravity` | Antigravity CLI（`agy`）或官方 `gemini` 可执行文件及其配置目录 |
 | `AW_GEMINI_ACCOUNTS` | — | 多个 Antigravity / Gemini 账号目录，格式 `名称\|目录` |
 | `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | `agy` 或 `gemini-cli`；认证 `oauth`、`env` 或 `vertex` |
@@ -441,6 +442,14 @@ ln -s ~/.claude/skills ~/.claude-2/skills
 <br>
 
 支持官方 Codex app-server 协议。先以服务用户运行 `CODEX_HOME=~/.config/mambabot-codex codex login`，通过官方 ChatGPT 授权页登录自己的账号；然后在 `site.env` 或 `~/.config/assistant-web/codex.env` 里填 `AW_CODEX_BIN` 等配置，重启服务。在设置里检查 Codex 连接，通过后在模型菜单里给对话选“Codex · ChatGPT”。MambaBot 不读取浏览器 Cookie，登录和续期由官方 Codex 管理。
+
+**多个 Codex 账号和 ChatGPT 工作空间**
+
+在模型菜单或「设置 → AI 服务与记忆」点击 **＋ 添加 Codex 空间 / 账号**。每个空间分别通过官方浏览器登录授权，同一邮箱也可以添加不同空间。远程操作时，只把浏览器显示的完整回调网址粘贴进添加窗口，请勿发到聊天里。本机浏览器可以自动完成回调。
+
+每个空间使用自己的 `CODEX_HOME`，分别展示 CLI 返回的额度。网页添加的空间默认保存在 `<AW_CODEX_HOME>-profiles/` 下。也可以在 `site.env` 中设置 `AW_CODEX_ACCOUNTS="主空间|~/.config/mambabot-codex,Team2|~/.config/mambabot-codex-2"`。`AW_CODEX_EMAIL` 只校验主目录。移除已托管的空间会删除该目录的 `auth.json`，保留配置及历史文件。
+
+切换已有对话或按已配置的自动换用顺序切换时，Codex 会新建线程。**当前分支的文字和部分附件会发送到目标空间**。请只在允许共享这些内容的空间间切换。更改默认空间只影响新对话，定时任务保留自己的绑定。
 
 **改用兼容 Responses API 的服务商**（仅服务器本机 Codex）。使用独立的 `$AW_CODEX_HOME/config.toml`，地址写到 `/responses` 之前。仅当目标接口是 `/v1/responses` 时才保留 `/v1`。
 

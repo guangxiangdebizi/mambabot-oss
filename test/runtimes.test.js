@@ -7,13 +7,14 @@ import { finalStatus, login, makeDirs, readEvents, request, startApp, textOf } f
 
 const FAKE_CODEX = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url));
 
-test('runtime ids name a service and, for Claude, an account', () => {
+test('runtime ids name a service and, for multi-account providers, an account', () => {
   assert.deepEqual(parseRuntime('codex'), { provider: 'codex', account: null });
   assert.deepEqual(parseRuntime('claude:/home/u/.claude-two'), { provider: 'claude', account: '/home/u/.claude-two' });
-  assert.equal(parseRuntime('codex:x'), null);
+  assert.deepEqual(parseRuntime('codex:/home/u/.codex-ws2'), { provider: 'codex', account: '/home/u/.codex-ws2' });
+  assert.equal(parseRuntime('opencode:x'), null);
   assert.equal(parseRuntime('openai'), null);
   assert.equal(runtimeId('claude', '/a'), 'claude:/a');
-  assert.equal(runtimeId('codex', '/a'), 'codex');
+  assert.equal(runtimeId('codex', '/a'), 'codex:/a');
 });
 
 test('Codex replies continue, fork or start their thread by branch position', () => {
@@ -25,6 +26,7 @@ test('Codex replies continue, fork or start their thread by branch position', ()
       m('a3', 'u2', { provider: 'claude', sessionId: 's' })],
   };
   assert.deepEqual(codexThreadPlan(conv, 'a2'), { mode: 'resume', threadId: 't1' });
+  assert.deepEqual(codexThreadPlan(conv, 'a2', null, '/ws-2'), { mode: 'new' });
   assert.deepEqual(codexThreadPlan(conv, 'a1'), { mode: 'fork', threadId: 't1', lastTurnId: 'turn1' });
   assert.deepEqual(codexThreadPlan(conv, 'a3'), { mode: 'new' });
   assert.deepEqual(codexThreadPlan(conv, null), { mode: 'new' });

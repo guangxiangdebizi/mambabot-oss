@@ -121,7 +121,7 @@ export function extensionsSection(section, h) {
             rows.length ? '发现配置不代表实际加载；仅标明已核验的 CLI 状态。' : '未发现配置，请检查账号。';
       info.replaceChildren(el('p', 'eco-desc', text + ' · ' + new Date(data.checkedAt).toLocaleTimeString()), action('重新检查', () => load()));
       if (data.legacyCount) info.append(el('p', 'eco-hint', '旧版停用记录未区分同名技能和服务，请在对应范围重新设置。'));
-      if (runtime.value === 'codex' && project.value) {
+      if ((runtime.value === 'codex' || runtime.value.startsWith('codex:')) && project.value) {
         extensionCatalog(catalog, { h, action, selector, target: target(), change, valid: () => serial === request });
       }
       renderList();

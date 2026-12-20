@@ -93,7 +93,7 @@ function sameLineage(msg, rt, sharedSessions) {
   const mp = msg.provider || 'claude';
   if (mp !== rt.provider) return false;
   if ((msg.machine || null) !== (rt.machine || null)) return false;
-  if (rt.provider === 'gemini') return (msg.account || null) === (rt.account || null);
+  if (rt.provider === 'gemini' || rt.provider === 'codex') return (msg.account || null) === (rt.account || null);
   if (rt.provider === 'claude' && !rt.machine && sharedSessions) {
     return sharedSessions(msg.account || null, rt.account || null);
   }
@@ -106,7 +106,7 @@ function canCompactBranch(conv, path, rt, features) {
   if (rt.provider === 'claude') return Boolean(resumePlan(conv, leafId).resume);
   if (rt.provider === 'codex') {
     const prior = path.filter((m) => m.role === 'assistant').at(-1);
-    if (!prior || prior.provider !== 'codex' || (prior.machine || null) !== (rt.machine || null)) return false;
+    if (!prior || !sameLineage(prior, rt)) return false;
     return Boolean(prior.codexThreadId && (prior.codexPersistent || prior.codexTurnId));
   }
   if (rt.provider === 'gemini') return path.some((m) => m.role === 'assistant');

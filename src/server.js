@@ -41,6 +41,7 @@ import { conversationSummary } from './conversation-view.js';
 import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createGeminiAccountRoutes } from './routes-gemini-accounts.js';
+import { createCodexAccountRoutes } from './routes-codex-accounts.js';
 import { createPanelRoutes } from './routes-panels.js';
 import { CENTER_PATH, createCenterRoutes } from './routes-center.js';
 import { MEMORY_API_PATH, MEMORY_EXTERNAL_PATH, createMemoryRoutes } from './routes-memory.js';
@@ -271,7 +272,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime,
     serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,
     sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
-    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
+    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
   });
   const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events, notifications });
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
@@ -293,11 +294,28 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
   const geminiAccountRoutes = createGeminiAccountRoutes({ cfg, rt });
+  const codexAccountRoutes = createCodexAccountRoutes({
+    cfg, rt, runs, side,
+    onRemove: async (id) => {
+      const rtId = `codex:${id}`;
+      const chain = Array.isArray(prefs.failover?.chain) ? prefs.failover.chain : null;
+      const pruned = chain?.some((e) => e?.runtime === rtId);
+      if (prefs.codexAccount === id || pruned) {
+        await setPrefs({
+          ...prefs,
+          ...(prefs.codexAccount === id ? { codexAccount: null } : {}),
+          ...(pruned ? { failover: { ...prefs.failover, chain: chain.filter((e) => e?.runtime !== rtId) } } : {}),
+        });
+      }
+    },
+  });
   const accounts = createAccountRoutes({
     cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
-    codex: rt.codex, remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
+    codex: rt.codex, codexService: rt.codexService, visibleCodexAccounts: rt.visibleCodexAccounts,
+    activeCodexAccount: rt.activeCodexAccount, codexAccountById: rt.codexAccountById,
+    remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
     getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
@@ -352,7 +370,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs: rt.prefsView(), runtimes: rt.runtimeList(), defaultRuntime: idOfRuntime(rt.defaultRuntime()),
       uiConfig: ui.get(), uiMeta: ui.meta(), lifecycle: ui.lifecycle(), version: versionService.summary(),
-      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false, geminiLogin: rt.geminiLogin.supported() },
+      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false, geminiLogin: rt.geminiLogin.supported(), codexLogin: rt.codexLogin.supported() },
     });
     if (path === '/api/models' && method === 'GET') {
       if (cfg.remoteProbe !== false) rt.remoteSvcs.refreshStale();
@@ -378,6 +396,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/account-links' && method === 'GET') return sendJson(res, 200, { links: cfg.accountLinks || [] });
     if (path === '/api/claude-accounts' && method === 'GET') return accounts.claudeAccountsApi(res);
     if (path.startsWith('/api/gemini-accounts') && await geminiAccountRoutes(req, res, path, method)) return;
+    if (path.startsWith('/api/codex-accounts') && await codexAccountRoutes(req, res, path, method)) return;
     if (path === '/api/account' && method === 'GET') return accounts.accountApi(res, url);
     if (path === '/api/account/reset-credit' && method === 'POST') return accounts.resetCredit(req, res);
     if (path === '/api/commands' && method === 'GET') return accounts.commandsApi(res, url);
@@ -499,6 +518,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       pty.shutdown();
       side.shutdown();
       server.close();
+      await Promise.all([rt.geminiLogin.stop(), rt.codexLogin.stop()]);
       await runs.shutdown();
       server.closeAllConnections();
       await Promise.all([store.flushAll(), linkStats.save(), checkpoints.flush(), usageLedger.flush()]);

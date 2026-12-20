@@ -1,11 +1,15 @@
 // Multi-provider, multi-account & remote runtime orchestration extracted from src/server.js
 // so server.js stays slim and within architectural line-count guardrails. Pure domain module
 // with zero HTTP/route imports.
+import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { GeminiService } from './gemini.js';
 import { GeminiLogin, accountLabel, baseAccounts, profilesRoot, scanProfiles } from './gemini-accounts.js';
 import { CodexService } from './codex.js';
+import {
+  AUTH_FILE, CodexLogin, baseCodexAccounts, codexAccountLabel, codexIdentity, codexProfilesRoot, insideCodexProfiles, scanCodexProfiles,
+} from './codex-accounts.js';
 import { PROVIDERS, catalogKey, idOfRuntime, machineField, parseRuntime, runtimeId } from './runtimes.js';
 import { REMOTE_FEATURES, RemoteHosts, RemoteServices, TOOL_NAME, shortVersion } from './remote-runtimes.js';
 import { AccountService } from './account.js';
@@ -36,14 +40,25 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   }
   const geminiServices = new Map(geminiAccounts.map((a) => [a.id, new GeminiService(cfg, { dir: a.dir, accountId: a.id })]));
   const gemini = geminiServices.get(null);
-  const codex = new CodexService(cfg);
+  // Codex accounts / ChatGPT Team workspaces (codex-accounts.js): primary (id null) plus AW_CODEX_ACCOUNTS
+  // and managed profiles under `<codexHome>-profiles/*`. Deduplicated by workspace account_id so one
+  // ChatGPT email can hold multiple Team workspaces side by side.
+  const codexAccounts = baseCodexAccounts(cfg, cfg.codexProvider ? [] : cfg.codexAccounts || []);
+  cfg.codexAccounts = codexAccounts;
+  for (const dir of cfg.codexBin && !cfg.codexProvider ? await scanCodexProfiles(codexProfilesRoot(cfg)) : []) {
+    if (!codexAccounts.some((a) => a.dir === dir)) codexAccounts.push({ id: dir, name: basename(dir), dir, managed: true });
+  }
+  const codexServices = new Map(codexAccounts.map((a) => [a.id, new CodexService(cfg, { dir: a.dir, accountId: a.id })]));
+  const codex = codexServices.get(null);
   const external = new Map(ACP_ADAPTERS.filter((d) => cfg.acpProviders?.includes(d.id))
     .map(({ id }) => [id, new AcpService(cfg, id)]));
   catalog.external = external;
   if (cfg.geminiBin) {
     await Promise.all(geminiAccounts.map((a) => geminiServices.get(a.id).load()));
   }
-  if (cfg.codexBin) await codex.load();
+  if (cfg.codexBin) {
+    await Promise.all(codexAccounts.map((a) => codexServices.get(a.id).load()));
+  }
 
   // Signed-in profiles. A discovered profile of a Google account already listed is hidden; the
   // primary and configured ones always stay, so chats bound to them keep resolving.
@@ -99,6 +114,88 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   const geminiDirOf = (accountId = null) => geminiService(accountId).dir;
   const geminiBrand = gemini.flavor === 'gemini-cli' ? 'Gemini CLI' : 'Antigravity';
 
+  const codexMeta = (svc) => (svc ? { accountId: svc.chatgptAccountId, email: svc.email, workspaceName: svc.workspaceName } : null);
+  const visibleCodexAccounts = () => {
+    const seen = new Set(codexAccounts.filter((a) => !a.managed).map((a) => codexIdentity(codexMeta(codexServices.get(a.id)))).filter(Boolean));
+    return codexAccounts.filter((a) => {
+      const svc = codexServices.get(a.id);
+      if (!a.primary && svc?.authState === 'logged_out') return false;
+      const key = codexIdentity(codexMeta(svc));
+      if (!a.managed || !key) return true;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+  const primaryCodex = codexAccounts[0];
+  const codexAccountById = (id) => (!id ? primaryCodex
+    : visibleCodexAccounts().find((a) => a.id === id || a.dir === id) || null);
+  const activeCodexAccount = () => codexAccountById(getPrefs().codexAccount) || primaryCodex;
+  const codexService = (accountId = null) => {
+    const account = codexAccountById(accountId);
+    return account ? codexServices.get(account.id) : null;
+  };
+  const codexLabel = (a) => codexAccountLabel(a, codexMeta(codexServices.get(a.id)));
+  const adoptingCodex = new Map();
+  function addCodexProfile(dir) {
+    if (!adoptingCodex.has(dir)) adoptingCodex.set(dir, adoptCodexProfile(dir).finally(() => adoptingCodex.delete(dir)));
+    return adoptingCodex.get(dir);
+  }
+  async function adoptCodexProfile(dir) {
+    const known = codexAccounts.find((a) => a.dir === dir);
+    if (known) {
+      const s = codexServices.get(known.id);
+      return { email: s?.email || null, workspaceName: s?.workspaceName || null, label: codexLabel(known) };
+    }
+    const svc = new CodexService(cfg, { dir, accountId: dir });
+    await svc.load();
+    if (svc.authState === 'logged_out') throw new Error('这个目录里没有 Codex 登录信息');
+    await svc.refresh().catch((err) => log.warn('Codex 新空间账号信息读取失败', err.message));
+    const key = codexIdentity(codexMeta(svc));
+    const dup = key && visibleCodexAccounts().find((a) => codexIdentity(codexMeta(codexServices.get(a.id))) === key);
+    if (dup) {
+      const ds = codexServices.get(dup.id);
+      return { duplicate: key, email: ds?.email || svc.email || null, workspaceName: ds?.workspaceName || svc.workspaceName || null, label: codexLabel(dup) };
+    }
+    const acct = { id: dir, name: basename(dir), dir, managed: true };
+    codexAccounts.push(acct);
+    codexServices.set(dir, svc);
+    svc.check().catch((err) => log.warn('Codex 新空间连接检查失败', err.message));
+    const label = codexLabel(acct);
+    log.info(`已添加 Codex 空间 ${label}${svc.email ? `（${svc.email}）` : ''}`);
+    return { email: svc.email || null, workspaceName: svc.workspaceName || null, label };
+  }
+  let lastCodexScan = 0;
+  async function rescanCodexProfiles() {
+    if (!cfg.codexBin || cfg.codexProvider || codexLogin.child || codexLogin.state.phase === 'committing' || Date.now() - lastCodexScan < 5000) return;
+    lastCodexScan = Date.now();
+    for (const dir of await scanCodexProfiles(codexProfilesRoot(cfg))) {
+      if (!codexServices.has(dir) && !codexAccounts.some((a) => a.dir === dir)) await addCodexProfile(dir).catch(() => {});
+    }
+  }
+  async function removeCodexProfile(id) {
+    const idx = codexAccounts.findIndex((a) => a.id === id && a.managed && !a.primary);
+    if (idx < 0) return false;
+    const acct = codexAccounts[idx];
+    const svc = codexServices.get(acct.id);
+    if (!insideCodexProfiles(acct.dir, codexProfilesRoot(cfg)) || svc.checking || svc.probing || svc.resetting) return false;
+    // A discovered CODEX_HOME can also contain the owner's history and local configuration.
+    // Unlink only the sign-in. Never recursively remove a directory discovered on disk.
+    codexAccounts.splice(idx, 1);
+    try {
+      await rm(join(acct.dir, AUTH_FILE), { force: true });
+    } catch (err) {
+      codexAccounts.splice(idx, 0, acct);
+      throw err;
+    }
+    codexServices.delete(acct.id);
+    if (svc.statePath) await rm(svc.statePath, { force: true }).catch(() => {});
+    log.info(`已移除 Codex 空间 ${acct.id}`);
+    return true;
+  }
+  const codexLogin = new CodexLogin(cfg, { onSignedIn: addCodexProfile, log });
+  const codexHomeOf = (accountId = null) => codexService(accountId)?.dir;
+
   const provider = () => {
     const p = getPrefs().provider;
     if (external.has(p)) return p;
@@ -107,7 +204,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   const providerService = (id = provider()) => {
     const s = String(id || '');
     if (s === 'gemini' || s.startsWith('gemini:')) return geminiService(s.startsWith('gemini:') ? s.slice(7) : null);
-    if (s === 'codex') return codex;
+    if (s === 'codex' || s.startsWith('codex:')) return codexService(s.startsWith('codex:') ? s.slice(6) : null);
     return external.get(s);
   };
   const providerName = (id = provider()) => id === 'gemini' ? geminiBrand : TOOL_NAME[id];
@@ -116,6 +213,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   catalog.gemini = gemini;
   catalog.geminiOf = (accountId) => geminiService(accountId);
   catalog.codex = codex;
+  catalog.codexOf = (accountId) => codexService(accountId);
 
   const remoteHosts = new RemoteHosts(cfg, log);
   await remoteHosts.load();
@@ -130,6 +228,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     ...configured.filter((p) => p !== 'claude' && p !== provider())
       .map((p) => providerService(p).refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message))),
     ...(cfg.geminiBin ? visibleGeminiAccounts().filter((a) => !a.primary).map((a) => geminiServices.get(a.id).refresh().catch(() => {})) : []),
+    ...(cfg.codexBin ? visibleCodexAccounts().filter((a) => !a.primary).map((a) => codexServices.get(a.id).refresh().catch(() => {})) : []),
   ]);
 
   function checkLocalServices() {
@@ -138,6 +237,8 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     for (const p of configured) {
       if (p === 'gemini') {
         for (const a of visibleGeminiAccounts()) svcs.push(['gemini', geminiServices.get(a.id)]);
+      } else if (p === 'codex') {
+        for (const a of visibleCodexAccounts()) svcs.push(['codex', codexServices.get(a.id)]);
       } else if (p !== 'claude') svcs.push([p, providerService(p)]);
     }
     for (const [p, svc] of svcs) {
@@ -201,6 +302,10 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       const a = geminiAccountById(rt.account);
       return a ? { provider: 'gemini', account: a.id } : null;
     }
+    if (rt.provider === 'codex') {
+      const a = codexAccountById(rt.account);
+      return a ? { provider: 'codex', account: a.id } : null;
+    }
     if (rt.provider !== 'claude') return { provider: rt.provider, account: null };
     if (!claudeAccounts.length) return { provider: 'claude', account: null };
     const a = rt.account ? accountById(rt.account) : activeAccount();
@@ -212,11 +317,13 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     const remote = prefs.remoteRuntime && resolveRuntime(prefs.remoteRuntime);
     if (remote) return remote;
     const p = provider();
-    const account = p === 'claude' ? activeAccount()?.id ?? null : (p === 'gemini' ? activeGeminiAccount()?.id ?? null : null);
+    const account = p === 'claude' ? activeAccount()?.id ?? null
+      : p === 'gemini' ? activeGeminiAccount()?.id ?? null
+        : p === 'codex' ? activeCodexAccount()?.id ?? null : null;
     return { provider: p, account };
   };
 
-  const serviceOf = (key) => (String(key).includes('@') ? remoteSvcs.service(key) : providerService(key));
+  const serviceOf = (key) => (/^[^:]+@/.test(key) ? remoteSvcs.service(key) : providerService(key));
   const featuresOf = (rt) => {
     const base = (rt?.machine ? REMOTE_FEATURES[rt.provider] : FEATURES[rt?.provider]) || FEATURES.claude;
     if (!rt) return base;
@@ -232,7 +339,8 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
 
   const defaultSel = (p) => {
     const prefs = getPrefs();
-    const saved = p === provider() ? { model: prefs.model, effort: prefs.effort, serviceTier: prefs.serviceTier || null } : prefs.providerModels?.[p];
+    const prefKey = String(p).startsWith('codex:') ? 'codex' : p;
+    const saved = prefKey === provider() ? { model: prefs.model, effort: prefs.effort, serviceTier: prefs.serviceTier || null } : prefs.providerModels?.[prefKey];
     const list = catalog.modelsFor(p);
     const m = saved?.model ? catalog.find(saved.model, p) : null;
     if (m) {
@@ -277,7 +385,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       const rt = resolveRuntime(runtimeId(st.provider, st.account, st.machine));
       if (rt) return rt;
       // Keep the binding even when an optional provider was disabled after a restart.
-      if (acpAdapter(st.provider) || !PROVIDERS.includes(st.provider)) {
+      if (st.provider === 'codex' || acpAdapter(st.provider) || !PROVIDERS.includes(st.provider)) {
         return { provider: st.provider, account: st.account ?? null, ...machineField(st) };
       }
       if ((st.provider === 'claude' || st.provider === 'gemini') && !st.machine) {
@@ -310,7 +418,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       return a ? { available: a.state === 'ready' || a.state === 'unknown', message: a.message } : { available: true, message: '' };
     };
     const entry = (p, account, name, detail, short = '') => {
-      const key = p === 'gemini' && account ? `gemini:${account}` : p;
+      const key = (p === 'gemini' || p === 'codex') && account ? `${p}:${account}` : p;
       return {
         id: runtimeId(p, account), provider: p, account, name, ...(short ? { short } : {}), detail, ...status(key),
         features: featuresOf({ provider: p, account }),
@@ -325,7 +433,18 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       ))
       : [entry('claude', null, 'Claude', claudeAccountLabel(null))];
     if (configured.includes('codex')) {
-      list.push(entry('codex', null, 'Codex · ' + (cfg.codexProvider || 'ChatGPT'), [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · ')));
+      const visCodex = visibleCodexAccounts();
+      for (const a of visCodex) {
+        const svc = codexServices.get(a.id) || codex;
+        const label = codexLabel(a);
+        const multi = visCodex.length > 1;
+        const singleName = cfg.codexProvider ? `Codex · ${cfg.codexProvider}` : (svc.workspaceName ? `Codex · ${svc.workspaceName}` : 'Codex · ChatGPT');
+        const detail = [svc.email, svc.plan].filter(Boolean).join(' · ');
+        list.push(entry(
+          'codex', a.id, multi ? `Codex · ${label}` : singleName, detail,
+          multi ? `Codex ${label}` : (svc.workspaceName ? `Codex ${svc.workspaceName}` : ''),
+        ));
+      }
     }
     if (configured.includes('gemini')) {
       const visGem = visibleGeminiAccounts();
@@ -377,7 +496,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
       configured.push(p);
       configured.sort((a, b) => PROVIDERS.indexOf(a) - PROVIDERS.indexOf(b));
     }
-    const svcs = p === 'gemini' ? [...geminiServices.values()] : [providerService(p)].filter(Boolean);
+    const svcs = p === 'gemini' ? [...geminiServices.values()] : p === 'codex' ? [...codexServices.values()] : [providerService(p)].filter(Boolean);
     await Promise.all(svcs.map((s) => s.load()));
     svcs.forEach((s) => s.refresh().catch((err) => log.warn(`${p} 模型列表读取失败`, err.message)));
     checkLocalServices();
@@ -386,7 +505,9 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   return {
     adopt, configured, listsReady, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
     geminiLogin, rescanGeminiProfiles, geminiLabel: (a) => accountLabel(a, geminiServices.get(a.id)?.email),
-    geminiDirOf, codex, remoteHosts, remoteSvcs, checkLocalServices, refreshClaudeAccountsLazy, visibleClaudeAccounts,
+    geminiDirOf, codex, codexService, visibleCodexAccounts, activeCodexAccount, codexAccountById, codexLogin,
+    rescanCodexProfiles, removeCodexProfile, codexLabel, codexHomeOf, remoteHosts, remoteSvcs, checkLocalServices,
+    refreshClaudeAccountsLazy, visibleClaudeAccounts,
     activeAccount, accountById, accountService, accountServices, claudeAccountLabel, dirOf, claudeDir,
     provider, providerService, providerName, resolveRuntime, defaultRuntime, serviceOf, featuresOf,
     defaultSel, prefsView, sharedSessions, runtimeOf, providerOfTask, runtimeList, cliVersions,

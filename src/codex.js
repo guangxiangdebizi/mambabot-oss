@@ -1,12 +1,14 @@
 import { spawn } from 'node:child_process';
 import { isSafeTaskTool } from './task-tool-policy.js';
 import { codexUsage, consumeCodexReset } from './codex-resets.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { readCodexAuthMeta } from './codex-accounts.js';
 import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
 import { APP_VERSION } from './version.js';
 import { carryOver } from './handoff.js';
+import { runtimeId } from './runtimes.js';
 import { pathTo } from './store.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { buildContextMeter, createMeterEmitter, extractCodexLastTokens } from './context-meter.js';
@@ -30,9 +32,9 @@ const TURN_START = new Set(['turn/start', 'thread/compact/start']);
 export const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*required|token.*expired|401/i;
 
 export class CodexClient {
-  constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null,
+  constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, codexHome = cfg.codexHome, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null,
     runId, start = null, child = null, onBytes = () => true, extensionPlan = null } = {}) {
-    this.child = child || this.launch(cfg, { cwd, servers, permissionMode, runId, start, extensionPlan });
+    this.child = child || this.launch(cfg, { cwd, codexHome, servers, permissionMode, runId, start, extensionPlan });
     this.onNotification = onNotification; this.onRequest = onRequest;
     this.pending = new Map(); this.serverRequests = new Set(); this.serial = 0; this.stderr = '';
     this.startId = null;
@@ -48,10 +50,10 @@ export class CodexClient {
       onTooLong: () => { this.fail(new Error('Codex 协议消息过大')); this.close(); },
     });
   }
-  launch(cfg, { cwd, servers, permissionMode, runId, start, extensionPlan }) {
+  launch(cfg, { cwd, codexHome, servers, permissionMode, runId, start, extensionPlan }) {
     const mcp = cfg.codexSpawn && codexMcpConfig(servers, permissionMode, { merge: true });
     if (mcp) return cfg.codexSpawn(cfg.codexBin, [...mcp.args, 'app-server', '--stdio'], { remoteCwd: cwd, stdio: ['pipe', 'pipe', 'pipe'], runId, autoAck: false, setEnv: mcp.env });
-    const { env, args } = codexProcessConfig(cfg, servers, permissionMode, extensionPlan);
+    const { env, args } = codexProcessConfig(cfg, servers, permissionMode, extensionPlan, { codexHome });
     return start ? start(cfg.codexBin, args, { cwd, env }) : spawn(cfg.codexBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }));
   }
   onLine(line) {
@@ -150,22 +152,53 @@ export class CodexClient {
 }
 
 export class CodexService {
-  constructor(cfg) {
-    this.cfg = cfg; this.models = []; this.commandsList = []; this.collaborationModes = [];
+  constructor(cfg, { dir = cfg.codexHome, accountId = null } = {}) {
+    this.cfg = cfg; this.dir = dir; this.accountId = accountId;
+    this.models = []; this.commandsList = []; this.collaborationModes = [];
     this.remote = Boolean(cfg.codexSpawn);
     this.custom = !this.remote && cfg.codexProvider;
-    this.statePath = this.remote || this.custom ? null : join(cfg.configDir, 'codex-state.json');
+    const suffix = accountId ? `-${createHash('sha1').update(String(accountId)).digest('hex').slice(0, 10)}` : '';
+    this.statePath = this.remote || this.custom ? null : join(cfg.configDir, `codex-state${suffix}.json`);
     this.availability = { state: 'unknown', message: '尚未检查 Codex 连接', checkedAt: null };
+    this.authState = 'unknown';
+    this.detectedEmail = ''; this.planType = ''; this.workspaceName = ''; this.chatgptAccountId = '';
   }
+  get email() { return this.account?.email || this.detectedEmail || (!this.accountId ? this.cfg.codexEmail : '') || ''; }
+  get plan() { return this.account?.plan || this.planType || ''; }
   commands() { return this.commandsList || []; }
+  async readAccount() {
+    if (this.remote || this.custom) { this.authState = 'ready'; return; }
+    const meta = await readCodexAuthMeta(this.dir);
+    if (meta.email) this.detectedEmail = meta.email;
+    if (meta.plan) this.planType = meta.plan;
+    if (meta.accountId) this.chatgptAccountId = meta.accountId;
+    if (meta.workspaceName) this.workspaceName = meta.workspaceName;
+    this.authState = meta.hasAuth ? 'ready' : 'logged_out';
+  }
   async load() {
+    await this.readAccount();
     if (!this.statePath) return;
     const saved = await readJson(this.statePath, null);
-    if (saved && ['ready', 'authentication_required', 'error'].includes(saved.state)) this.availability = saved;
+    if (saved?.meta?.accountId && this.chatgptAccountId && saved.meta.accountId !== this.chatgptAccountId) return;
+    if (saved && ['ready', 'authentication_required', 'error'].includes(saved.state)) {
+      this.availability = { state: saved.state, message: saved.message, checkedAt: saved.checkedAt || null };
+    }
+    if (saved?.meta) {
+      if (!this.workspaceName && saved.meta.workspaceName) this.workspaceName = saved.meta.workspaceName;
+      if (!this.detectedEmail && saved.meta.email) this.detectedEmail = saved.meta.email;
+      if (!this.planType && saved.meta.plan) this.planType = saved.meta.plan;
+      if (!this.chatgptAccountId && saved.meta.accountId) this.chatgptAccountId = saved.meta.accountId;
+    }
+  }
+  async saveState() {
+    if (!this.statePath) return;
+    const meta = (this.workspaceName || this.detectedEmail || this.chatgptAccountId)
+      ? { workspaceName: this.workspaceName, email: this.detectedEmail, plan: this.planType, accountId: this.chatgptAccountId } : null;
+    await writeJsonAtomic(this.statePath, meta ? { ...this.availability, meta } : this.availability);
   }
   async setAvailability(state, message) {
     this.availability = { state, message, checkedAt: new Date().toISOString() };
-    if (this.statePath) await writeJsonAtomic(this.statePath, this.availability);
+    await this.saveState();
     return this.availability;
   }
   noteFailure(error) {
@@ -182,14 +215,27 @@ export class CodexService {
       client.request('collaborationMode/list', {}).catch(() => null),
     ]);
     if (!this.custom && account.account?.type !== 'chatgpt') throw new Error('Codex 需要登录指定的 ChatGPT 订阅账号');
-    if (!this.remote && this.cfg.codexEmail && account?.account?.email?.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
+    if (!this.remote && !this.accountId && this.cfg.codexEmail && account?.account?.email?.toLowerCase() !== this.cfg.codexEmail.toLowerCase()) throw new Error('Codex 登录账号与配置的 ChatGPT 账号不一致');
     this.models = codexModels(models.data);
     if (!this.models.length) throw new Error('Codex 没有返回可用模型');
     this.defaultModel = models.data.find((m) => m.isDefault)?.model || this.models[0].value;
     this.commandsList = codexCommands(skills);
     this.collaborationModes = Array.isArray(collab?.data) ? collab.data : [];
+    const workspaceName = account?.account?.workspaceName || this.workspaceName || '';
+    const chatgptAccountId = account?.workspaceRouting?.chatgptAccountId || usage?.accountId || this.chatgptAccountId || '';
+    if (!this.custom) {
+      const prevMeta = `${this.workspaceName}|${this.detectedEmail}|${this.planType}|${this.chatgptAccountId}`;
+      this.detectedEmail = account.account.email || this.detectedEmail;
+      this.planType = account.account.planType || this.planType;
+      this.workspaceName = workspaceName;
+      this.chatgptAccountId = chatgptAccountId;
+      this.authState = 'ready';
+      if (this.statePath && prevMeta !== `${this.workspaceName}|${this.detectedEmail}|${this.planType}|${this.chatgptAccountId}`) {
+        this.saveState().catch(() => {});
+      }
+    }
     this.account = this.custom ? { email: '', plan: this.defaultModel, provider: this.custom }
-      : { email: account.account.email, plan: account.account.planType, provider: 'ChatGPT / Codex' };
+      : { email: account.account.email, plan: account.account.planType, ...(workspaceName ? { workspaceName, organization: workspaceName } : {}), ...(chatgptAccountId ? { accountId: chatgptAccountId } : {}), provider: 'ChatGPT / Codex' };
     this.usage = codexUsage(usage, this.account.email); this.fetchedAt = new Date().toISOString();
     this.version = client.info?.userAgent?.match(/^[^/\s]+\/(\d+\.\d+\.\d+[^\s]*)/)?.[1] || null;
   }
@@ -199,9 +245,9 @@ export class CodexService {
     this.resetting = true;
     let client;
     try {
-      client = new CodexClient(this.cfg);
+      client = new CodexClient(this.cfg, { codexHome: this.dir });
       await client.open();
-      const outcome = await consumeCodexReset(client, request, this.remote ? '' : this.cfg.codexEmail);
+      const outcome = await consumeCodexReset(client, request, this.remote || this.accountId ? '' : this.cfg.codexEmail);
       if (outcome === 'reset' || outcome === 'alreadyRedeemed') {
         this.heldUntil = 0;
         if (this.remote && this.availability.state === 'error') await this.setAvailability('unknown', '额度已重置，等待重新检查');
@@ -216,7 +262,7 @@ export class CodexService {
   }
   refresh() {
     if (this.probing) return this.probing;
-    this.probing = (async () => { const client = new CodexClient(this.cfg); try { await client.open(); await this.read(client); } finally { await client.close(); } })().finally(() => { this.probing = null; });
+    this.probing = (async () => { const client = new CodexClient(this.cfg, { codexHome: this.dir }); try { await client.open(); await this.read(client); } finally { await client.close(); } })().finally(() => { this.probing = null; });
     return this.probing;
   }
   async get({ force = false } = {}) { if (force || !this.account || Date.now() - Date.parse(this.fetchedAt) > 60000) await this.refresh(); return { account: this.account, usage: this.usage, version: this.version, fetchedAt: this.fetchedAt }; }
@@ -232,7 +278,7 @@ export class CodexService {
       let text = '';
       let client;
       try {
-        client = new CodexClient(this.cfg, { onNotification: (method, params) => { if (method === 'item/agentMessage/delta') text += params.delta; } });
+        client = new CodexClient(this.cfg, { codexHome: this.dir, onNotification: (method, params) => { if (method === 'item/agentMessage/delta') text += params.delta; } });
         await client.open(); await this.read(client);
         const checked = await client.startThread({ model: this.defaultModel, cwd: this.cfg.claudeCwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true });
         if (this.custom && (checked.modelProvider !== this.custom || checked.model !== this.defaultModel)) throw new Error('服务商或模型不匹配');
@@ -253,8 +299,12 @@ export class CodexRunner {
     const input = codexInput(content);
     const remote = opts.remote || null;
     message.provider = 'codex';
+    if (opts.account && !remote) message.account = opts.account;
     if (remote) message.machine = remote.host;
     const run = this.newRun({ id: opts.runId || randomUUID(), conv, msg: message, cwd: remote ? remote.cwd : opts.cwd || manager.cfg.claudeCwd, remote });
+    run.account = opts.account ?? null;
+    run.codexHome = opts.codexHome || manager.cfg.codexHome;
+    run.codexService = opts.codexService || null;
     run.effort = opts.effort || null;
     run.serviceTier = opts.serviceTier || null;
     this.follow(run, this.execute(run, input, opts));
@@ -271,7 +321,7 @@ export class CodexRunner {
     const { manager } = this; const { remote } = run;
     work.catch((error) => {
       if (run.detached) return;
-      if (!run.stopRequested && !run.terminated && AUTH_ERROR.test(error.message)) (remote ? remote.service : manager.catalog?.codex)?.noteFailure(error).catch(() => {});
+      if (!run.stopRequested && !run.terminated && AUTH_ERROR.test(error.message)) (remote ? remote.service : run.codexService || manager.catalog?.codex)?.noteFailure(error).catch(() => {});
       const why = remote && (remote.explain?.(run.client?.stderr || run.stderr, run.client?.child?.exitCode) || null);
       if (!run.finished) { run.translator.result = { subtype: 'error', is_error: true, result: why || error.message }; manager.finish(run, 1); }
     }).finally(() => { if (!run.detached) run.client?.close(); });
@@ -279,7 +329,7 @@ export class CodexRunner {
   connect(run, opts) {
     const { manager } = this;
     const cfg = run.remote ? { ...manager.cfg, codexSpawn: run.remote.spawn, codexExplain: run.remote.explain } : manager.cfg;
-    const client = new CodexClient(cfg, { cwd: run.cwd, ...opts, runId: run.id, onBytes: followOutput(manager, run),
+    const client = new CodexClient(cfg, { cwd: run.cwd, codexHome: run.codexHome || cfg.codexHome, ...opts, runId: run.id, onBytes: followOutput(manager, run),
       start: manager.localHost && ((bin, args, o) => manager.localHost.spawn(bin, args, { ...o, id: run.id, autoAck: false })),
       onNotification: (method, params) => this.update(run, method, params), onRequest: (method, params, id) => this.permission(run, method, params, id) });
     run.client = client; run.child = client.child; manager.watchLink(run);
@@ -290,7 +340,7 @@ export class CodexRunner {
     const manager = this.manager;
     const registry = !run.remote && manager.extensions;
     const targetProject = opts.project ? { ...opts.project, dir: run.cwd } : null;
-    const extensionPlan = registry ? await registry.codexPlan(targetProject, run.id) : null;
+    const extensionPlan = registry ? await registry.codexPlan(targetProject, run.id, run.account) : null;
     run.extensionProject = opts.project?.id || null;
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const client = this.connect(run, { servers: opts.mcpServers || [], permissionMode: opts.permissionMode, extensionPlan });
@@ -298,7 +348,7 @@ export class CodexRunner {
     if (registry) await registry.verify(client, run.cwd, extensionPlan);
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const user = run.conv.messages.find((m) => m.id === run.msg.parentId);
-    const plan = opts.thread || codexThreadPlan(run.conv, user?.parentId, run.remote?.host || null);
+    const plan = opts.thread || codexThreadPlan(run.conv, user?.parentId, run.remote?.host || null, run.account);
     const prior = pathTo(run.conv, user?.parentId).filter((m) => m.role === 'assistant').at(-1);
     const priorTier = prior?.requested?.serviceTier || null;
     const tierParam = run.serviceTier ? { serviceTier: run.serviceTier } : (priorTier ? { serviceTier: null } : {});
@@ -334,7 +384,7 @@ export class CodexRunner {
       run.compacting = true;
       turn = client.compact();
     } else {
-      const carried = continued ? null : await carryOver(run.conv, user?.parentId, { uploads: manager.uploads, header: '以下是当前分支的可见文字历史：', to: { provider: 'codex', machine: run.remote?.host || null }, toName: this.name });
+      const carried = continued ? null : await carryOver(run.conv, user?.parentId, { uploads: manager.uploads, header: '以下是当前分支的可见文字历史：', to: { provider: 'codex', account: run.account ?? null, machine: run.remote?.host || null }, toName: this.name });
       if (carried?.part) run.translator.pushPart(carried.part);
       turn = this.turn(run, carried ? [...codexInput(carried.blocks), ...input] : input);
     }
@@ -375,9 +425,9 @@ export class CodexRunner {
       approvals: [...run.approvals].map(([id, { index, requestId, method, params }]) => ({ id, index, requestId, method, params })),
     };
   }
-  rejoin(run, { client: was, approvals, toolIndex, items, textByItem, compactIndex, steered = [], serviceTier = null, steerUnsupported = false, ...state }, child) {
+  rejoin(run, { client: was, approvals, toolIndex, items, textByItem, compactIndex, steered = [], serviceTier = null, steerUnsupported = false, ...state }, child, { service = null } = {}) {
     Object.assign(run, state, {
-      serviceTier, steerUnsupported,
+      serviceTier, steerUnsupported, codexService: service, account: run.msg?.account ?? null,
       toolIndex: new Map(toolIndex), items: new Map(items), textByItem: new Map(textByItem), compactIndex: new Map(compactIndex),
     });
     const client = this.connect(run, { child });
@@ -459,7 +509,7 @@ export class CodexRunner {
           const result = !completed ? 'running' : item.status === 'declined' ? 'declined'
             : item.error || item.result?.isError || item.status === 'failed' ? 'error'
               : item.status === 'completed' ? 'done' : 'unknown';
-          part.extension = { name: item.server, projectId: run.extensionProject || null, runtime: run.remote ? `codex@${run.remote.host}` : 'codex', result };
+          part.extension = { name: item.server, projectId: run.extensionProject || null, runtime: runtimeId('codex', run.account, run.remote?.host), result };
           if (completed) this.manager.extensions?.recordCall(part.extension);
         }
         part.detail = clip(safeJson(item.arguments || item.changes || item.action || {}));

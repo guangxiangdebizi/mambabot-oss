@@ -170,3 +170,16 @@ test('isolated real Codex reads back the launch override without changing global
     } finally { client.close(); }
   }
 });
+
+test('Codex workspaces keep separate MCP overrides on the same project', async t => {
+  const { cfg, reg, project, target } = await fixture(t);
+  const dir = join(cfg.claudeCwd, 'other-codex');
+  await mkdir(dir);
+  await writeFile(join(dir, 'config.toml'), '[mcp_servers.sample]\ncommand="echo"\n');
+  cfg.codexAccounts = [{ id: dir, dir }];
+  const second = { ...target, runtime: { id: 'codex:' + dir, provider: 'codex', account: dir } };
+  const item = (await reg.discover(second)).mcpServers.find(s => s.name === 'sample');
+  await reg.setEnabled(item.id, false, second);
+  assert.deepEqual((await reg.codexPlan(project, 'second', dir)).disabled, ['sample']);
+  assert.deepEqual((await reg.codexPlan(project, 'first')).disabled, []);
+});

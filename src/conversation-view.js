@@ -227,9 +227,9 @@ export async function buildConversationStatus(conv, {
   let plan = resumePlan(conv, leaf?.id ?? null);
   let precision = 'stream';
   if (rt.provider === 'codex') {
-    context = lastReply?.provider === 'codex' && (lastReply.machine || null) === (rt.machine || null) ? codexContext(lastReply) : null;
+    context = lastReply?.provider === 'codex' && (lastReply.machine || null) === (rt.machine || null) && (lastReply.account || null) === (rt.account || null) ? codexContext(lastReply) : null;
     if (!context) contextError = '这个分支还没有 Codex 回复，发出一条消息后会显示';
-    plan = { ok: true, resume: codexThreadPlan(conv, leaf?.id ?? null, rt.machine || null).mode !== 'new' ? {} : null };
+    plan = { ok: true, resume: codexThreadPlan(conv, leaf?.id ?? null, rt.machine || null, rt.account || null).mode !== 'new' ? {} : null };
   } else if (rt.provider === 'gemini' && geminiContextOf) {
     const last = [...path].reverse().find((m) => m.role === 'assistant' && m.provider === 'gemini' && (m.machine || null) === (rt.machine || null) && m.geminiContext);
     context = last ? geminiContextOf(last) : null;

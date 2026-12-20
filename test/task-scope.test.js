@@ -21,6 +21,7 @@ test('workspace runs, API and MCP agree across move, conversation refile, rename
   const a = (await api('POST', '/api/projects', { name: 'A' }, 201)).project;
   const b = (await api('POST', '/api/projects', { name: 'B' }, 201)).project;
   const mcp = app.taskMcp;
+  await app.catalog.probing; // The task model is validated against the first CLI model list.
   const global = (await mcp.call('create_scheduled_task', base)).created;
   const { id } = (await mcp.call('create_scheduled_task', { ...base, projectId: a.id })).created;
   const path = '/api/tasks/' + id;

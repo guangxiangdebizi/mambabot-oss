@@ -27,7 +27,7 @@ export function createChatRoutes({
   contextProbe, side, shares, runTools, linkStats, events, projectConfig = null, memoryMeta = null,
   getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
-  dirOf, geminiDirOf = () => cfg.geminiDir, cwdOf, geminiContextOf = null, geminiPlanOf = null, meterOf = null,
+  dirOf, geminiDirOf = () => cfg.geminiDir, codexHomeOf = () => cfg.codexHome, cwdOf, geminiContextOf = null, geminiPlanOf = null, meterOf = null,
 }) {
   const sends = new Idempotency({ onRepeat: () => linkStats.note('repeat') });
 
@@ -194,6 +194,7 @@ export function createChatRoutes({
       const before = { leafId: conv.leafId, settings: conv.settings };
       const count = conv.messages.length;
       try {
+        if (selectedProvider === 'codex' && sel.account && !resolveRuntime(idOfRuntime(sel))) throw new HttpError(409, '原 Codex 空间已不可用，请重新选择');
         if (!sel.machine && switchingCli(selectedProvider)) throw new HttpError(409, '服务版本切换中，请稍后重试');
         if (runs.isRunning(conv.id) || store.get(conv.id) !== conv || (expectedLeaf !== undefined && expectedLeaf !== (conv.leafId ?? null))
           || (expectedProjectId !== undefined && (conv.projectId ?? null) !== expectedProjectId)
@@ -236,6 +237,8 @@ export function createChatRoutes({
       claudeDir: selectedProvider === 'claude' ? dirOf(sel.account ?? null) : undefined,
       geminiDir: selectedProvider === 'gemini' ? geminiDirOf(sel.account ?? null) : undefined,
       geminiService: selectedProvider === 'gemini' ? serviceOf(catalogKey(sel)) : undefined,
+      codexHome: selectedProvider === 'codex' ? codexHomeOf(sel.account ?? null) : undefined,
+      codexService: selectedProvider === 'codex' ? serviceOf(catalogKey(sel)) : undefined,
       compact,
     });
     if (scheduledTaskId) run.scheduledTaskId = scheduledTaskId;
@@ -252,7 +255,7 @@ export function createChatRoutes({
     if (compact) {
       if (!featuresOf(sel).compact) throw new HttpError(400, `${providerName(sel.provider)} 暂不支持手动上下文压缩`);
       const has = sel.provider === 'codex'
-        ? codexThreadPlan(conv, parentId, sel.machine || null).mode !== 'new'
+        ? codexThreadPlan(conv, parentId, sel.machine || null, sel.account || null).mode !== 'new'
         : sel.provider === 'gemini'
           ? Boolean(lastReply(conv, parentId))
           : Boolean(plan.resume);
@@ -351,7 +354,7 @@ export function createChatRoutes({
   const steer = createSteerRoutes({
     store, catalog, uploads, runs, projects, side, sends,
     getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
-    dirOf, geminiDirOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
+    dirOf, geminiDirOf, codexHomeOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
   });
 
   function regeneratedBefore(conv, clientId) {

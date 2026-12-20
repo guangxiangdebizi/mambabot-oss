@@ -1,7 +1,98 @@
+import http from 'node:http';
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
+
+const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+function fakeAuthRecord({ email, plan = 'team', accountId = '', workspaceName = '' }) {
+  const idToken = `${b64url({ alg: 'none' })}.${b64url({ email, 'https://api.openai.com/auth': { chatgpt_account_id: accountId, chatgpt_plan_type: plan } })}.sig`;
+  return {
+    auth_mode: 'chatgpt',
+    OPENAI_API_KEY: null,
+    workspace_name: workspaceName,
+    tokens: { id_token: idToken, access_token: idToken, refresh_token: `rt-${Date.now()}-${Math.random()}`, account_id: accountId },
+  };
+}
+
+// Simulated `codex login` loopback OAuth server for multi-workspace sign-in tests.
+if (process.argv.includes('login')) {
+  const home = process.env.CODEX_HOME || '/tmp';
+  const expectedState = process.env.FAKE_CODEX_LOGIN_STATE || `st-${process.pid}-${Date.now()}`;
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    // Codex 0.179 writes auth.json, redirects, then waits for the success page before exiting.
+    if (req.url === '/success' && existsSync(join(home, 'auth.json'))) {
+      res.writeHead(200); res.end('ok');
+      server.close(() => process.exit(0));
+      return;
+    }
+    if (u.pathname !== '/auth/callback') { res.writeHead(404); res.end('not found'); return; }
+    const code = u.searchParams.get('code') || '';
+    const state = u.searchParams.get('state') || '';
+    if (!code || code === 'bad' || state !== expectedState) {
+      res.writeHead(400); res.end('invalid callback');
+      server.close(() => process.exit(1));
+      return;
+    }
+    const rec = fakeAuthRecord({
+      email: process.env.FAKE_CODEX_LOGIN_EMAIL || 'team@example.test',
+      plan: process.env.FAKE_CODEX_LOGIN_PLAN || 'team',
+      accountId: process.env.FAKE_CODEX_LOGIN_ACCOUNT_ID || 'acct-new',
+      workspaceName: process.env.FAKE_CODEX_LOGIN_WORKSPACE || 'TeamNew',
+    });
+    writeFileSync(join(home, 'auth.json'), JSON.stringify(rec));
+    if (code.startsWith('redirect-')) {
+      const location = `http://127.0.0.1:${server.address().port}/success?example=ignored`;
+      res.writeHead(302, { Location: location }); res.end();
+      return;
+    }
+    res.writeHead(200); res.end('ok');
+    process.stdout.write('Successfully logged in\n');
+    server.close(() => process.exit(0));
+  });
+  server.listen(0, '127.0.0.1', () => {
+    const { port } = server.address();
+    const redirect = encodeURIComponent(`http://127.0.0.1:${port}/auth/callback`);
+    const url = `https://auth.openai.com/oauth/authorize?response_type=code&client_id=test&redirect_uri=${redirect}&state=${expectedState}&scope=openid+profile+email`;
+    process.stdout.write(`Starting local login server on http://127.0.0.1:${port}.\n`);
+    if (process.env.FAKE_CODEX_SPLIT_URL === '1') {
+      const mid = Math.floor(url.length / 2);
+      process.stdout.write(url.slice(0, mid));
+      setTimeout(() => process.stdout.write(`${url.slice(mid)}\n`), 60);
+    } else {
+      process.stdout.write(`\n${url}\n\n`);
+    }
+  });
+  process.on('SIGTERM', () => server.close(() => process.exit(1)));
+  await new Promise(() => {});
+}
+
+function readLocalAuth() {
+  const home = process.env.CODEX_HOME || '/tmp';
+  if (existsSync(join(home, 'fake-codex-fail-auth'))) return null;
+  const p = join(home, 'auth.json');
+  if (!existsSync(p)) return { email: 'codex@example.test', plan: 'plus', accountId: '', workspaceName: '' };
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8'));
+    const toks = raw.tokens || {};
+    let claims = {};
+    if (typeof toks.id_token === 'string' && toks.id_token.split('.').length === 3) {
+      claims = JSON.parse(Buffer.from(toks.id_token.split('.')[1], 'base64url').toString('utf8'));
+    }
+    const auth = claims['https://api.openai.com/auth'] || {};
+    const wsMarker = join(home, 'fake-codex-workspace-name');
+    const wsFromFile = existsSync(wsMarker) ? readFileSync(wsMarker, 'utf8').trim() : '';
+    return {
+      email: claims.email || raw.email || 'codex@example.test',
+      plan: auth.chatgpt_plan_type || raw.plan || 'plus',
+      accountId: toks.account_id || auth.chatgpt_account_id || raw.account_id || '',
+      workspaceName: raw.workspace_name || raw.workspaceName || wsFromFile,
+    };
+  } catch {
+    return { email: 'codex@example.test', plan: 'plus', accountId: '', workspaceName: '' };
+  }
+}
 
 // MCP servers given as `-c mcp_servers.<name>={ … }` (a remote run's), header values in env vars.
 const mcpServers = {};
@@ -54,14 +145,23 @@ input.on('line', line => {
   switch (message.method) {
     case 'initialize': return reply(message.id, { userAgent: 'codex/0.169.0' });
     case 'initialized': return;
-    case 'account/read': return reply(message.id, { account: process.argv.includes('--logged-out') ? null : { type: 'chatgpt', email: 'codex@example.test', planType: 'plus' }, requiresOpenaiAuth: true });
+    case 'account/read': {
+      const local = process.argv.includes('--logged-out') ? null : readLocalAuth();
+      if (!local) return reply(message.id, { account: null, requiresOpenaiAuth: true });
+      return reply(message.id, {
+        account: { type: 'chatgpt', email: local.email, planType: local.plan, ...(local.workspaceName ? { workspaceName: local.workspaceName } : {}) },
+        requiresOpenaiAuth: true,
+        ...(local.accountId ? { workspaceRouting: { chatgptAccountId: local.accountId, backendOrigin: 'https://chatgpt.com', accountRoutingOverride: 'NO_CONSTRAINT' } } : {}),
+      });
+    }
     case 'account/rateLimits/read': {
       const resets = join(process.env.CODEX_HOME || '/tmp', 'fake-reset.json');
       if (existsSync(resets)) return reply(message.id, JSON.parse(readFileSync(resets, 'utf8')));
       // fake-codex-usage.json in CODEX_HOME: the primary limit to report (quota warnings).
       const usageFile = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-usage.json');
       const primary = existsSync(usageFile) ? JSON.parse(readFileSync(usageFile, 'utf8')) : { usedPercent: 12, resetsAt: 1900000000 };
-      return reply(message.id, { rateLimits: { primary, credits: { hasCredits: false } } });
+      const local = readLocalAuth();
+      return reply(message.id, { rateLimits: { primary, credits: { hasCredits: false } }, ...(local?.accountId ? { accountId: local.accountId } : {}) });
     }
     case 'account/rateLimitResetCredit/consume': {
       const resets = join(process.env.CODEX_HOME || '/tmp', 'fake-reset.json');
@@ -144,7 +244,13 @@ input.on('line', line => {
       }
       if (text === 'expired') return finish('', 'failed', { message: '401 token expired, not logged in' });
       if (text.includes('show-history')) return finish(`FIRST:${message.params.input[0].text}`);
-      if (text.includes('codex-limit')) return finish('', 'failed', { message: "You've hit your usage limit. Upgrade to Pro or try again in 3 days." });
+      if (text.includes('codex-limit')) {
+        const marker = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-limit');
+        if (!existsSync(join(process.env.CODEX_HOME || '/tmp', 'fake-codex-no-limit')) || existsSync(marker)) {
+          return finish('', 'failed', { message: "You've hit your usage limit. Upgrade to Pro or try again in 3 days." });
+        }
+        return finish(`CODEX_OK:${readLocalAuth()?.workspaceName || 'primary'}`);
+      }
       if (isMcpPrompt(text)) { mcpPrompt(text, mcpServers).then(t => finish(t)); return; }
       if (['permission', 'deny', 'mcp permission', 'mcp form', 'mcp form deny', 'mcp form safe', 'question'].includes(text)) {
         const id = 7000 + serial;

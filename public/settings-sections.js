@@ -2,6 +2,7 @@
 // Each section lazy-loads ONLY its own API when its Settings category is selected.
 import { icon } from './icons.js';
 import { openGeminiLogin } from './gemini-login.js';
+import { openCodexLogin } from './codex-login.js';
 import { invalidateUsage } from './usage.js';
 import { el } from './dom.js';
 import { whenInZone as when } from './tasks.js';
@@ -242,6 +243,93 @@ export function providersSection(section, h, nav = null) {
           sec.append(add);
         }
         sec.append(el('p', 'sheet-muted', '检查连接会发送一次简短的模型请求。已有对话和定时任务保持各自原账号。'));
+        frag.append(sec);
+      }
+    } catch { /* ignore */ }
+
+    try {
+      const { accounts, login } = await h.api('/api/codex-accounts');
+      if (accounts?.length >= 2 || (accounts?.length && login?.supported)) {
+        const sec = section(accounts.length >= 2 ? '新对话默认的 Codex 空间 / 账号' : 'Codex 空间 / 账号');
+        const group = el('div', 'perm-list');
+        group.setAttribute('role', 'radiogroup');
+        group.setAttribute('aria-label', '新对话默认的 Codex 空间或账号');
+        for (const a of accounts) {
+          const opt = el('label', 'perm-opt');
+          const r = el('input');
+          r.type = 'radio'; r.name = 'codex-account'; r.value = a.id; r.checked = a.active;
+          const text = el('span', 'perm-text');
+          const desc = [a.email, a.plan].filter(Boolean).join(' · ') || '尚未读取账号';
+          text.append(el('span', 'perm-label', a.name), el('span', 'perm-desc', desc));
+          opt.append(r, text);
+          r.addEventListener('change', async () => {
+            if (!r.checked) return;
+            group.querySelectorAll('input').forEach((x) => { x.disabled = true; });
+            try {
+              await h.api('/api/prefs', { method: 'PUT', body: { codexAccount: a.id } });
+              await h.reloadModels?.();
+              h.toast?.(`新的 Codex 对话将默认使用“${a.name}”`);
+              load();
+            } catch (err) {
+              if (err.status !== 401) h.toast?.(err.message);
+              group.querySelectorAll('input').forEach((x) => { x.disabled = false; });
+              const cur = accounts.find((x) => x.active);
+              if (cur) group.querySelector(`input[value="${CSS.escape(cur.id)}"]`).checked = true;
+            }
+          });
+          const item = el('div', 'set-radio-item');
+          item.append(opt);
+          if (a.availability) {
+            const meta = el('div', 'set-radio-meta');
+            const { message, checkedAt } = a.availability;
+            const status = el('span', 'sheet-muted', checkedAt ? `${message} · ${when(checkedAt)}` : message);
+            status.setAttribute('role', 'status');
+            const acts = el('div', 'set-radio-acts');
+            const check = linkBtn('检查连接', 'link-btn', async () => {
+              check.disabled = true; check.textContent = '检查中…';
+              try {
+                await h.api('/api/providers/codex/check', { method: 'POST', body: { force: true, account: a.id } });
+                await h.reloadModels?.(); await load();
+              } catch (err) {
+                check.disabled = false; check.textContent = '检查连接';
+                if (err.status !== 401) h.toast?.(err.message);
+              }
+            });
+            check.setAttribute('aria-label', `检查 ${a.name} 连接`);
+            acts.append(check);
+            if (login?.supported && a.canRenew) {
+              acts.append(linkBtn('重新登录', 'link-btn', () => openCodexLogin({
+                api: h.api, target: a, reloadModels: async () => {
+                  invalidateUsage(a.id ? `codex:${a.id}` : 'codex');
+                  await h.reloadModels?.(); await load();
+                },
+              })));
+            }
+            if (a.managed && !a.primary) {
+              acts.append(linkBtn('移除', 'link-btn', async () => {
+                const ok = await h.confirmAction?.(`移除 Codex 空间「${a.name}」？`, '将删除本机保存的登录凭据，保留本地历史。绑定此空间的对话和定时任务需要重新选择空间。', '移除', true);
+                if (!ok) return;
+                try {
+                  await h.api('/api/codex-accounts/remove', { method: 'POST', body: { account: a.id } });
+                  invalidateUsage(`codex:${a.id}`);
+                  await h.reloadModels?.(); await load();
+                  h.toast?.(`已移除“${a.name}”`);
+                } catch (err) { if (err.status !== 401) h.toast?.(err.message); }
+              }));
+            }
+            meta.append(status, acts);
+            item.append(meta);
+          }
+          group.append(item);
+        }
+        sec.append(group);
+        if (login?.supported) {
+          const add = el('button', 'btn btn-ghost', '＋ 添加 Codex 空间 / 账号');
+          add.type = 'button';
+          add.addEventListener('click', () => openCodexLogin({ api: h.api, reloadModels: async () => { await h.reloadModels?.(); load(); } }));
+          sec.append(add);
+        }
+        sec.append(el('p', 'sheet-muted', '同一个 ChatGPT 账号的多个 Team 空间可分别添加并一键切换，也可配置「额度用完时自动换用」。切换后，当前分支的文字和部分附件会随下一条消息发送到新空间。'));
         frag.append(sec);
       }
     } catch { /* ignore */ }

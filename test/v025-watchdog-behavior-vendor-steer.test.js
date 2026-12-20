@@ -84,6 +84,7 @@ test('Pillar 1: Scheduled tasks default to 3600s hard cap + 600s stall timeout a
     const cookie = await login(ctx.port, ctx.password);
     const api = (method, p, body) => request(ctx.port, method, p, { cookie, body });
 
+    await ctx.app.catalog.probing;
     const created = await api('POST', '/api/tasks', { name: '长跑日报', prompt: '汇总今日进展', cron: '0 9 * * *' });
     assert.equal(created.status, 201, created.text);
     const id = created.json.task.id;
@@ -208,6 +209,8 @@ test('Pillars 3 & 4: Dynamic Fast mode (Claude/Codex/ACP), unified /api/commands
     const cookie = await login(ctx.port, ctx.password);
     const api = (method, p, body) => request(ctx.port, method, p, { cookie, body });
 
+    // The server accepts requests while the three CLI probes are still in flight.
+    await Promise.all([ctx.app.catalog.probing, ctx.app.catalog.codex.probing, ctx.app.catalog.gemini.probing]);
     // 1. Models report schema-driven serviceTiers + liveSteer features dynamically
     const modelsRes = await api('GET', '/api/models');
     assert.equal(modelsRes.status, 200);

@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { acpConfig } from './acp-adapters.js';
 import { join } from 'node:path';
-import { parseClaudeAccounts, parseGeminiAccounts } from './claude-accounts.js';
+import { parseClaudeAccounts, parseCodexAccounts, parseGeminiAccounts } from './claude-accounts.js';
 import { parseDisplayNumber } from './browser-display.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -59,6 +59,8 @@ export function loadConfig(overrides = {}) {
     codexBin: env.AW_CODEX_BIN || '',
     codexPrefixArgs: [],
     codexHome: env.AW_CODEX_HOME || join(home, '.config/mambabot-codex'),
+    codexProfilesDir: env.AW_CODEX_PROFILES_DIR || '', // empty: `<codexHome>-profiles`
+    codexAccounts: parseCodexAccounts(env.AW_CODEX_ACCOUNTS, home),
     codexEmail: env.AW_CODEX_EMAIL || '',
     codexProvider: env.AW_CODEX_PROVIDER || '',
     codexProviderModel: env.AW_CODEX_PROVIDER_MODEL || '',

@@ -19,7 +19,7 @@ export function roots(cfg, runtime) {
   return {
     claude: claude || join(home, '.claude'),
     user: join(claude || home, '.claude.json'),
-    codex: cfg.codexHome || join(home, '.codex'),
+    codex: accountDir(cfg.codexAccounts) || cfg.codexHome || join(home, '.codex'),
     gemini: accountDir(cfg.geminiAccounts) || cfg.geminiDir || join(home, '.config', 'mambabot-antigravity'),
     home,
   };

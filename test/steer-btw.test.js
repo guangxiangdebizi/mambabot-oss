@@ -47,6 +47,11 @@ test('steer interrupts a running reply and immediately dispatches queued follow-
   const convId = created.json.conversation.id;
   const firstMsgId = created.json.assistantMessage.id;
 
+  // Wait for streaming before interrupting. Before init, Claude has no session to resume
+  // and the fixture would see the previous "slow" prompt again in the carried history.
+  await readEvents(ctx.port, `/api/conversations/${convId}/events?run=${created.json.run.id}&after=0`,
+    cookie, (ev) => ev.type === 'text' ? 'close' : undefined);
+
   // Queue a follow-up while the slow reply is streaming
   const fRes = await post(`/api/conversations/${convId}/followups`, { text: 'echo 立刻回答新问题' });
   assert.equal(fRes.status, 201, fRes.text);

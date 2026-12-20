@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { realpath, stat } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { profilesRoot } from './gemini-accounts.js';
+import { codexProfilesRoot } from './codex-accounts.js';
 import { resolveUserPath, within } from './path-resolve.js';
 
 export { within };
@@ -26,6 +27,7 @@ export class FileAccessError extends Error {
 export function hostDeniedDirs(cfg) {
   const home = homedir();
   const geminiDirs = (cfg.geminiAccounts || []).map((a) => a.dir).filter((d) => typeof d === 'string' && d);
+  const codexDirs = (cfg.codexAccounts || []).map((a) => a.dir).filter((d) => typeof d === 'string' && d);
   return [...new Set([
     cfg.configDir, cfg.dataDir, cfg.geminiDir, cfg.codexHome, join(home, '.codex'), join(home, '.gemini'), join(home, '.ssh'), join(home, '.claude'), join(home, '.config', 'gh'),
     join(home, '.config', 'gcloud'), join(home, '.mozilla'), join(home, '.config', 'google-chrome'), join(home, '.config', 'chromium'),
@@ -33,7 +35,9 @@ export function hostDeniedDirs(cfg) {
     ...(cfg.browserProfile ? [cfg.browserProfile] : []),
     ...(cfg.claudeAccounts || []).map((a) => a.dir).filter(Boolean),
     ...(cfg.geminiDir || cfg.geminiProfilesDir ? [profilesRoot(cfg)] : []),
+    ...(cfg.codexHome || cfg.codexProfilesDir ? [codexProfilesRoot(cfg)] : []),
     ...geminiDirs,
+    ...codexDirs,
     '/proc', '/sys', '/dev', '/run', '/boot', '/root', '/etc/ssh',
   ].filter((d) => typeof d === 'string' && d))];
 }
@@ -56,7 +60,8 @@ export class HostFiles {
   /** Antigravity profiles can be added while running (gemini-accounts.js): re-derive the lists. */
   sync() {
     const dirs = (this.cfg.geminiAccounts || []).map((a) => a.dir).filter((d) => typeof d === 'string' && d);
-    const sig = dirs.join('\0');
+    const codexDirs = (this.cfg.codexAccounts || []).map((a) => a.dir).filter((d) => typeof d === 'string' && d);
+    const sig = [...dirs, '', ...codexDirs].join('\0');
     if (sig === this.syncedSig) return;
     this.syncedSig = sig;
     this.denied = hostDeniedDirs(this.cfg);

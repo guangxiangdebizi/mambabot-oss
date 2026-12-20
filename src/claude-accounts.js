@@ -37,6 +37,10 @@ export function parseGeminiAccounts(value, home) {
   return parseAccountDirs(value, home);
 }
 
+export function parseCodexAccounts(value, home) {
+  return parseAccountDirs(value, home);
+}
+
 /**
  * Environment for a Claude CLI child. `dir` undefined leaves the server's own environment
  * alone (no accounts configured); null selects the default directory.

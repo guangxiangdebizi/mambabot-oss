@@ -57,11 +57,12 @@ export function codexPermissions(mode = 'manual', { noSandbox = false } = {}) {
 }
 
 /** How a Codex reply continues its branch (resume newest, fork older, or start new thread). */
-export function codexThreadPlan(conv, parentId, machine = null) {
+export function codexThreadPlan(conv, parentId, machine = null, account = null) {
   const prior = pathTo(conv, parentId).filter((m) => m.role === 'assistant').at(-1);
   if (prior?.provider !== 'codex' || !prior.codexPersistent || !prior.codexThreadId) return { mode: 'new' };
   if (prior.status && prior.status !== 'done') return { mode: 'new' };
   if ((prior.machine || null) !== (machine || null)) return { mode: 'new' };
+  if ((prior.account || null) !== (account || null)) return { mode: 'new' };
   if (conv.tips?.[`codex:${prior.codexThreadId}`] === prior.id) return { mode: 'resume', threadId: prior.codexThreadId };
   if (prior.codexTurnId) return { mode: 'fork', threadId: prior.codexThreadId, lastTurnId: prior.codexTurnId };
   return { mode: 'new' };

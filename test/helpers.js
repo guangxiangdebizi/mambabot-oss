@@ -25,7 +25,7 @@ export async function startApp(dirs, overrides = {}) {
     host: '127.0.0.1', port: 0, configDir: dirs.configDir, dataDir: dirs.dataDir, claudeCwd: dirs.claudeCwd,
     claudeBin: process.execPath, claudePrefixArgs: [FAKE], stopGraceMs: 300, browserEnabled: false,
     autoCheckServices: false, versionCheckEnabled: false,
-    geminiBin: '', codexBin: '', claudeAccounts: [], geminiAccounts: [],
+    geminiBin: '', codexBin: '', codexHome: join(dirs.root, 'codex'), codexProfilesDir: '', claudeAccounts: [], geminiAccounts: [], codexAccounts: [],
     plannerUrl: '', plannerTokenFile: '', localPlanner: false, monitorExclude: [], monitorHosts: [], accountLinks: [],
     ...overrides,
   });

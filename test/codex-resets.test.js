@@ -32,7 +32,7 @@ test('server rechecks account, card and count; retries use one key and timeouts 
   let outcome = 'reset';
   const mock = { async request(method, params) {
     calls.push(method);
-    if (method === 'account/read') return { account: { type: 'chatgpt', email } };
+    if (method === 'account/read') return { account: { type: 'chatgpt', email }, workspaceRouting: { chatgptAccountId: 'team-1' } };
     if (method === 'account/rateLimits/read') return raw;
     assert.equal(method, 'account/rateLimitResetCredit/consume');
     assert.equal(params.creditId, card.id);
@@ -41,6 +41,7 @@ test('server rechecks account, card and count; retries use one key and timeouts 
     return { outcome };
   } };
   assert.equal(await consumeCodexReset(mock, { ...args, email: 'different@example.test' }), 'accountChanged');
+  assert.equal(await consumeCodexReset(mock, { ...args, accountId: 'team-2' }), 'accountChanged');
   assert.equal(await consumeCodexReset(mock, { ...args, left: 2 }), 'changed');
   assert.equal(await consumeCodexReset(mock, { ...args, ref: 'other' }), 'changed');
   assert.equal(keys.size, 0);

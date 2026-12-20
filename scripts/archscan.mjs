@@ -31,6 +31,7 @@ const HTTP_LAYER = new Set([
   'src/routes-chat-selection.js',
   'src/routes-chat-extra.js',
   'src/routes-cli.js',
+  'src/routes-codex-accounts.js',
   'src/routes-ecosystem.js',
   'src/routes-fileops.js',
   'src/routes-gemini-accounts.js',

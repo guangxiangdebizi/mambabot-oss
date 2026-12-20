@@ -1,4 +1,5 @@
 import { readdir, lstat } from 'node:fs/promises';
+import { parseRuntime, runtimeId } from './runtimes.js';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import {
@@ -123,8 +124,9 @@ export class ExtensionRegistry extends ProjectSkills {
   installed(scope) { return this.state.imports.filter(row => row.scope === scope); }
 
   recordCall({ runtime, projectId, name, result }) {
-    if (result === 'running' || !/^codex(?:@[\w.-]+)?$/.test(runtime) || !/^[\w.-]{1,100}$/.test(name)) return;
-    const target = { id: runtime, machine: runtime.split('@')[1], provider: 'codex' };
+    const rt = parseRuntime(runtime);
+    if (result === 'running' || rt?.provider !== 'codex' || !/^[\w.-]{1,100}$/.test(name)) return;
+    const target = { id: runtime, ...rt };
     const scope = scopeFor(this.cfg, target, { id: projectId });
     const calls = this.history.get(scope) || new Map();
     calls.set(name, { result, at: new Date().toISOString() });
@@ -192,7 +194,7 @@ export class ExtensionRegistry extends ProjectSkills {
   }
 
   async preview({ runtime, project, source }, candidate) {
-    if (runtime.id !== 'codex' || runtime.machine || !project || project.remote) fail('仅支持服务器上的 Codex 工作空间');
+    if (runtime.provider !== 'codex' || runtime.machine || !project || project.remote) fail('仅支持服务器上的 Codex 工作空间');
     const scope = scopeFor(this.cfg, runtime, project);
     const local = await scanLocal(this.cfg, runtime, project, { serversOnly: !candidate.bundle });
     let entry, spec, problem;
@@ -239,29 +241,30 @@ export class ExtensionRegistry extends ProjectSkills {
       const item = state.imports.find(row => row.scope === scope && row.id === id);
       if (!item || item.version !== version || digest(item) !== revision || confirm !== true) fail('请刷新后重新确认', 409);
       if (rollback && !item.previous) fail('没有上个版本');
-      if (rollback && item.kind === 'mcp') await this.serverSpec(item.previous, project);
+      if (rollback && item.kind === 'mcp') await this.serverSpec(item.previous, project, runtime);
       state.imports = state.imports.filter(row => row.id !== id);
       if (rollback) state.imports.push(item.previous);
       return { id, rollback: !!rollback };
     });
   }
 
-  async serverSpec(row, project) {
+  async serverSpec(row, project, runtime) {
     const sources = (this.cfg.claudeAccounts?.length ? this.cfg.claudeAccounts : [{ id: null }])
       .map(a => ({ provider: 'claude', id: a.id ? 'claude:' + a.id : 'claude', account: a.id }));
     const source = sources.find(rt => scopeFor(this.cfg, rt, null) === row.sourceKey);
     if (!source) fail('工作空间扩展来源已变更，请重新预览');
-    const check = await this.preview({ runtime: CODEX, project, source }, row);
+    const check = await this.preview({ runtime, project, source }, row);
     if (check.problem || check.entry.version !== row.version) fail('工作空间扩展已变化，请在设置中重新预览或移除');
     return check.spec;
   }
 
-  async codexPlan(project, runId) {
-    const scope = scopeFor(this.cfg, CODEX, project);
+  async codexPlan(project, runId, account = null) {
+    const runtime = { id: runtimeId('codex', account), provider: 'codex', account };
+    const scope = scopeFor(this.cfg, runtime, project);
     const current = this.state;
     const names = items => (items || []).filter(item => item.scope === scope).map(item => item.name);
     const wanted = names(current.disabled), restored = names(current.restore);
-    const entries = wanted.length || restored.length ? (await scanLocal(this.cfg, CODEX, project, { serversOnly: true })).mcpServers : [];
+    const entries = wanted.length || restored.length ? (await scanLocal(this.cfg, runtime, project, { serversOnly: true })).mcpServers : [];
     const known = entries.filter(row => row.source === 'config.toml').map(row => row.name);
     const disabled = wanted.filter(name => known.includes(name));
     if (disabled.some(name => entries.filter(row => row.name === name).length > 1)) {
@@ -269,7 +272,7 @@ export class ExtensionRegistry extends ProjectSkills {
     }
     const additions = {};
     const servers = this.installed(scope).filter(row => row.kind === 'mcp');
-    for (const row of servers) additions[row.name] = await this.serverSpec(row, project);
+    for (const row of servers) additions[row.name] = await this.serverSpec(row, project, runtime);
     if (this.state !== current) fail('扩展设置已变更，请重试');
     this.bindRun(runId, scope);
     return { scope, disabled, additions, restored: restored.filter(name => known.includes(name)), current };

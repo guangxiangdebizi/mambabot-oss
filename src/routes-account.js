@@ -13,7 +13,8 @@ export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|vers
 export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
-  codex, remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null,
+  codex, codexService = () => codex, visibleCodexAccounts = () => [], activeCodexAccount = () => null, codexAccountById = () => null,
+  remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null,
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -86,6 +87,7 @@ export function createAccountRoutes({
         body.provider = rt.provider;
         if (rt.provider === 'claude' && rt.account) body.claudeAccount = rt.account;
         if (rt.provider === 'gemini') body.geminiAccount = rt.account ?? '';
+        if (rt.provider === 'codex') body.codexAccount = rt.account ?? '';
       }
     }
     if (body.geminiAccount !== undefined) {
@@ -94,9 +96,18 @@ export function createAccountRoutes({
       if ((next.geminiAccount ?? null) !== target.id) log.info(`新对话默认 Google 账号改为「${target.name}」`);
       next.geminiAccount = target.id;
     }
+    if (body.codexAccount !== undefined) {
+      const target = codexAccountById(body.codexAccount);
+      if (!target) throw new HttpError(400, '没有这个 Codex 空间或账号');
+      const label = codexService(target.id)?.workspaceName || target.name;
+      if ((next.codexAccount ?? null) !== target.id) log.info(`新对话默认 Codex 空间改为「${label}」`);
+      next.codexAccount = target.id;
+    }
     if (body.provider !== undefined && body.provider !== provider()) {
       if (!configured.includes(body.provider)) throw new HttpError(400, '没有配置这个 AI 服务');
-      const targetService = providerService(body.provider);
+      const targetKey = body.provider === 'gemini' && next.geminiAccount ? `gemini:${next.geminiAccount}`
+        : body.provider === 'codex' && next.codexAccount ? `codex:${next.codexAccount}` : body.provider;
+      const targetService = providerService(targetKey);
       if (targetService) {
         const state = targetService.availability.state === 'ready' ? targetService.availability : await targetService.check();
         if (state.state !== 'ready') throw new HttpError(409, state.message);
@@ -106,9 +117,9 @@ export function createAccountRoutes({
       next.providerModels = { ...(prefs.providerModels || {}), [old]: { model: prefs.model, effort: prefs.effort, ...(prefs.serviceTier ? { serviceTier: prefs.serviceTier } : {}) } };
       next.provider = body.provider;
       const saved = next.providerModels[body.provider];
-      const choice = saved?.model ? catalog.find(saved.model, body.provider) : null;
+      const choice = saved?.model ? catalog.find(saved.model, targetKey) : null;
       next.model = choice?.value || targetService?.defaultModel || 'default';
-      const activeInfo = choice || catalog.find(next.model, body.provider);
+      const activeInfo = choice || catalog.find(next.model, targetKey);
       const savedEff = saved?.effort || choice?.inferredEffort || null;
       next.effort = choice?.efforts.includes(savedEff) ? savedEff : (activeInfo?.defaultEffort || targetService?.defaultEffort || null);
       const restoredTier = saved?.serviceTier && choice ? resolveServiceTier(choice, saved.serviceTier)?.id || null : (choice?.defaultServiceTier || null);
@@ -116,7 +127,8 @@ export function createAccountRoutes({
     }
     if (body.model !== undefined || body.serviceTier !== undefined) {
       const effProv = next.provider || 'claude';
-      const catKey = effProv === 'gemini' && next.geminiAccount ? `gemini:${next.geminiAccount}` : effProv;
+      const catKey = effProv === 'gemini' && next.geminiAccount ? `gemini:${next.geminiAccount}`
+        : effProv === 'codex' && next.codexAccount ? `codex:${next.codexAccount}` : effProv;
       const rawModel = body.model !== undefined ? String(body.model || '') : String(next.model || 'default');
       const rawEffort = body.effort !== undefined ? (body.effort ? String(body.effort) : null) : (body.model !== undefined ? null : (next.effort || null));
       const rawTier = body.serviceTier !== undefined ? (body.serviceTier ? String(body.serviceTier) : null) : null;
@@ -256,16 +268,24 @@ export function createAccountRoutes({
     const remote = def.machine ? idOfRuntime(def) : null;
     const local = (id) => !remote && provider() === id;
     const claudeLabel = claudeAccountLabel(null);
+    const aggAvailability = (list, fallback) => {
+      if (list.length <= 1) return fallback;
+      const unavailable = list.filter((a) => !['ready', 'unknown'].includes(a.state)).length;
+      const unknown = list.filter((a) => a.state === 'unknown').length;
+      const summary = [unavailable && `${unavailable} 个账号不可用`, unknown && `${unknown} 个未检查`].filter(Boolean).join('，');
+      return {
+        state: unavailable ? (unavailable === list.length ? 'error' : 'partial') : (unknown ? 'unknown' : 'ready'),
+        message: summary || `${list.length} 个账号均已通过检查`,
+      };
+    };
     const google = activeGeminiAccount();
     const gemSvc = geminiService(google?.id ?? null);
     const checks = cfg.geminiBin ? visibleGeminiAccounts().map((a) => geminiService(a.id).availability) : [];
-    const unavailable = checks.filter((a) => !['ready', 'unknown'].includes(a.state)).length;
-    const unknown = checks.filter((a) => a.state === 'unknown').length;
-    const summary = [unavailable && `${unavailable} 个账号不可用`, unknown && `${unknown} 个未检查`].filter(Boolean).join('，');
-    const availability = checks.length > 1 ? {
-      state: unavailable ? (unavailable === checks.length ? 'error' : 'partial') : (unknown ? 'unknown' : 'ready'),
-      message: summary || `${checks.length} 个账号均已通过检查`,
-    } : gemSvc.availability;
+    const availability = aggAvailability(checks, gemSvc.availability);
+    const activeCodex = activeCodexAccount();
+    const codexSvc = codexService(activeCodex?.id ?? null);
+    const codexChecks = cfg.codexBin ? visibleCodexAccounts().map((a) => codexService(a.id).availability) : [];
+    const codexAvailability = aggAvailability(codexChecks, codexSvc.availability);
     return sendJson(res, 200, {
       active: remote || provider(),
       providers: [
@@ -276,8 +296,10 @@ export function createAccountRoutes({
           webUrl: `https://gemini.google.com/app${gemSvc.email ? `?authuser=${encodeURIComponent(gemSvc.email)}` : ''}`, webLabel: '打开 Gemini 网页',
         }] : []),
         ...(cfg.codexBin ? [{
-          id: 'codex', name: 'Codex · ' + (cfg.codexProvider || 'ChatGPT'), email: [codex.account?.email || cfg.codexEmail, codex.account?.plan].filter(Boolean).join(' · '),
-          active: local('codex'), availability: codex.availability, ...(!cfg.codexProvider && { webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT' }),
+          id: 'codex', name: 'Codex · ' + (cfg.codexProvider || 'ChatGPT'),
+          email: [codexSvc.workspaceName, codexSvc.email, codexSvc.plan].filter(Boolean).join(' · '),
+          active: local('codex'), availability: codexAvailability, account: activeCodex?.id ?? '', multi: codexChecks.length > 1,
+          ...(!cfg.codexProvider && { webUrl: 'https://chatgpt.com/', webLabel: '打开 ChatGPT' }),
           cli: clis?.forProvider('codex') || null,
         }] : []),
         ...configured.filter(acpAdapter).map((id) => ({
@@ -307,7 +329,10 @@ export function createAccountRoutes({
     }
     if (id !== 'codex') throw new HttpError(404, '没有配置这个 AI 服务');
     if (!cfg.codexBin) throw new HttpError(400, '尚未配置 Codex');
-    return sendJson(res, 200, { availability: await codex.check({ force }) });
+    const target = body?.account === undefined ? activeCodexAccount()
+      : typeof body.account === 'string' && codexAccountById(body.account);
+    if (!target) throw new HttpError(400, '无效的 Codex 空间或账号');
+    return sendJson(res, 200, { account: target.id ?? '', availability: await codexService(target.id).check({ force }) });
   }
 
   async function acpDiagnostics(req, res) {
@@ -352,7 +377,10 @@ export function createAccountRoutes({
         const svc = geminiService(rt.account);
         return sendJson(res, 200, { ...(await svc.get({ force })), provider: 'gemini', geminiAccount: rt.account, runtime: runtimeId('gemini', rt.account) });
       }
-      if (rt.provider === 'codex') return sendJson(res, 200, { ...(await codex.get({ force })), provider: 'codex', runtime: 'codex' });
+      if (rt.provider === 'codex') {
+        const svc = codexService(rt.account);
+        return sendJson(res, 200, { ...(await svc.get({ force })), provider: 'codex', codexAccount: rt.account, runtime: runtimeId('codex', rt.account) });
+      }
       if (acpAdapter(rt.provider)) return sendJson(res, 200, { ...(await providerService(rt.provider).get({ force })), provider: rt.provider, runtime: rt.provider });
       const { account: acct, version, usage, fetchedAt } = await accountService(rt.account).get({ force });
       return sendJson(res, 200, { account: acct, version, usage, fetchedAt, provider: 'claude', claudeAccount: rt.account, runtime: runtimeId('claude', rt.account) });
@@ -366,7 +394,7 @@ export function createAccountRoutes({
     const rt = typeof body?.runtime === 'string' && resolveRuntime(body.runtime);
     if (body?.confirm !== true || rt?.provider !== 'codex' || idOfRuntime(rt) !== body.runtime
       || typeof body.email !== 'string' || !/^[a-f0-9]{64}$/.test(body.ref || '')) throw new HttpError(400, '请重新确认目标账号和重置卡');
-    const svc = rt.machine ? remoteSvcs.service(catalogKey(rt)) : codex;
+    const svc = rt.machine ? remoteSvcs.service(catalogKey(rt)) : codexService(rt.account);
     if (!svc?.resetCredit) throw new HttpError(409, '该运行环境不支持重置卡');
     try {
       const outcome = await svc.resetCredit(body);

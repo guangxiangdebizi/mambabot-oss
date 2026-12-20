@@ -50,11 +50,13 @@ function attemptKey(email, credit) {
   return [h.slice(0, 8), h.slice(8, 12), '8' + h.slice(13, 16), 'a' + h.slice(17, 20), h.slice(20, 32)].join('-');
 }
 
-export async function consumeCodexReset(client, { email, ref, left }, configuredEmail = '') {
-  const { account } = await client.request('account/read');
+export async function consumeCodexReset(client, { email, accountId, ref, left }, configuredEmail = '') {
+  const { account, workspaceRouting } = await client.request('account/read');
   if (!email || account?.type !== 'chatgpt' || account.email !== email
     || (configuredEmail && email.toLowerCase() !== configuredEmail.toLowerCase())) return 'accountChanged';
   const before = await client.request('account/rateLimits/read');
+  const workspaceId = workspaceRouting?.chatgptAccountId || before?.accountId;
+  if (accountId && workspaceId !== accountId) return 'accountChanged';
   const summary = before?.rateLimitResetCredits;
   if (summary?.availableCount === 0) return 'noCredit';
   if (!ref || !granted(left) || left !== summary?.availableCount || !Array.isArray(summary?.credits)) return 'changed';

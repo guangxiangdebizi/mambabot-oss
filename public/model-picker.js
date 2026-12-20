@@ -11,6 +11,7 @@ import { getCachedUsageGlance, onUsageCacheChange, prefetchGlances } from './usa
 import { PERM_LABEL, PERM_SHORT, setWidgetState } from './widget-registry.js';
 import { setContextMeter } from './context-meter.js';
 import { openGeminiLogin } from './gemini-login.js';
+import { openCodexLogin } from './codex-login.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -55,7 +56,7 @@ export function nearestEffort(effort, supported) {
 export const runtimeIdOf = (st) => {
   if (!st?.provider) return null;
   if (st.machine) return `${st.provider}@${st.machine}`;
-  return (st.provider === 'claude' || st.provider === 'gemini') && st.account ? `${st.provider}:${st.account}` : st.provider;
+  return (st.provider === 'claude' || st.provider === 'codex' || st.provider === 'gemini') && st.account ? `${st.provider}:${st.account}` : st.provider;
 };
 export const machineOf = (rt) => (rt?.machine ? { machine: rt.machine } : {});
 export const runtimeInfo = (id) => h.state.runtimes.find((r) => r.id === id) || null;
@@ -63,6 +64,8 @@ export const runtimeInfo = (id) => h.state.runtimes.find((r) => r.id === id) || 
 export function currentRuntime() {
   const { state } = h;
   const id = state.conv ? runtimeIdOf(state.conv.settings) : state.draftSel?.runtime;
+  // A removed workspace must never send the next turn to the default account.
+  if (state.conv && id?.startsWith('codex:')) return id;
   return runtimeInfo(id) ? id : (runtimeInfo(state.defaultRuntime) ? state.defaultRuntime : state.runtimes[0]?.id || null);
 }
 
@@ -237,7 +240,9 @@ export function renderModelPop() {
     b.append(text, check);
     return b;
   };
-  ui.runtimeBox.hidden = state.runtimes.length < 2;
+  const canAddGemini = Boolean(state.serverFeatures?.geminiLogin && state.runtimes.some((r) => r.provider === 'gemini' && !r.machine));
+  const canAddCodex = Boolean(state.serverFeatures?.codexLogin && state.runtimes.some((r) => r.provider === 'codex' && !r.machine));
+  ui.runtimeBox.hidden = state.runtimes.length < 2 && !canAddGemini && !canAddCodex;
   if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available).map((r) => r.id));
   ui.runtimeList.replaceChildren(...state.runtimes.map((r) => {
     const b = el('button', 'model-opt');
@@ -248,7 +253,7 @@ export function renderModelPop() {
     b.disabled = !r.available && r.id !== sel.runtime;
     const text = el('span', 'model-opt-text');
     text.append(el('span', 'model-opt-name', r.name));
-    const desc = !r.available ? [r.provider === 'gemini' && r.detail, r.message].filter(Boolean).join(' · ') : r.detail;
+    const desc = !r.available ? [(r.provider === 'gemini' || r.provider === 'codex') && r.detail, r.message].filter(Boolean).join(' · ') : r.detail;
     // How much of the plan is left, where the owner picks a service (read lazily, see usage.js).
     const glance = r.available ? getCachedUsageGlance(r.id) : null;
     if (desc || glance) {
@@ -262,7 +267,7 @@ export function renderModelPop() {
     return b;
   }));
   // Another Google account is added right here (gemini-login.js), no config or restart.
-  if (state.serverFeatures?.geminiLogin && state.runtimes.some((r) => r.provider === 'gemini' && !r.machine)) {
+  if (canAddGemini) {
     const add = el('button', 'model-opt model-opt-add');
     add.type = 'button';
     add.append(icon('plus', 18), el('span', 'model-opt-name', '添加 Antigravity 账号'));
@@ -273,10 +278,25 @@ export function renderModelPop() {
     });
     ui.runtimeList.append(add);
   }
+  if (canAddCodex) {
+    const add = el('button', 'model-opt model-opt-add');
+    add.type = 'button';
+    add.append(icon('plus', 18), el('span', 'model-opt-name', '添加 Codex 空间 / 账号'));
+    add.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closePopsRef?.();
+      openCodexLogin({ api: h.api, reloadModels: loadModels });
+    });
+    ui.runtimeList.append(add);
+  }
 
   ui.runtimeNote.replaceChildren();
   if (state.conv) {
-    ui.runtimeNote.append(document.createTextNode('只改这个对话（下一条回复起生效），不会改动其他对话或新对话默认。'));
+    ui.runtimeNote.append(document.createTextNode(!runtimeInfo(sel.runtime)
+      ? '原空间已不可用，请重新选择服务。'
+      : canAddCodex && sel.rt?.provider === 'codex'
+        ? '只改当前对话。切换后，下一条消息会将当前分支的文字和部分附件发给新空间。'
+        : '只改这个对话（下一条回复起生效），不会改动其他对话或新对话默认。'));
     const differsFromDef = sel.runtime !== state.defaultRuntime
       || sel.model !== state.prefs?.model
       || (sel.effort || null) !== (state.prefs?.effort || null)

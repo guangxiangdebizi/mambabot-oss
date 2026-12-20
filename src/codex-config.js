@@ -31,9 +31,9 @@ export function codexMcpConfig(servers = [], permissionMode = 'manual', { merge 
   return { env, args };
 }
 
-export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual', plan = null) {
+export function codexProcessConfig(cfg, servers = [], permissionMode = 'manual', plan = null, { codexHome = cfg.codexHome } = {}) {
   const mcp = codexMcpConfig(servers, permissionMode, { plan });
-  const env = sanitizeChildEnv(process.env, { CODEX_HOME: cfg.codexHome, NO_COLOR: '1', ...mcp.env });
+  const env = sanitizeChildEnv(process.env, { CODEX_HOME: codexHome || cfg.codexHome, NO_COLOR: '1', ...mcp.env });
   for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'OPENAI_BASE_URL']) delete env[key];
   const provider = [];
   if (cfg.codexProvider) {

@@ -398,9 +398,10 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_CLAUDE_ACCOUNTS` | — | Your own Claude accounts on this host, `name\|config dir`, comma-separated |
 | `AW_CLAUDE_TZ` | inherits `TZ` | Time zone for Claude CLI processes only; `system` follows the host |
 | `AW_CODEX_BIN` / `AW_CODEX_HOME` | off / `~/.config/mambabot-codex` | The official Codex binary and its own config directory |
+| `AW_CODEX_ACCOUNTS` | — | Several Codex account or ChatGPT Team workspace directories, `name\|dir`, comma-separated; or add them in Settings |
 | `AW_CLI_AUTO_UPDATE` / `AW_CLI_ROOT` | `1` / `~/.local/opt/mambabot-cli` | Keep the CLIs on their latest release (`0`: off); where MambaBot keeps its own copies, one per version |
 | `AW_NPM_REGISTRY` / `AW_NPM_MIRRORS` | official / `https://registry.npmmirror.com` | npm registry for CLI downloads; mirrors are tried when it cannot be reached |
-| `AW_CODEX_EMAIL` | — | Optional: the ChatGPT email Codex must be signed in with |
+| `AW_CODEX_EMAIL` | — | Optional ChatGPT email for the primary Codex directory |
 | `AW_GEMINI_BIN` / `AW_GEMINI_DIR` | off / `~/.config/mambabot-antigravity` | The Antigravity CLI (`agy`) or official `gemini` binary and its config directory |
 | `AW_GEMINI_ACCOUNTS` | — | Several Antigravity / Gemini profile directories, `name\|dir` |
 | `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | `agy` or `gemini-cli`; auth `oauth`, `env` or `vertex` |
@@ -441,6 +442,14 @@ Then set `AW_CLAUDE_ACCOUNTS="Main|~/.claude,Second|~/.claude-2"` in `site.env` 
 <br>
 
 MambaBot speaks the official Codex app-server protocol. As the service user, run `CODEX_HOME=~/.config/mambabot-codex codex login` and sign in through ChatGPT's own authorization page; then set `AW_CODEX_BIN` and friends in `site.env` or `~/.config/assistant-web/codex.env` and restart. Check the Codex connection in Settings, then pick "Codex · ChatGPT" for a chat in the model menu. MambaBot reads no browser cookies; login and renewal are handled by Codex itself.
+
+**Multiple Codex accounts and ChatGPT workspaces**
+
+Choose **Add Codex workspace / account** from the model picker or Settings → AI services. Authorize each workspace separately in the browser, including workspaces under the same email. On a remote device, paste the full callback URL only into the sign-in dialog. Keep it out of chat. A browser on the server can complete the callback automatically.
+
+Each workspace uses its own `CODEX_HOME` and displays the limits reported by its CLI. Web sign-ins are stored under `<AW_CODEX_HOME>-profiles/` by default. You can also set `AW_CODEX_ACCOUNTS="Main|~/.config/mambabot-codex,Team2|~/.config/mambabot-codex-2"` in `site.env`. The `AW_CODEX_EMAIL` check applies only to the primary directory. Removing a managed workspace deletes its `auth.json` and preserves local settings and history.
+
+Switching an existing chat manually or through a configured failover chain starts a new thread. **Text and selected attachments from the current branch are sent to the destination workspace.** Only switch between workspaces allowed to receive this material. Changing the default affects new chats. Scheduled tasks keep their own binding.
 
 **Use a Responses API provider instead** (local Codex only). In a separate `$AW_CODEX_HOME/config.toml`, set the base URL up to, but not including, `/responses`. Include `/v1` only if the provider expects `/v1/responses`.
 
