@@ -442,7 +442,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
         const detail = [svc.email, svc.plan].filter(Boolean).join(' · ');
         list.push(entry(
           'codex', a.id, multi ? `Codex · ${label}` : singleName, detail,
-          multi ? `Codex ${label}` : (svc.workspaceName ? `Codex ${svc.workspaceName}` : ''),
+          multi ? label : (svc.workspaceName ? `Codex ${svc.workspaceName}` : ''),
         ));
       }
     }

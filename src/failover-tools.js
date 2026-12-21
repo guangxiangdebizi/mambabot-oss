@@ -4,7 +4,7 @@
 export const FAILOVER_TOOLS = [
   {
     name: 'get_failover_chain',
-    description: '查看「额度用完时自动换用」：是否开启、适用范围（all=全部回复，scheduledOnly=仅定时任务）、换用顺序（每项是 AI 服务 runtime、模型 model、推理强度 effort，null=该服务默认），以及可选的 AI 服务（runtimes，每个带可选模型及推理强度）。',
+    description: '查看「额度用完时自动换用」：是否开启、适用范围（all=全部回复，scheduledOnly=仅定时任务，codexChat=仅列表内本机 Codex 对话额度耗尽）、换用顺序（每项是 AI 服务 runtime、模型 model、推理强度 effort，null=该服务默认），以及可选的 AI 服务（runtimes，每个带可选模型及推理强度）。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -14,7 +14,7 @@ export const FAILOVER_TOOLS = [
       type: 'object',
       properties: {
         enabled: { type: 'boolean' },
-        scope: { type: 'string', enum: ['all', 'scheduledOnly'], description: 'all=全部回复（默认），scheduledOnly=仅定时任务' },
+        scope: { type: 'string', enum: ['all', 'scheduledOnly', 'codexChat'], description: 'all=全部回复（默认），scheduledOnly=仅定时任务，codexChat=仅列表内本机 Codex 对话额度耗尽时在列表内的本机空间之间切换，不含定时任务' },
         chain: {
           type: 'array',
           maxItems: 6,

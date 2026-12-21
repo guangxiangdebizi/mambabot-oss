@@ -269,7 +269,7 @@ test('in-app Codex OAuth callback login adds multiple Team spaces for the same e
   }
 });
 
-test('failover chain automatically moves from exhausted Codex workspace 1 to Codex workspace 2', async () => {
+for (const scope of ['all', 'codexChat']) test(`failover (${scope}) moves from exhausted Codex workspace 1 to Codex workspace 2`, async () => {
   const dirs = await makeDirs();
   const ws1 = join(dirs.root, 'codex-ws1');
   const ws2 = join(dirs.root, 'codex-ws2');
@@ -285,7 +285,7 @@ test('failover chain automatically moves from exhausted Codex workspace 1 to Cod
     const cookie = await login(ctx.port, ctx.password);
     const api = (method, path, body) => request(ctx.port, method, path, { body, cookie });
     const fo = await api('PUT', '/api/failover', {
-      enabled: true, scope: 'all', chain: [{ runtime: 'codex' }, { runtime: 'codex:ws2' }],
+      enabled: true, scope, chain: [{ runtime: 'codex' }, { runtime: 'codex:ws2' }],
     });
     assert.equal(fo.status, 200, fo.text);
 
@@ -358,6 +358,11 @@ test('CodexService persists account/read workspaceName across restarts and Codex
       await probe.load();
       return probe.workspaceName === 'TeamRealSpace';
     }, 'workspaceName persisted to state file');
+    assert.equal((await svc1.noteFailure(new Error('usage limit reached'))).state, 'limit');
+    const restarted = new CodexService(cfg, { dir: wsDir, accountId: wsDir });
+    await restarted.load();
+    assert.equal(restarted.availability.state, 'limit');
+    assert.equal((await restarted.noteFailure(new Error('network unavailable'))).state, 'error');
 
     // Localhost auto-completion: browser hits 127.0.0.1:<port>/auth/callback directly without submitCallback.
     let adopted = null;

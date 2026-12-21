@@ -188,7 +188,7 @@ async function renewCodexProfile(dir, target) {
   const idMismatch = Boolean(wantId && (replacement.accountId !== wantId || (original.accountId && original.accountId !== wantId)));
   const emailMismatch = Boolean(wantEmail && (replacement.email.toLowerCase() !== wantEmail
     || (original.email && original.email.toLowerCase() !== wantEmail)));
-  if (idMismatch || emailMismatch) {
+  if (!wantId || idMismatch || emailMismatch) {
     return { phase: 'failed', message: '选中的空间或邮箱与原账号不一致，原账号未更改。请选中原空间重新登录。' };
   }
   await writeJsonAtomic(path, rawReplacement);

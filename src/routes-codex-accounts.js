@@ -22,7 +22,7 @@ export function createCodexAccountRoutes({ cfg, rt, runs = null, side = null, on
           workspaceName: svc?.workspaceName || null,
           accountId: svc?.chatgptAccountId || null,
           availability: svc?.availability,
-          canRenew: Boolean(!cfg.codexProvider && (svc?.chatgptAccountId || svc?.email)),
+          canRenew: Boolean(!cfg.codexProvider && svc?.chatgptAccountId),
         };
       }),
       login: rt.codexLogin.view(),
@@ -38,7 +38,7 @@ export function createCodexAccountRoutes({ cfg, rt, runs = null, side = null, on
       if (body?.action === 'renew') {
         const target = typeof body.account === 'string' && rt.codexAccountById(body.account);
         const service = target && rt.codexService(target.id);
-        if (!service || (!service.chatgptAccountId && !service.email)) throw new Error('找不到原空间身份，无法重新授权');
+        if (!service?.chatgptAccountId) throw new Error('找不到原空间身份，请作为新空间添加');
         return sendJson(res, 200, {
           login: await flow.start({ service, dir: target.dir, accountId: service.chatgptAccountId, email: service.email }),
         });

@@ -8,11 +8,11 @@ import { segControl, toggleRow } from './settings-sections.js';
 import { EFFORT_LABEL } from './model-picker.js';
 
 const MAX_CHAIN = 6;
-const SCOPES = [['all', '全部回复'], ['scheduledOnly', '仅定时任务']];
+const SCOPES = [['all', '全部回复'], ['scheduledOnly', '仅定时任务'], ['codexChat', '仅 Codex 对话']];
 
 function current(h) {
   const f = h.prefs?.()?.failover || {};
-  return { enabled: f.enabled === true, scope: f.scope === 'scheduledOnly' ? 'scheduledOnly' : 'all', chain: Array.isArray(f.chain) ? f.chain : [] };
+  return { enabled: f.enabled === true, scope: SCOPES.some(([id]) => id === f.scope) ? f.scope : 'all', chain: Array.isArray(f.chain) ? f.chain : [] };
 }
 
 const nameOf = (r, id) => (r ? r.short || r.name : id);
@@ -158,18 +158,20 @@ export function failoverPage(section, h) {
     const rts = h.runtimes?.() || [];
     const head = el('section', 'set-section');
     const toggles = el('div', 'ui-toggle-list');
-    toggles.append(toggleRow('自动换用', '额度用完、余额不足、登录失效或电脑连不上时，这条回复换下一个服务继续', cfg.enabled, (v) => save({ enabled: v })));
+    const scoped = cfg.scope === 'codexChat';
+    toggles.append(toggleRow('自动换用', scoped ? '仅当列表内的本机 Codex 空间额度用完时切换，不影响定时任务和其他电脑。' : '额度用完、余额不足、登录失效或电脑连不上时，这条回复换下一个服务继续', cfg.enabled, (v) => save({ enabled: v })));
     head.append(toggles);
 
     const scope = section('适用范围');
     scope.append(segControl(SCOPES, cfg.scope, '适用范围', (v) => save({ scope: v })));
+    if (scoped) scope.append(el('p', 'sheet-muted', '把起始空间和备用空间都加入列表。仅本机 Codex 条目生效。切换时，当前分支的文字及部分附件会发送到目标空间。'));
 
     const chain = section('换用顺序');
     const list = el('ol', 'fo-list');
     cfg.chain.forEach((e, i) => list.append(item(e, i, rts)));
     if (!cfg.chain.length) list.append(el('li', 'fo-empty', '还没有添加服务'));
     chain.append(list);
-    const add = adder(rts);
+    const add = adder(scoped ? rts.filter((r) => r.id === 'codex' || r.id.startsWith('codex:')) : rts);
     if (add) chain.append(add);
     chain.append(el('p', 'sheet-muted', '从上到下依次尝试，每条回复每个服务最多用一次。换用时带上对话内容，并在对话里留一张卡片说明原因；普通出错和手动停止不换。'));
     page.replaceChildren(head, scope, chain);

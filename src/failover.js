@@ -14,7 +14,8 @@ import { catalogKey, idOfRuntime } from './runtimes.js';
 import { continuationNotes } from './handoff.js';
 import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 
-export const FAILOVER_SCOPES = ['all', 'scheduledOnly'];
+export const FAILOVER_SCOPES = ['all', 'scheduledOnly', 'codexChat'];
+const localCodex = (rt) => rt?.provider === 'codex' && !rt.machine;
 export const MAX_CHAIN = 6;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 // What explainRemote (remote-runtimes.js) says when the computer cannot be reached.
@@ -51,7 +52,7 @@ export function cleanFailover(patch, current, { resolveRuntime, catalog }) {
   const next = { ...current };
   if (patch.enabled !== undefined) next.enabled = patch.enabled === true;
   if (patch.scope !== undefined) {
-    if (!FAILOVER_SCOPES.includes(patch.scope)) throw bad('适用范围只能是 all 或 scheduledOnly');
+    if (!FAILOVER_SCOPES.includes(patch.scope)) throw bad('不支持的适用范围');
     next.scope = patch.scope;
   }
   if (patch.chain !== undefined) {
@@ -135,16 +136,23 @@ export class Failover {
     return next;
   }
 
-  applies(scheduled) {
+  applies(scheduled, from, cause) {
     const s = this.settings();
-    return s.enabled && s.chain.length > 0 && (s.scope === 'all' || scheduled);
+    if (!s.enabled || !s.chain.length) return false;
+    if (s.scope === 'codexChat') {
+      return !scheduled && localCodex(from) && ['limit', 'balance'].includes(cause?.kind)
+        && s.chain.some((e) => e.runtime === idOfRuntime(from));
+    }
+    return s.scope === 'all' || scheduled;
   }
 
   /** The chain's runtimes this reply has not used yet, in order. */
   candidates(tried) {
     const out = [];
-    for (const e of this.settings().chain) {
+    const { chain, scope } = this.settings();
+    for (const e of chain) {
       const rt = this.rt.resolveRuntime(e.runtime);
+      if (scope === 'codexChat' && !localCodex(rt)) continue;
       const id = rt && idOfRuntime(rt);
       if (!id || tried.includes(id) || out.some((c) => c.id === id)) continue;
       out.push({ ...e, id, rt });
@@ -175,9 +183,8 @@ export class Failover {
 
   /** Only service unavailability may move an interactive turn; project and permission gates still apply. */
   async beforeChat(from, select) {
-    if (!this.applies(false)) return null;
     const cause = unavailableCause(this.rt.serviceOf(catalogKey(from))?.availability);
-    if (!cause) return null;
+    if (!cause || !this.applies(false, from, cause)) return null;
     const tried = [idOfRuntime(from)];
     for (const c of this.candidates(tried)) {
       tried.push(c.id);
@@ -199,7 +206,7 @@ export class Failover {
       : failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote) });
     if (!cause) return false;
     const taskId = run.scheduledTaskId || msg.scheduledTaskId || null;
-    if (!this.applies(Boolean(taskId))) return false;
+    if (!this.applies(Boolean(taskId), msg.requested, cause)) return false;
     const user = conv.messages.find((m) => m.id === msg.parentId);
     if (!user || COMPACT_RE.test(textOf(user))) return false;
     const earlier = msg.parts.find((p) => p.failover)?.failover.tried || [];

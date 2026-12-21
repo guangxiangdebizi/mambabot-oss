@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,22 @@ test('a deploy waits only for replies that a restart would end', async () => {
 });
 
 const SERVICE_SCRIPTS = ['scripts/serve.sh', 'scripts/deploy.sh', 'scripts/rollback.sh', 'scripts/running.mjs', 'scripts/serve-preview.sh'];
+
+test('the service launcher forwards configured and managed Codex workspaces', { skip: process.platform === 'win32' }, async () => {
+  const dirs = await makeDirs();
+  try {
+    const root = dirs.root;
+    await mkdir(join(root, 'scripts'));
+    await mkdir(join(root, 'src'));
+    await copyFile(new URL('../scripts/serve.sh', import.meta.url), join(root, 'scripts/serve.sh'));
+    await writeFile(join(root, 'src/server.js'), 'console.log(process.env.AW_CODEX_ACCOUNTS, process.env.AW_CODEX_PROFILES_DIR)');
+    execFileSync('sh', ['scripts/serve.sh'], { cwd: root, timeout: 8000, env: {
+      HOME: root, PATH: process.env.PATH, NODE: process.execPath, AW_DATA_DIR: dirs.dataDir,
+      AW_CODEX_ACCOUNTS: 'Team|/team one', AW_CODEX_PROFILES_DIR: '/managed spaces',
+    } });
+    assert.match(await readFile(join(dirs.dataDir, 'logs/server.log'), 'utf8'), /^Team\|\/team one \/managed spaces/m);
+  } finally { await dirs.cleanup(); }
+});
 
 test('the service scripts stay executable in git, or the deploy cannot start serve.sh', (t) => {
   let out;
