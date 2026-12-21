@@ -180,7 +180,7 @@ export class CodexService {
     if (!this.statePath) return;
     const saved = await readJson(this.statePath, null);
     if (saved?.meta?.accountId && this.chatgptAccountId && saved.meta.accountId !== this.chatgptAccountId) return;
-    if (saved && ['ready', 'authentication_required', 'error'].includes(saved.state)) {
+    if (saved && ['ready', 'authentication_required', 'limit', 'error'].includes(saved.state)) {
       this.availability = { state: saved.state, message: saved.message, checkedAt: saved.checkedAt || null };
     }
     if (saved?.meta) {
@@ -204,6 +204,7 @@ export class CodexService {
   noteFailure(error) {
     if (this.custom) return this.setAvailability('error', 'Codex 服务商检查失败，请核对配置、模型和 API Key');
     if (AUTH_ERROR.test(error.message)) return this.setAvailability('authentication_required', 'Codex 登录已失效，请通过官方 ChatGPT 登录重新授权');
+    if (/usage limit|hit your (?:\w+ )?limit|quota (?:exceeded|exhausted)|out of credits/i.test(error.message)) return this.setAvailability('limit', 'Codex 额度已用完');
     return this.setAvailability('error', this.remote ? `Codex 暂不可用：${error.message}` : 'Codex 连接未通过检查');
   }
   async read(client) {

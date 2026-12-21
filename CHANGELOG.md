@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-21 - v0.29.2: Codex 多账号与 ChatGPT 工作区切换
+
+- 新增「仅 Codex 对话」自动换用范围。只有列表内的本机 Codex 对话在额度耗尽时才会转到列表内其他本机空间，不影响远程电脑、其他服务或定时任务。
+
+- 在模型菜单或设置中添加、重新授权或移除工作区。同一邮箱下的个人与团队空间分别保存登录状态、模型和用量。
+- 可手动切换空间，或在「额度用完时自动换用」中指定顺序。切换已有对话会在目标空间新建线程，并发送当前分支的文字和部分附件。仅将允许接收这些内容的空间加入自动换用列表。
+- 保留已有单账号配置和定时任务绑定，修复远程登录回调完成后界面仍在等待的问题。感谢 @boommelon 贡献多工作区支持（mambabot-oss #36）。
+
 ## 2026-12-18 - v0.29.1: 补齐 2026 全系 Codex / Antigravity / Claude 官方 API 折算牌价与未定价诚实展示
 
 - **补齐 2026 官方 API 牌价表（`src/analytics-pricing.js`）**：此前折算表仅收录 2025 世代模型（`gpt-5` / `gemini-2.5` / `claude-*-4`），导致原生不上报 `costUsd` 的 Codex（`gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-5.4`, `gpt-5-codex`）与 Antigravity（`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-3.x`, 以及 Antigravity 侧调用的 `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-haiku-5-5` / `claude-fable-5-2`）在「API 折算」口径下全部落入未定价而显示 `$0`。现已按三家官方标准牌价（含缓存命中折扣）完整补齐，并兼容 Antigravity `-max` 推理档位后缀归一化。

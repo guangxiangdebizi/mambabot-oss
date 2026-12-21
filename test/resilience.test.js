@@ -49,7 +49,12 @@ test('a message whose answer was lost is sent once, however often it is asked fo
     const next = { text: 'echo two', parentId: (await conv()).leafId, clientId: key() };
     const path = `/api/conversations/${list[0].id}/messages`;
     await hangUp(s.ctx.port, path, next, s.cookie);
-    while ((await conv()).run || (await conv()).messages.length < 4) await sleep(30);
+    // Observe both conditions in one snapshot: the disconnected POST can start between reads.
+    for (;;) {
+      const current = await conv();
+      if (!current.run && current.messages.length >= 4) break;
+      await sleep(30);
+    }
     const late = await s.call('POST', path, next);
     assert.equal(late.status, 201, late.text);
     assert.equal((await conv()).messages.length, 4);

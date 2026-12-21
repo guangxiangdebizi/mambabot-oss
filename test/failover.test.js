@@ -3,12 +3,29 @@ import assert from 'node:assert/strict';
 import { writeFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanFailover, failoverCause, failoverSettings, unavailableCause } from '../src/failover.js';
+import { Failover, cleanFailover, failoverCause, failoverSettings, unavailableCause } from '../src/failover.js';
+import { parseRuntime } from '../src/runtimes.js';
 import { QUOTA_THRESHOLDS, QuotaWatch, sameWindow } from '../src/quota-watch.js';
 import { isSafeUiMcpTool } from '../src/ui-mcp.js';
 import { client, makeDirs, startApp, until } from './helpers.js';
 
 const CODEX = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url));
+
+test('Codex chat quota handoff stays inside the selected local pool', () => {
+  const chain = ['codex', 'claude', 'codex@pc', 'codex:team'].map(runtime => ({ runtime }));
+  const f = new Failover({ rt: { resolveRuntime: parseRuntime },
+    getPrefs: () => ({ failover: { enabled: true, scope: 'codexChat', chain } }) });
+  const allowed = (id, scheduled = false, kind = 'limit') => f.applies(scheduled, parseRuntime(id), { kind });
+  assert.ok(allowed('codex'));
+  assert.ok(allowed('codex:team'));
+  assert.ok(!allowed('codex:other'));
+  assert.ok(!allowed('codex@pc'));
+  assert.ok(!allowed('claude'));
+  assert.ok(!allowed('codex', true));
+  assert.ok(!allowed('codex', false, 'login'));
+  assert.deepEqual(f.candidates(['codex']).map(x => x.id), ['codex:team']);
+  assert.deepEqual(f.candidates(['codex', 'codex:team']), []);
+});
 
 test('only deterministic account and connection failures move a reply', () => {
   const cause = (error, extra = {}) => failoverCause({ status: 'error', error, ...extra })?.kind || null;

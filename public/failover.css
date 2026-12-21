@@ -26,7 +26,7 @@
   flex: none; width: 22px; height: 22px; border-radius: 999px; display: grid; place-items: center;
   font-size: 12px; font-weight: 600; background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
 }
-.fo-name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fo-name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .fo-tag { flex: none; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); }
 .fo-acts { flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .fo-acts .icon-btn { width: 36px; height: 36px; }
