@@ -11,9 +11,11 @@ import { UI_TOOLS, UI_TOOL_NAMES, uiToolCall } from './ui-mcp.js';
 import { UiConfigError } from './ui-config.js';
 import { BEHAVIOR_TOOLS, BEHAVIOR_TOOL_NAMES, behaviorToolCall } from './behavior.js';
 import { FAILOVER_TOOLS, FAILOVER_TOOL_NAMES } from './failover-tools.js';
+import { TAKEOVER_TOOLS, TAKEOVER_TOOL_NAMES } from './takeover-tools.js';
 import { SNIPPET_TOOLS, SNIPPET_TOOL_NAMES, snippetToolCall } from './snippets.js';
 import { APP_VERSION } from './version.js';
 import { CLI_SETTINGS_TOOLS, CLI_SETTINGS_TOOL_NAMES, cliSettingsToolCall } from './cli-settings-mcp.js';
+import { MISSING_TOOL } from './missing-tool.js';
 import { projectToolsFor, PROJECT_TOOL_NAMES, projectToolCall } from './projects-mcp.js';
 import {
   DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC,
@@ -26,93 +28,11 @@ import {
 // stored on disk, fired by this server, visible and editable in the page, and editable by
 // Claude through the `assistant-tasks` MCP tools (each change is a normal approval card).
 
-/* ---------------- cron ---------------- */
-
-const FIELDS = [
-  { name: '分钟', min: 0, max: 59 },
-  { name: '小时', min: 0, max: 23 },
-  { name: '日', min: 1, max: 31 },
-  { name: '月', min: 1, max: 12 },
-  { name: '星期', min: 0, max: 7 },
-];
-
-function parseField(src, { name, min, max }) {
-  const set = new Set();
-  for (const part of src.split(',')) {
-    const m = part.match(/^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/);
-    if (!m) throw new Error(`${name}字段格式不正确：${part}`);
-    let lo = min;
-    let hi = max;
-    if (m[1] !== '*') {
-      const [a, b] = m[1].split('-').map(Number);
-      lo = a;
-      hi = b ?? (m[2] ? max : a);
-    }
-    const step = m[2] ? Number(m[2]) : 1;
-    if (lo < min || hi > max || lo > hi || step < 1) throw new Error(`${name}字段超出范围：${part}`);
-    for (let v = lo; v <= hi; v += step) set.add(v);
-  }
-  return set;
-}
-
-/** Standard 5-field cron in server local time. Day-of-month and day-of-week OR when both set. */
-export function parseCron(expr) {
-  const parts = String(expr || '').trim().split(/\s+/);
-  if (parts.length !== 5) throw new Error('时间表达式需要 5 段：分 时 日 月 星期');
-  const [minute, hour, dom, month, dow] = parts.map((p, i) => parseField(p, FIELDS[i]));
-  if (dow.has(7)) dow.add(0);
-  return { minute, hour, dom, month, dow, domAny: parts[2] === '*', dowAny: parts[4] === '*' };
-}
-
-function dayMatches(c, d) {
-  const domOk = c.dom.has(d.getDate());
-  const dowOk = c.dow.has(d.getDay());
-  if (c.domAny && c.dowAny) return true;
-  if (c.domAny) return dowOk;
-  if (c.dowAny) return domOk;
-  return domOk || dowOk;
-}
-
-/** First matching minute strictly after `from`, or null if none within ~4 years. */
-export function nextRun(expr, from = new Date()) {
-  const c = typeof expr === 'string' ? parseCron(expr) : expr;
-  const d = new Date(from.getTime());
-  d.setSeconds(0, 0);
-  d.setMinutes(d.getMinutes() + 1);
-  const limit = from.getTime() + 4 * 366 * 24 * 3600 * 1000;
-  while (d.getTime() <= limit) {
-    if (!c.month.has(d.getMonth() + 1)) { d.setMonth(d.getMonth() + 1, 1); d.setHours(0, 0, 0, 0); continue; }
-    if (!dayMatches(c, d)) { d.setDate(d.getDate() + 1); d.setHours(0, 0, 0, 0); continue; }
-    if (!c.hour.has(d.getHours())) { d.setHours(d.getHours() + 1, 0, 0, 0); continue; }
-    if (!c.minute.has(d.getMinutes())) { d.setMinutes(d.getMinutes() + 1, 0, 0); continue; }
-    return d;
-  }
-  return null;
-}
-
-const pad = (n) => String(n).padStart(2, '0');
-const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-
-/** Short Chinese description for the common shapes; falls back to the expression. */
-export function describeCron(expr) {
-  const p = String(expr).trim().split(/\s+/);
-  if (p.length !== 5) return expr;
-  const [mi, h, dom, mon, dow] = p;
-  const simple = (s) => /^\d+$/.test(s);
-  const every = mi.match(/^\*\/(\d+)$/);
-  if (every && h === '*' && dom === '*' && mon === '*' && dow === '*') return `每 ${every[1]} 分钟`;
-  const everyH = h.match(/^\*\/(\d+)$/);
-  if (simple(mi) && everyH && dom === '*' && mon === '*' && dow === '*') return `每 ${everyH[1]} 小时（第 ${mi} 分）`;
-  if (simple(mi) && h === '*' && dom === '*' && mon === '*' && dow === '*') return `每小时第 ${mi} 分`;
-  if (simple(mi) && simple(h) && mon === '*') {
-    const t = `${pad(h)}:${pad(mi)}`;
-    if (dom === '*' && dow === '*') return `每天 ${t}`;
-    if (dom === '*' && dow === '1-5') return `工作日 ${t}`;
-    if (dom === '*' && /^[0-7](,[0-7])*$/.test(dow)) return `每${[...new Set(dow.split(',').map((x) => WEEK[Number(x) % 7]))].join('、')} ${t}`;
-    if (simple(dom) && dow === '*') return `每月 ${dom} 日 ${t}`;
-  }
-  return `cron: ${expr}`;
-}
+import { parseCron, describeCron, nextRun } from './task-cron.js';
+import { children, eventKind, followSuccess, renderPrompt, workflowFields, workflowSnapshot } from './task-workflow.js';
+import { deliverHook, hookChange } from './task-webhooks.js';
+import { checkFallback, cleanFallback } from './task-fallback.js';
+export { parseCron, describeCron, nextRun };
 
 /* ---------------- store + scheduler ---------------- */
 
@@ -130,6 +50,10 @@ export class TaskScheduler {
     Object.assign(this, { cfg, log, now });
     this.path = join(cfg.dataDir, 'tasks.json');
     this.tasks = [];
+    this.hookPath = join(cfg.dataDir, 'task-webhooks.json');
+    this.hooks = {};
+    this.deliver = deliverHook;
+    this.writes = Promise.resolve();
     this.fire = null;
     this.validateModel = null;
     this.timer = null;
@@ -142,6 +66,7 @@ export class TaskScheduler {
 
   async load() {
     await this.runLog.load();
+    this.hooks = await readJson(this.hookPath, {});
     const saved = await readJson(this.path, { tasks: [] });
     this.tasks = Array.isArray(saved.tasks) ? saved.tasks : [];
     const now = this.now();
@@ -154,7 +79,8 @@ export class TaskScheduler {
         t.stallTimeoutSec = DEFAULT_STALL_TIMEOUT_SEC;
       }
       if (this.missingProject(t)) t.enabled = false;
-      if (t.scheduleKind === 'once') {
+      if (eventKind(t.scheduleKind)) t.nextRunAt = null;
+      else if (t.scheduleKind === 'once') {
         t.nextRunAt = t.enabled && t.runAt && Date.parse(t.runAt) > now.getTime() ? t.runAt : null;
       } else {
         try { t.nextRunAt = t.enabled ? nextRun(t.cron, now)?.toISOString() ?? null : null; } catch { t.nextRunAt = null; }
@@ -174,7 +100,29 @@ export class TaskScheduler {
 
   save() {
     this.onChange?.();
-    return writeJsonAtomic(this.path, { tasks: this.tasks });
+    this.writes = this.writes.catch(() => {}).then(() => writeJsonAtomic(this.path, { tasks: this.tasks }));
+    return this.writes;
+  }
+
+  saveHooks() {
+    this.writes = this.writes.catch(() => {}).then(() => writeJsonAtomic(this.hookPath, this.hooks));
+    return this.writes;
+  }
+
+  async configureHook(id, body) {
+    const task = this.get(id);
+    if (!task) throw new Error('定时任务不存在');
+    const { config, token } = hookChange(task, this.hooks[id], body);
+    if (Object.keys(config).length) this.hooks[id] = config;
+    else delete this.hooks[id];
+    await this.saveHooks();
+    this.onChange?.();
+    return { token, ...this.hookInfo(id) };
+  }
+
+  hookInfo(id) {
+    const h = this.hooks[id];
+    return { hasKey: Boolean(h?.hash), webhookHost: h?.url ? new URL(h.url).hostname : null };
   }
 
   missingProject(task) {
@@ -187,7 +135,9 @@ export class TaskScheduler {
       timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
       ...(this.missingProject(t) ? { missingProject: true } : {}),
-      scheduleText: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
+      ...this.hookInfo(t.id),
+      scheduleText: t.scheduleKind === 'after' ? '接力 · ' + (this.get(t.afterTaskId)?.name || '上游已失效')
+        : t.scheduleKind === 'webhook' ? 'Webhook · 外部触发' : t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
       stats: this.runLog.statsForTask(t.id),
     }));
   }
@@ -212,11 +162,15 @@ export class TaskScheduler {
       if (!out.prompt) throw new Error('要执行的指令不能为空');
     }
     const kind = input.scheduleKind ?? existing?.scheduleKind ?? 'cron';
-    if (!['cron', 'once'].includes(kind)) throw new Error('不支持的触发方式');
+    if (!['cron', 'once', 'after', 'webhook'].includes(kind)) throw new Error('不支持的触发方式');
     if (kind === 'cron' && input.runAt != null) throw new Error('指定单次时间时请使用 scheduleKind=once');
     if (kind === 'once' && input.cron) throw new Error('单次任务不能同时指定 cron');
-    if (input.scheduleKind !== undefined) out.scheduleKind = kind === 'once' ? 'once' : 'cron';
-    if (kind === 'once') {
+    if (input.scheduleKind !== undefined) out.scheduleKind = kind;
+    if (eventKind(kind)) {
+      if (input.cron || input.runAt) throw new Error('事件触发不能指定定时时间');
+      out.cron = '';
+      out.runAt = null;
+    } else if (kind === 'once') {
       if (!existing || input.runAt !== undefined || input.scheduleKind === 'once') {
         const value = String(input.runAt ?? existing?.runAt ?? '');
         const ts = Date.parse(value);
@@ -244,6 +198,7 @@ export class TaskScheduler {
       if (pid && this.projectExists && !this.projectExists(pid)) throw new Error('指定的项目不存在');
       out.projectId = pid;
     }
+    workflowFields(this.tasks, input, existing, out);
     if (input.permissionMode !== undefined) {
       const pm = input.permissionMode ? String(input.permissionMode) : 'inherit';
       if (pm !== 'inherit' && !PERMISSION_MODES.includes(pm)) throw new Error('不支持的任务权限模式');
@@ -305,6 +260,8 @@ export class TaskScheduler {
     if (input.target !== undefined) {
       out.target = input.target === 'same' ? 'same' : 'new';
     }
+    if (input.fallback !== undefined) out.fallback = cleanFallback(input.fallback, this);
+    checkFallback(out, existing);
     return out;
   }
 
@@ -315,6 +272,7 @@ export class TaskScheduler {
     const now = this.now().toISOString();
     const task = {
       id: randomUUID(), name: fields.name, prompt: fields.prompt,
+      dynamicPrompt: fields.dynamicPrompt ?? false, variables: fields.variables || {}, afterTaskId: fields.afterTaskId,
       scheduleKind: fields.scheduleKind || 'cron', cron: fields.cron || '', runAt: fields.runAt || null,
       enabled: fields.enabled ?? true, provider: fields.provider ?? 'claude', account: fields.account ?? null,
       ...(fields.machine ? { machine: fields.machine } : {}),
@@ -323,10 +281,10 @@ export class TaskScheduler {
       timeoutSec: fields.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: fields.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
       notifyMode: fields.notifyMode ?? 'on_error',
-      target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
+      fallback: fields.fallback ?? null, target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
       lastRunAt: null, lastStatus: null, lastError: null, lastConversationId: null, nextRunAt: null,
     };
-    task.nextRunAt = !task.enabled ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
+    task.nextRunAt = !task.enabled || eventKind(task.scheduleKind) ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
     this.tasks.push(task);
     await this.save();
     return task;
@@ -336,15 +294,21 @@ export class TaskScheduler {
     const task = this.get(id);
     if (!task) throw new Error('定时任务不存在');
     if (input.ifUpdatedAt !== undefined && input.ifUpdatedAt !== task.updatedAt) throw new Error('此任务已在其他窗口修改，请返回详情重新编辑');
+    if (this.firing.has(id)) throw new Error('任务正在启动，请稍后再修改');
     const change = this.clean(input, task);
     if (change.enabled && change.projectId === undefined && this.missingProject(task)) throw new Error('原工作空间已不存在，请重新选择');
     if ((change.projectId !== undefined && change.projectId !== task.projectId)
         || (change.target !== undefined && change.target !== task.target)) {
-      if (this.firing.has(id)) throw new Error('任务正在启动，请稍后再修改归属或目标');
       change.conversationId = null;
     }
+    if (this.hooks[id] && change.projectId !== undefined && change.projectId !== task.projectId) {
+      throw new Error('请先断开此任务的 Webhook，再更换工作空间');
+    }
+    if (this.hooks[id]?.hash && change.scheduleKind && change.scheduleKind !== 'webhook') {
+      throw new Error('请先在任务详情撤销外部触发密钥');
+    }
     Object.assign(task, change, { updatedAt: this.now().toISOString(), updatedBy: by });
-    task.nextRunAt = !task.enabled ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
+    task.nextRunAt = !task.enabled || eventKind(task.scheduleKind) ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
     await this.save();
     return task;
   }
@@ -366,61 +330,77 @@ export class TaskScheduler {
   }
 
   async remove(id) {
+    if (this.firing.has(id)) throw new Error('任务正在启动，请稍后再删除');
+    if (children(this.tasks, id).length) throw new Error('请先解除下游任务的接力');
+    const hadHook = Boolean(this.hooks[id]);
+    delete this.hooks[id];
     const before = this.tasks.length;
     this.tasks = this.tasks.filter((t) => t.id !== id);
     if (this.tasks.length === before) throw new Error('定时任务不存在');
     await this.save();
+    if (hadHook) await this.saveHooks();
   }
 
-  async runNow(id) {
+  async runNow(id, input) {
     const task = this.get(id);
     if (!task) throw new Error('定时任务不存在');
-    return this.execute(task, { manual: true });
+    return this.execute(task, { trigger: 'manual', input });
   }
 
-  async execute(task, { manual = false } = {}) {
-    if (this.missingProject(task)) throw new Error('原工作空间已不存在，请重新选择');
-    if (this.firing.has(task.id)) throw new Error('这个任务正在启动');
-    this.firing.add(task.id);
+  async execute(task, { trigger = 'cron', input, upstream, requestKey } = {}) {
+    const scheduled = trigger === 'cron';
+    const snapshot = workflowSnapshot(this, task, { upstream, requestKey });
+    const busy = this.firing.has(task.id);
+    if (!busy) this.firing.add(task.id);
     try {
-      const started = await this.fire(task);
-      const nowIso = this.now().toISOString();
-      Object.assign(task, { lastRunAt: nowIso, lastStatus: 'running', lastError: null, lastConversationId: started.conversationId });
-      if (started.runId) {
-        this.runLog.recordStart({
-          runId: started.runId, taskId: task.id, trigger: manual ? 'manual' : 'cron',
-          startedAt: nowIso, conversationId: started.conversationId,
-        });
-      }
-      if (task.target === 'same') task.conversationId = started.conversationId;
-      if (!manual) {
+      if (busy) throw Object.assign(new Error('这个任务正在启动'), { retry: true });
+      if (this.missingProject(task)) throw new Error('原工作空间已不存在，请重新选择');
+      const prompt = renderPrompt(task, { trigger, input, upstream, now: this.now() });
+      let registered = false;
+      const onStarted = ({ runId, conversationId }) => {
+        if (registered) return;
+        registered = true;
+        const startedAt = this.now().toISOString();
+        Object.assign(task, { lastRunAt: startedAt, lastStatus: 'running', lastError: null, lastConversationId: conversationId });
+        if (runId) this.runLog.recordStart({ runId, taskId: task.id, trigger, snapshot, startedAt, conversationId });
+        if (task.target === 'same') task.conversationId = conversationId;
+      };
+      // Register before the conversation save yields to a fast CLI completion.
+      const started = await this.fire({ ...task, prompt, onStarted });
+      if (!registered) onStarted(started);
+      if (scheduled) {
         if (task.scheduleKind === 'once') { task.enabled = false; task.nextRunAt = null; }
         else task.nextRunAt = nextRun(task.cron, this.now())?.toISOString() ?? null;
       }
       await this.save();
-      return task;
+      return trigger === 'webhook' ? { runId: started.runId } : task;
     } catch (err) {
-      if (manual) {
+      if (!scheduled && (!busy || trigger === 'after')) {
         Object.assign(task, { lastRunAt: this.now().toISOString(), lastStatus: 'failed', lastError: err.message });
-        this.runLog.recordImmediateFailure({ taskId: task.id, trigger: 'manual', error: err.message });
+        this.runLog.recordImmediateFailure({ taskId: task.id, trigger, error: err.message, parentRunId: upstream?.runId });
         await this.save();
       }
       throw err;
     } finally {
-      this.firing.delete(task.id);
+      if (!busy) this.firing.delete(task.id);
     }
   }
 
-  /** Called when a scheduled task's CLI run settles so lastStatus reflects real outcome. */
-  async recordRunResult(taskId, runId, { status, error = null, costUsd = null, tokens = null } = {}) {
+  async recordRunResult(taskId, runId, result = {}) {
+    const { status, error = null, costUsd = null, tokens = null, output = '' } = result;
+    const start = this.runLog.byRunId.get(runId);
+    if (!start || start.taskId !== taskId || start.status !== 'running') return start;
     const rec = this.runLog.recordEnd(runId, { status, error, finishedAt: this.now().toISOString(), costUsd, tokens });
     const task = this.get(taskId);
     if (!task) return rec;
     const mapped = status === 'done' ? 'done' : (status === 'stopped' ? 'stopped' : 'failed');
-    task.lastStatus = mapped;
-    task.lastError = mapped === 'done' ? null : (error || (status === 'timeout' ? '运行超时' : '执行未完成'));
+    if (task.lastConversationId === rec.conversationId) {
+      task.lastStatus = mapped;
+      task.lastError = mapped === 'done' ? null : (error || (status === 'timeout' ? '运行超时' : '执行未完成'));
+    }
     await this.save();
-    this.onTaskSettled?.(task, rec || { status, error, conversationId: task.lastConversationId });
+    this.onTaskSettled?.(task, rec);
+    if (status === 'done') await followSuccess(this, task, rec, output);
     return rec;
   }
 
@@ -452,15 +432,24 @@ export const TASK_SERVER = 'assistant-tasks';
 
 const view = (t) => ({
   id: t.id, name: t.name, scheduleKind: t.scheduleKind || 'cron', cron: t.cron, runAt: t.runAt || null,
-  schedule: t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
+  dynamicPrompt: !!t.dynamicPrompt, variables: t.variables || {}, afterTaskId: t.afterTaskId || null,
+  schedule: t.scheduleText || (eventKind(t.scheduleKind) ? t.scheduleKind : t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron)),
   prompt: t.prompt, enabled: t.enabled, projectId: t.projectId || null,
   permissionMode: t.permissionMode || 'inherit',
   timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
   stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
   notifyMode: t.notifyMode || 'on_error',
-  runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
+  runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, fallback: t.fallback || null, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
   lastStatus: t.lastStatus, lastError: t.lastError, stats: t.stats || null,
 });
+
+const PREVIEW_CHARS = 300;
+/** In a listing a long prompt is cut: every task's full text overflows a tool result. */
+const brief = (task) => {
+  const { prompt = '', ...rest } = view(task);
+  return prompt.length <= PREVIEW_CHARS ? { ...rest, prompt }
+    : { ...rest, promptPreview: prompt.slice(0, PREVIEW_CHARS), promptLength: prompt.length };
+};
 
 /** Minimal MCP (streamable HTTP, JSON responses) server exposing the task tools to one run. */
 export class TaskMcp {
@@ -487,6 +476,7 @@ export class TaskMcp {
 
   runEnded(runId) {
     this.extensions?.forgetRun?.(runId);
+    this.missing?.forget(runId);
     for (const [hash, id] of this.tokens) if (id === runId) this.tokens.delete(hash);
   }
 
@@ -503,21 +493,28 @@ export class TaskMcp {
   async call(name, args = {}, runId = null) {
     const s = this.scheduler;
     switch (name) {
-      case 'list_scheduled_tasks': return { tasks: s.list(args.projectId).map(view), ...this.info(runId) };
+      case 'list_scheduled_tasks': {
+        if (!args.id) return { tasks: s.list(args.projectId).map(brief), ...this.info(runId) };
+        const one = s.list().find((t) => t.id === args.id);
+        if (!one) throw new Error('定时任务不存在');
+        return { task: view(one) };
+      }
       case 'create_scheduled_task': return { created: view(await s.create(args, 'claude', this.runtimeOf(runId))) };
       case 'update_scheduled_task': {
         const { id, ...rest } = args;
         return { updated: view(await s.update(String(id || ''), rest, 'claude')) };
       }
       case 'delete_scheduled_task': await s.remove(String(args.id || '')); return { deleted: args.id };
-      case 'run_scheduled_task': return { task: view(await s.runNow(String(args.id || ''))) };
+      case 'run_scheduled_task': return { task: view(await s.runNow(String(args.id || ''), args.input)) };
       case 'list_task_runs': return { taskId: String(args.id || ''), runs: s.runsFor(String(args.id || ''), Number(args.limit) || 20) };
       default:
+        if (this.missing && name === MISSING_TOOL) return this.missing.call(runId, args);
         if (name === 'read_project_skill' && this.extensions) return this.extensions.readSkill(runId, args.name);
         if (this.todos && TODO_TOOL_NAMES.has(name)) return todoToolCall(this.todos, name, args);
         if (this.planner?.enabled && PLANNER_TOOL_NAMES.has(name)) return plannerToolCall(this.planner, localDate, name, args);
         if (this.ui && UI_TOOL_NAMES.has(name)) return uiToolCall(this.ui, name, args);
         if (this.failover && FAILOVER_TOOL_NAMES.includes(name)) return this.failover.toolCall(name, args);
+        if (this.takeover && TAKEOVER_TOOL_NAMES.includes(name)) return this.takeover.toolCall(name, args, runId);
         if (this.ui?.behavior && BEHAVIOR_TOOL_NAMES.has(name)) return behaviorToolCall(this.ui.behavior, name, args);
         if (this.snippets && SNIPPET_TOOL_NAMES.has(name)) return snippetToolCall(this.snippets, name, args);
         if (this.cliSettings && CLI_SETTINGS_TOOL_NAMES.has(name)) return cliSettingsToolCall(this.cliSettings, name, args);
@@ -545,11 +542,11 @@ export class TaskMcp {
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
         ...SCHEDULED_TASK_TOOLS, ...(this.todos ? TODO_TOOLS : []), ...(this.planner?.enabled ? PLANNER_TOOLS : []),
-        ...(this.ui ? UI_TOOLS : []), ...(this.failover ? FAILOVER_TOOLS : []),
+        ...(this.ui ? UI_TOOLS : []), ...(this.failover ? FAILOVER_TOOLS : []), ...(this.takeover ? TAKEOVER_TOOLS : []),
         ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? this.memory.mcpTools() : []), ...(this.snippets ? SNIPPET_TOOLS : []),
         ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
         ...projectToolsFor(this.projects, runId),
-        ...(this.extensions?.skillTools?.(runId) || []),
+        ...(this.extensions?.skillTools?.(runId) || []), ...(await this.missing?.toolsFor(runId) || []),
       ] })];
       case 'tools/call':
         try {

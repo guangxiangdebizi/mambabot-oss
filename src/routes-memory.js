@@ -13,8 +13,10 @@ import {
   MEMORY_LINT_TOOL, MEMORY_TOOLS, MEMORY_TOOL_NAMES,
   MemoryError, MemoryHub, memoryToolCall, normalizeSlug,
 } from './memory-hub.js';
+import { LiveRules } from './live-rules.js';
 import { DISTILL_TOOL, MemoryDistiller } from './memory-distill.js';
 import { buildBridgeScript } from './memory-bridge.js';
+import { MemoryAutomation } from './memory-automation.js';
 import {
   KERNEL_CATEGORIES, KERNEL_CATEGORY_LABELS, KERNEL_TEMPLATES,
   KernelError, SYSTEM_KERNEL_TOOLS, SYSTEM_KERNEL_TOOL_NAMES,
@@ -33,7 +35,7 @@ const asHttp = (err) => (
 );
 
 export async function createMemoryRoutes({ cfg, log, store, projects, ui, events, audit = null }) {
-  const hub = new MemoryHub(cfg.dataDir);
+  const hub = new MemoryHub(cfg.dataDir, { nativeDir: cfg.nativeMemoryDir });
   await hub.load();
   const kernel = new SystemKernelStore(cfg.dataDir);
   await kernel.load();
@@ -60,6 +62,12 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     onChange: () => broadcastMemory(),
   });
   await distiller.load();
+  const automation = new MemoryAutomation(hub, isMemoryEnabled, broadcastMemory, cfg.memoryAI);
+  await automation.start();
+  const nativeTimer = hub.native ? setInterval(() => {
+    try { if (hub.refreshNative()) broadcastMemory(); }
+    catch { log.warn?.('原生记忆目录刷新失败，请检查文件冲突'); }
+  }, 5000).unref() : null;
   distiller.start();
 
   function originOf(req) {
@@ -89,6 +97,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
 
     const tokenRec = hub.authenticateToken(req.headers.authorization);
     if (!tokenRec) throw new HttpError(401, '缺少或无效的共享记忆接入令牌');
+    hub.refreshNative();
 
     if (path === '/api/memory/sync') {
       if (method === 'GET') {
@@ -105,7 +114,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
           nodeId: hub.nodeId,
           serverTime: new Date().toISOString(),
           cards,
-          oplogTail: hub.oplog.slice(-30),
+          oplogTail: hub.oplog.filter(o => hub.get(o.cardId, { external: true })).slice(-30),
         });
       }
       if (method === 'POST') {
@@ -194,17 +203,33 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
   const handoffBriefMeta = (projectId = null) => {
     const m = ui.get()?.memory || {};
     if (m.enabled === false || m.autoInject === false || m.shareAcrossAgents === false) {
-      return { text: '', injectedCards: [], omittedPinned: [], truncatedCards: [], charCount: 0, maxChars: 1700, estTokens: 0 };
+      return { text: '', injectedCards: [], omittedPinned: [], truncatedCards: [], charCount: 0, maxChars: 9000, estTokens: 0 };
     }
     return hub.buildHandoffBriefMeta({ projectId });
   };
 
   const kernelPromptMeta = (_projectId = null) => kernel.buildPromptMeta();
+  const liveRules = new LiveRules({
+    hub, kernel, brief: (projectId) => handoffBriefMeta(projectId).text,
+    enabled: () => { const m = ui.get()?.memory || {}; return m.enabled !== false && m.autoInject !== false && m.shareAcrossAgents !== false; },
+    profileDir: cfg.rulesProfileDir, nativeDir: cfg.rulesNativeDir,
+  });
 
   /** Owner web API routes (cookie-authenticated). */
   async function ownerApi(req, res, url, method) {
     const path = url.pathname;
     try {
+      hub.refreshNative();
+      if (path === '/api/memory/automation') {
+        if (method === 'PUT') {
+          await automation.configure(await readBody(req));
+          broadcastMemory();
+        } else if (method === 'POST') {
+          const { action, id } = await readBody(req);
+          await automation.act(action, id);
+        } else if (method !== 'GET') throw new HttpError(405, '不支持的操作');
+        return sendJson(res, 200, automation.status());
+      }
       if (path === '/api/memory' && method === 'GET') {
         const includeArchived = url.searchParams.get('archived') === '1';
         const q = (url.searchParams.get('q') || '').trim();
@@ -378,6 +403,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
   const mcpToolNames = () => ALL_INTERNAL_MCP_NAMES;
 
   const mcpCall = async (name, args = {}, runtimeIdStr = '') => {
+    hub.refreshNative();
     if (SYSTEM_KERNEL_TOOL_NAMES.has(name)) {
       const out = await systemKernelToolCall(kernel, name, args);
       if (name !== 'system_kernel_get') {
@@ -414,8 +440,8 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
   };
 
   return {
-    externalApi, ownerApi, broadcastMemory, hub, kernel, distiller,
+    externalApi, ownerApi, broadcastMemory, hub, kernel, distiller, liveRules,
     handoffBrief, handoffBriefMeta, kernelPrompt, kernelPromptMeta,
-    mcpTools, mcpToolNames, mcpCall, summary, stop: () => distiller.stop(),
+    mcpTools, mcpToolNames, mcpCall, summary, stop: () => { clearInterval(nativeTimer); automation.stop(); distiller.stop(); },
   };
 }

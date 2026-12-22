@@ -1,9 +1,9 @@
+import { sshFailure, connectionMessage, operationError } from './ssh-diagnostics.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { copyTimeout } from './lanes.js';
 import { displayPath, hasHiddenSegment, hiddenName, parseLsLine, quote, remotePath } from './remote-paths.js';
-import { explainRemote } from './remote-runtimes.js';
 import { MAX_UPLOAD } from './uploads.js';
 
 // show_file in a reply that runs on one of the owner's other computers (assistant-media through
@@ -33,10 +33,13 @@ export async function fetchRemoteFile(hosts, remote, raw, dir) {
   const name = posix.basename(p);
   const shown = displayPath(p);
   if (hasHiddenSegment(p) || hiddenName(name, 'file')) throw new Error('这个位置的文件含有凭据，不能展示');
-  const why = (res, fallback) => explainRemote(remote.name || remote.host, res.stderr, res.code) || fallback;
+  const why = (res, fallback) => {
+    const failure = sshFailure(res);
+    return failure ? connectionMessage(remote.name || remote.host, failure) : operationError(res) || fallback;
+  };
   const list = await hosts.sftp(remote.host, [`cd ${quote(posix.dirname(p))}`, 'ls -lna'], LIST_TIMEOUT_MS, 0);
   if (list.code !== 0) {
-    if (/no such file|not found|canonicalize|not a directory/i.test(list.stderr)) throw new Error(`文件不存在：${shown}`);
+    if (!sshFailure(list) && /no such file|not found|canonicalize|not a directory/i.test(list.stderr)) throw new Error(`文件不存在：${shown}`);
     throw new Error(why(list, `在「${remote.name || remote.host}」上读取 ${shown} 失败`));
   }
   const entries = String(list.stdout).split('\n').map((line) => parseLsLine(line.trim())).filter(Boolean);

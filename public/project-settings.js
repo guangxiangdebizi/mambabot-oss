@@ -3,6 +3,7 @@
 // and project-level default permissionMode / runtime.
 import { el } from './dom.js';
 import { remotePanel } from './remote-work.js';
+import { browserField, initProjectBrowser } from './project-browser.js';
 
 const $ = (id) => document.getElementById(id);
 const PERM_OPTS = [
@@ -15,6 +16,7 @@ let currentId = null;
 
 export function initProjectSettings(hooks) {
   h = hooks;
+  initProjectBrowser({ api: h.api, toast: h.toast, openSettings: openProjectSettings });
   const dlg = $('project-config-dialog');
   if (!dlg) return;
   dlg.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || e.target === dlg) dlg.close(); });
@@ -64,6 +66,8 @@ function renderForm(body, project, cfg) {
   }
   permSel.value = cfg.defaultPermissionMode || 'inherit';
 
+  const browser = browserField(project.id, cfg.browser);
+
   const err = el('p', 'sheet-error');
   err.hidden = true;
 
@@ -77,7 +81,7 @@ function renderForm(body, project, cfg) {
 
   form.append(
     el('p', 'sheet-muted', `目录：${project.remote ? `${project.remote.machine} · ${project.remote.display}` : project.dir}（配置保存在 MambaBot 数据目录，不污染项目 Git 仓库）`),
-    instrLab, instr, pinLab, pins, permLab, permSel, err, actions,
+    instrLab, instr, pinLab, pins, permLab, permSel, browser.node, err, actions,
   );
 
   form.addEventListener('submit', async (e) => {
@@ -88,8 +92,9 @@ function renderForm(body, project, cfg) {
     try {
       await h.api(`/api/projects/${encodeURIComponent(project.id)}/config`, {
         method: 'PUT',
-        body: { instructions: instr.value, pinnedFiles, defaultPermissionMode: permSel.value },
+        body: { instructions: instr.value, pinnedFiles, defaultPermissionMode: permSel.value, browser: browser.value() },
       });
+      browser.saved();
       h.toast('项目设置已保存');
       $('project-config-dialog')?.close();
     } catch (ex) {

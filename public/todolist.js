@@ -323,8 +323,9 @@ function item(t) {
 
   const body = el('span', 'td-row-body');
   const head = el('span', 'td-row-head');
-  if (t.priority === 'high') head.append(el('span', 'dd-badge tone-danger', '高优'));
-  head.append(el('span', 'td-row-title', t.text));
+  const title = el('span', 'td-row-title', t.text);
+  if (t.priority === 'high') title.prepend(el('span', 'dd-badge tone-danger', '高优'));
+  head.append(title);
   body.append(head);
 
   const preview = oneLine(t.note);

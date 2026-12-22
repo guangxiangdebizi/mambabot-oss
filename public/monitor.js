@@ -72,7 +72,7 @@ async function toggleWatcher(m, watched) {
 }
 
 function askAiDiagnose(m) {
-  const details = `设备「${m.label}」（${m.id}）状态：${m.online === false ? `离线（${m.error || '未知原因'}）` : '在线'}。请帮我检查它的 SSH 连通性、进程状态或服务日志。`;
+  const details = `设备「${m.label}」（${m.id}）状态：${m.online === false ? `暂时连不上（${m.error || '未知原因'}）` : m.online ? '在线' : '状态未确认'}。请帮我检查它的 SSH 连通性、进程状态或服务日志。`;
   $('monitor-dialog')?.close();
   window.dispatchEvent(new CustomEvent('mambabot:quote', { detail: details }));
 }
@@ -118,7 +118,7 @@ function connectAi(m) {
     await act(m.id, async () => {
       const ai = afterAi(await h.api('/api/remote-hosts', { method: 'POST', body: { host: m.id, name } }), m.id);
       const tools = ai ? toolText(ai) : [];
-      if (ai?.online === false) h.toast(`已接入，但现在连不上：${ai.error || '离线'}`);
+      if (ai?.error) h.toast(`已接入，检查失败：${ai.error || '检查未通过'}`);
       else if (!tools.length) h.toast('已接入，但这台电脑上没有找到 Claude Code、Codex 或 Antigravity');
       else h.toast(`已接入 ${name}：${tools.join('、')}`);
     });
@@ -142,7 +142,7 @@ function renameAi(m, ai) {
 async function recheckAi(m, ai) {
   await act(m.id, async () => {
     const now = afterAi(await h.api(`/api/remote-hosts/${encodeURIComponent(ai.host)}/check`, { method: 'POST' }), ai.host);
-    h.toast(now?.online === false ? `仍然连不上：${now.error || '离线'}` : `已重新检查：${toolText(now || {}).join('、') || '无可用引擎'}`);
+    h.toast(now?.error ? `检查失败：${now.error || '检查未通过'}` : `已重新检查：${toolText(now || {}).join('、') || '无可用引擎'}`);
   });
 }
 
@@ -176,8 +176,8 @@ const stateDot = (state) => Object.assign(el('span', `mon-dot ${state || 'unknow
 /* ---------------- L2 Overview ---------------- */
 
 function deviceSubtitle(m) {
-  if (m.online === false) return `离线 · ${m.error || '连不上'}`;
-  if (m.online === null) return m.scanning ? '正在扫描…' : '等待扫描';
+  if (m.online === false) return m.error || '暂时连不上';
+  if (m.online === null) return m.scanning ? '正在扫描…' : m.error || '等待扫描';
   const bits = [];
   if (m.tools.length) bits.push(`${m.tools.length} 个 AI 进程`);
   if (m.host?.memTotalMb && m.host?.memFreeMb !== null) bits.push(`内存 ${mem(m.host.memFreeMb)}/${mem(m.host.memTotalMb)}`);
@@ -218,7 +218,7 @@ function rootFrame() {
         const ai = aiOf(m);
         const busy = m.tools.some((t) => t.state === 'working');
         const dot = m.online === true ? 'ok' : m.online === false ? 'danger' : 'off';
-        const badge = busy ? '工作中' : ai ? '已接入 AI' : (m.online === false ? '离线' : '');
+        const badge = busy ? '工作中' : ai ? '已接入 AI' : (m.online === false ? '暂时连不上' : '');
         const badgeTone = busy ? 'accent' : m.online === false ? 'danger' : '';
         return drillRow({
           iconName: m.local ? 'globe' : 'monitor',
@@ -297,7 +297,7 @@ function openMachineDetail(machineId) {
       const head = el('div', 'dd-detail-head');
       const title = el('h3', 'dd-detail-title', m.label);
       const badge = el('span', `mc-state ${m.online === true ? 'on' : m.online === false ? 'off' : ''}`,
-        m.scanning && m.online === null ? '扫描中' : m.online === true ? '在线' : m.online === false ? '离线' : '等待扫描');
+        m.scanning && m.online === null ? '扫描中' : m.online === true ? '在线' : m.online === false ? '暂时连不上' : m.error ? '扫描失败' : '等待扫描');
       head.append(title, badge);
       card.append(head);
 
@@ -308,7 +308,7 @@ function openMachineDetail(machineId) {
       if (m.host?.uptimeSec && m.online) meta.push(`已开机 ${since(new Date(Date.now() - m.host.uptimeSec * 1000).toISOString())}`);
       if (meta.length) card.append(el('p', 'dd-detail-meta', meta.join(' · ')));
       if (!m.local) card.append(cardActions(m));
-      if (m.online === false) card.append(el('p', 'sheet-error', `连接失败：${m.error || '未知原因'}`));
+      if (!m.online && m.error) card.append(el('p', 'sheet-error', m.error));
       wrap.append(card);
 
       if (m.online) {
@@ -363,7 +363,11 @@ function cardActions(m) {
   const diagBtn = btn('AI 诊断', () => askAiDiagnose(m));
   if (ai) {
     const tools = toolText(ai);
-    box.append(el('p', 'mon-ai', `已接入 AI · ${ai.name}（${ai.online === false ? '离线' : tools.join('、') || '检查中'}）`));
+    box.append(el('p', 'mon-ai', `已接入 AI · ${ai.name}（${ai.error || tools.join('、') || '检查中'}）`));
+    if (ai.sftpRates?.get || ai.sftpRates?.put) {
+      const speed = n => n ? (n / 1024).toFixed(1) + ' KiB/s' : '未测';
+      box.append(el('p', 'mon-ai', `SFTP · 发到电脑 ${speed(ai.sftpRates.put)} · 从电脑接收 ${speed(ai.sftpRates.get)}`));
+    }
     const row = el('div', 'mon-btns');
     row.append(btn('改名', () => renameAi(m, ai)), btn(busy ? '检查中…' : '重新检查', () => recheckAi(m, ai)), watchBtn, diagBtn, btn('取消接入', () => disconnectAi(m, ai)), btn('隐藏', () => setHidden(m, true, true)));
     box.append(row);

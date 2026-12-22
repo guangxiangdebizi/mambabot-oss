@@ -40,6 +40,7 @@ export class RunManager {
     this.handoffExtra = '';
     this.systemKernel = null;
     this.memoryBrief = null;
+    this.liveRules = null;
     this.active = new Map();
     this.recent = new Map();
     this.shuttingDown = false;
@@ -69,6 +70,9 @@ export class RunManager {
     const armTimeout = (run) => attachRunWatchdog(this, run, { timeoutSec, stallTimeoutSec });
     const key = runnerKey(provider, this.cfg, remote);
     const backend = key === 'claude' && account && geminiAccount !== undefined ? 'gemini' : key;
+    if (!compact && this.liveRules) {
+      content = this.liveRules.attach(conv, message, content, { provider, fresh: backend === 'claude' && !resume, projectId: conv.projectId || null });
+    }
     if (backend !== 'claude') return armTimeout(this[backend].start(conv, message, content, {
       model, effort, serviceTier, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService, codexHome, codexService,
     }));
@@ -154,7 +158,8 @@ export class RunManager {
   handoff(mode, cwd = this.cfg.claudeCwd, project = null, provider = 'claude', remote = null) {
     const kernel = this.systemKernel?.(provider, project, remote) || '';
     const mem = this.memoryBrief?.(provider, project) || '';
-    const extra = [this.handoffExtra, mem].filter(Boolean).join('\n\n');
+    // handoff.md describes this server, which is wrong for a run on another computer.
+    const extra = [remote ? '' : this.handoffExtra, mem].filter(Boolean).join('\n\n');
     return buildHandoff({
       mode, cwd, project, provider, remote,
       browserEnabled: this.cfg.browserEnabled, systemKernel: kernel, handoffExtra: extra,
@@ -194,6 +199,7 @@ export class RunManager {
    */
   followup(convId, entry, content) {
     const run = this.active.get(convId);
+    if (run && this.liveRules) content = this.liveRules.attachFollowup(run, entry, content);
     if (run?.backend) return run.backend.followup(run, entry, content);
     if (!run || run.finished || run.stopRequested || run.terminated || run.steering || run.inputClosed || !run.child?.stdin?.writable) return false;
     clearTimeout(run.settleTimer);
@@ -309,6 +315,7 @@ export class RunManager {
     if (m.type === 'system' && m.subtype === 'init') {
       clearTimeout(run.settleTimer);
       run.idle = false;
+      this.onMcp?.(run, m.mcp_servers);
       this.noteWaiting(run);
     } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
       if (!Array.isArray(m.tasks)) return;
@@ -505,7 +512,7 @@ export class RunManager {
     } else if (!result) {
       const local = run.remote ? null : localFailure(run.stderr, runtime);
       status = local?.status || 'error';
-      error = (run.remote && run.remote.explain?.(run.stderr, code)) || local?.error || `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
+      error = (run.remote && run.remote.explain?.(run.stderr, code, run.child)) || local?.error || `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
     } else if (result.is_error || result.subtype !== 'success') {
       status = 'error';
       error = clipError(result.result) || `${runtime} 返回错误（${result.subtype}）。`;

@@ -38,6 +38,14 @@ export function wireTaskNotices({ scheduler, browser, store, notifications }) {
   });
 }
 
+/** What is known by now about the project's browser in a live reply (project-browser.js). */
+export function noteBrowser(runs, runId, patch) {
+  const run = [...runs.active.values()].find((r) => r.id === runId);
+  if (!run?.msg.browser || Object.entries(patch).every(([k, v]) => run.msg.browser[k] === v)) return;
+  run.msg.browser = { ...run.msg.browser, ...patch };
+  runs.emit(run, { type: 'meta', browser: run.msg.browser });
+}
+
 /** Reply lifecycle hooks on the run manager. */
 export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine = null, checkpoints, scheduler, runTools, hostFiles, uploads, provider, failover = null }) {
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
@@ -138,7 +146,9 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
     const u = run.msg?.usage || {};
     if (taskId) {
       const tokens = run.msg?.usage ? (u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0) : null;
-      scheduler.recordRunResult(taskId, run.id, { status, error, costUsd: u.costUsd ?? null, tokens }).catch(() => {});
+      const output = (run.msg?.parts || []).filter(p => p.type === 'text').map(p => p.text).join('\n');
+      scheduler.recordRunResult(taskId, run.id, { status, error, output, costUsd: u.costUsd ?? null, tokens })
+        .catch(() => scheduler.log.warn('任务结算失败 task=' + taskId));
     } else if (status === 'error' || status === 'timeout') {
       notifications.dispatch({
         kind: 'run_error', severity: 'high',

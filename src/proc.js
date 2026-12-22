@@ -3,6 +3,8 @@
 // stopping a CLI (e.g. `agy acp` with its `--worker` grandchild, or `claude`) tears down the
 // entire group without leaving orphan high-memory workers behind.
 
+import { spawn } from 'node:child_process';
+
 const POSIX = process.platform !== 'win32';
 
 /**
@@ -72,6 +74,42 @@ export function closeChildTree(child, { graceMs = 2500, onDone = null } = {}) {
     try { child.stdin?.end(); } catch { /* ignore */ }
     killProcessTree(child, 'SIGTERM');
   });
+}
+
+const groupAlive = (pid) => { try { process.kill(-pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; } };
+const until = async (done, ms) => {
+  for (const end = Date.now() + ms; !done() && Date.now() < end;) await new Promise((r) => setTimeout(r, 25));
+  return done();
+};
+
+/**
+ * Ends one short-lived program that is out of time, with everything it started (sftp starts an ssh
+ * of its own, which outlives a killed sftp). Resolves once they are gone, at the latest after twice
+ * `graceMs`. Only this child's tree: on POSIX its own process group (start it with
+ * managedSpawnOptions), so a shared ssh master, which leaves the group when it goes to the
+ * background, and other transfers are never touched; on Windows `taskkill /T`, which needs the
+ * parent to be alive still and so comes first.
+ */
+export async function reapTree(child, { graceMs = 1000, spawnImpl = spawn } = {}) {
+  const pid = child?.pid;
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!POSIX) {
+    await new Promise((resolve) => {
+      const killer = spawnImpl('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      const timer = setTimeout(resolve, graceMs * 2);
+      const done = () => { clearTimeout(timer); resolve(); };
+      killer.once('error', done);
+      killer.once('close', done);
+    });
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    return;
+  }
+  const gone = () => !groupAlive(pid);
+  killProcessTree(child, 'SIGTERM');
+  killProcessTree(child, 'SIGCONT'); // a copy held back for a chat (lanes.js) must wake up to end
+  if (await until(gone, graceMs)) return;
+  killProcessTree(child, 'SIGKILL');
+  await until(gone, graceMs);
 }
 
 /**

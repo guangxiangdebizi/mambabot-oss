@@ -5,21 +5,22 @@
 // turnPlan / codexThreadPlan / geminiSessionPlan). The new reply is a sibling of the failed one
 // and opens with a card saying what moved and why; each move is audited and notified.
 //
-// Off until the owner turns it on (Settings › AI 服务, or the assistant-tasks tools). Ordinary
+// Off until the owner turns it on (Settings › AI 服务, or the assistant-tasks tools); a scheduled
+// task with its own backup (task-fallback.js) moves to it whether or not the chain is on. Ordinary
 // errors, stops, timeouts and tool failures never move; each runtime is used once per reply.
+import { connectionStage, remoteExit } from './ssh-diagnostics.js';
 import { ACCOUNT_FAILURE } from './remote-runtimes.js';
 import { AUTH_ERROR } from './codex.js';
 import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
 import { catalogKey, idOfRuntime } from './runtimes.js';
 import { continuationNotes } from './handoff.js';
+import { continuedTask } from './task-fallback.js';
 import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly', 'codexChat'];
 const localCodex = (rt) => rt?.provider === 'codex' && !rt.machine;
 export const MAX_CHAIN = 6;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
-// What explainRemote (remote-runtimes.js) says when the computer cannot be reached.
-const UNREACHABLE = /连不上|断开太久/;
 export const REASON_TEXT = {
   limit: '额度已用完', balance: '余额不足', login: '登录已失效', verify: '账号验证未通过', offline: '电脑连不上',
 };
@@ -87,10 +88,10 @@ const kindOf = (text) => (/balance|out of credits/i.test(text) ? 'balance' : /li
  * unavailable (ACCOUNT_FAILURE, Codex's AUTH_ERROR, Antigravity's VALIDATION_REQUIRED) or a
  * computer that cannot be reached; null for everything else.
  */
-export function failoverCause({ status, error, provider = null, remote = false }) {
+export function failoverCause({ status, error, provider = null, remote = false, connectionStage = null }) {
   if (status !== 'error' || !error) return null;
   const text = String(error);
-  if (remote && UNREACHABLE.test(text)) return { kind: 'offline', text };
+  if (remote && connectionStage) return { kind: 'offline', text };
   if (ACCOUNT_FAILURE.test(text)) return { kind: kindOf(text), text };
   if (provider === 'codex' && AUTH_ERROR.test(text)) return { kind: 'login', text };
   if (provider === 'gemini' && VERIFICATION_REQUIRED.test(text)) return { kind: 'verify', text };
@@ -136,8 +137,12 @@ export class Failover {
     return next;
   }
 
-  applies(scheduled, from, cause) {
-    const s = this.settings();
+  /** A task's own backup replaces the owner's chain for that task's replies, on or off. */
+  settingsFor(task) {
+    return task?.fallback ? { enabled: true, scope: 'all', chain: [task.fallback] } : this.settings();
+  }
+
+  applies(scheduled, from, cause, s = this.settings()) {
     if (!s.enabled || !s.chain.length) return false;
     if (s.scope === 'codexChat') {
       return !scheduled && localCodex(from) && ['limit', 'balance'].includes(cause?.kind)
@@ -147,9 +152,9 @@ export class Failover {
   }
 
   /** The chain's runtimes this reply has not used yet, in order. */
-  candidates(tried) {
+  candidates(tried, s = this.settings()) {
     const out = [];
-    const { chain, scope } = this.settings();
+    const { chain, scope } = s;
     for (const e of chain) {
       const rt = this.rt.resolveRuntime(e.runtime);
       if (scope === 'codexChat' && !localCodex(rt)) continue;
@@ -202,16 +207,18 @@ export class Failover {
   take(run, status, error) {
     const { msg, conv } = run;
     if (!this.chats || run.stopRequested || run.timedOut || !msg?.requested) return false;
+    const outcome = run.remote && remoteExit(run.child, run.stderr, run.child?.exitCode);
     const cause = status === 'error' && msg.acpError?.kind === 'auth' ? { kind: 'login', text: REASON_TEXT.login }
-      : failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote) });
+      : failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote), connectionStage: connectionStage(outcome) });
     if (!cause) return false;
     const taskId = run.scheduledTaskId || msg.scheduledTaskId || null;
-    if (!this.applies(Boolean(taskId), msg.requested, cause)) return false;
+    const s = this.settingsFor(taskId ? this.scheduler?.get(taskId) : continuedTask(this.scheduler, conv, msg));
+    if (!this.applies(Boolean(taskId), msg.requested, cause, s)) return false;
     const user = conv.messages.find((m) => m.id === msg.parentId);
     if (!user || COMPACT_RE.test(textOf(user))) return false;
     const earlier = msg.parts.find((p) => p.failover)?.failover.tried || [];
     const tried = [...new Set([...earlier, idOfRuntime(msg.requested)])];
-    const list = this.candidates(tried);
+    const list = this.candidates(tried, s);
     if (!list.length) {
       this.record(conv, 'exhausted', `${why(this.nameOf(msg.requested), cause)}，没有可换用的服务：${clip(cause.text, 160)}`);
       return false;
@@ -227,6 +234,7 @@ export class Failover {
     if ((conv.projectId ?? null) !== expectedProjectId || (taskId && (!task || (task.projectId ?? null) !== expectedProjectId))) return false;
     const continuation = continuationNotes(conv, msg);
     const extra = taskId ? {
+      onStarted: id => this.scheduler?.runLog.alias(run.id, id),
       scheduledTaskId: taskId, permissionModeOverride: task?.permissionMode || 'inherit',
       timeoutSec: task?.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: task?.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
@@ -238,10 +246,9 @@ export class Failover {
       const lead = this.lead(msg.requested, c, cause, tried);
       lead.failover.previous = msg.id;
       try {
-        const started = await this.chats.answerAgain(conv, {
+        await this.chats.answerAgain(conv, {
           userMessageId: msg.parentId, runtime: c.id, model: c.model || '', effort: c.effort || '',
         }, null, { lead, continuation, expectedLeaf: msg.id, expectedProjectId, ...extra });
-        if (taskId) this.scheduler?.runLog.alias(run.id, started.run.id);
         this.announce(conv, lead, cause, taskId);
         return true;
       } catch (err) {
@@ -257,13 +264,14 @@ export class Failover {
     try {
       return await fire(task);
     } catch (err) {
-      if (err.retry || !this.applies(true)) throw err;
+      const s = this.settingsFor(task);
+      if (err.retry || !this.applies(true, null, null, s)) throw err;
       const own = this.rt.providerOfTask(task);
       const from = own && this.rt.resolveRuntime(idOfRuntime(own));
       const cause = from && unavailableCause(this.rt.serviceOf(catalogKey(from))?.availability);
       if (!cause) throw err;
       const tried = [idOfRuntime(from)];
-      for (const c of this.candidates(tried)) {
+      for (const c of this.candidates(tried, s)) {
         tried.push(c.id);
         const lead = this.lead(from, c, cause, tried);
         try {

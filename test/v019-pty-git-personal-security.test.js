@@ -71,10 +71,11 @@ test('v0.19 MemoryHub: CJK bigram search, body snapshot rollback, conflict 3-way
     const hits = hub.search('微信登录');
     assert.ok(hits.some((c) => c.id === 'pin-5'), 'CJK bigram search must find non-contiguous Chinese phrase');
 
-    // Injection budget metadata reports 4 injected, 1 omitted, 1 truncated
+    // Every pinned card is injected; only a real lack of room leaves one out
     const meta = hub.buildHandoffBriefMeta();
-    assert.equal(meta.injectedCards.filter((x) => x.mode === 'pinned').length, 4);
-    assert.equal(meta.omittedPinned.length, 1);
+    assert.equal(meta.injectedCards.filter((x) => x.mode === 'pinned').length, 5);
+    assert.equal(meta.omittedPinned.length, 0);
+    assert.ok(hub.buildHandoffBriefMeta({ maxChars: 460 }).omittedPinned.length >= 1);
     assert.equal(meta.truncatedCards.length, 1);
 
     // Update pin-2 then 1-click rollback to v1

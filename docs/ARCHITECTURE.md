@@ -34,6 +34,19 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   BrowserOS binds 9010/9011 on all interfaces, so the app adds (and requires) iptables rules
   limiting them to loopback; the rules are not persistent and are re-added on browser start.
   All chats share this one browser and profile, so logins and cookies are shared too.
+- **Browser takeover** (`/api/takeover`, `takeover*.js`): for a browser on any connected
+  computer. The hub finds the debugging ports of its browsers, forwards them over one SSH
+  connection, and attaches to the page over DevTools when the request is made. Frames are pushed
+  (`Page.startScreencast`), the newest wins, and at most two are unacknowledged; the owner's
+  taps return on the same WebSocket. MambaBot never reads or answers what is on the page.
+- **A project's browser** (`project-browser.js`, `browser-scan.js`): the project's config names one MCP
+  browser on one computer. Every reply gets it as the MCP server `project-browser`, whichever AI
+  answers. A reply on the browser's own computer connects to it directly; any other goes through
+  `/internal/mcp/project-browser` (per-run token) and one SSH forward per browser. If it cannot be
+  reached, a stand-in with one `browser_status` tool lets the reply start and say why, and the
+  server's own browser refuses that reply's calls. `message.browser` records what was attached.
+- **Codex sub-agents** (`codex-agents.js`): events are told apart by thread id. Only the main thread
+  writes the reply and ends its turn; each sub-agent is one entry in the activity list.
 - **Usage & account** (`用量与设置`, `/api/account`): the CLI's own `initialize` (account,
   plan, version) and `get_usage` (5-hour / weekly limits, reset times, usage credits) control
   requests (`skip_behaviors`: no scan of local transcripts), in a short-lived process with

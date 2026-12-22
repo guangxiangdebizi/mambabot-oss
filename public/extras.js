@@ -281,7 +281,9 @@ function renderStatusSheet() {
   if (data?.lastCompact) ctxSec.append(el('p', 'sheet-muted', `当前分支已压缩 ${data.compactions} 次，最近一次在${when(data.lastCompact.at)}。`));
   if (data?.injectedMemory?.injectedCards?.length) {
     const im = data.injectedMemory;
-    const names = im.injectedCards.map((c) => `${c.mode === 'pinned' ? '★' : ''}${c.title}`).join('、');
+    const pinned = im.injectedCards.filter((c) => c.mode === 'pinned');
+    const others = im.injectedCards.length - pinned.length;
+    const names = [pinned.map((c) => `★${c.title}`).join('、'), others ? `${pinned.length ? '其余 ' : ''}${others} 张列在目录里` : ''].filter(Boolean).join('；');
     ctxSec.append(el('p', 'sheet-muted', `已注入共享记忆（${im.injectedCards.length} 张 · 约 ${im.estTokens} tokens）：${names}${im.omittedPinned?.length ? `（另有 ${im.omittedPinned.length} 张置顶未注入）` : ''}`));
   }
   const cur = h.currentConv();

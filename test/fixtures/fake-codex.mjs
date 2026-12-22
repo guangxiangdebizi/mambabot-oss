@@ -103,6 +103,12 @@ process.argv.forEach((a, i) => {
   mcpServers[m[1]] = { url: s.url, headers: Object.fromEntries(Object.entries(s.env_http_headers || {}).map(([k, v]) => [k, process.env[v]])) };
 });
 
+// This server's own replies get the whole table at once.
+const table = process.argv.map(a => a.match(/^mcp_servers=(.*)$/s)?.[1]).find(Boolean);
+for (const [name, s] of Object.entries(table ? JSON.parse(table.replace(/" = /g, '": ')) : {})) {
+  if (s.url) mcpServers[name] = { url: s.url, headers: Object.fromEntries(Object.entries(s.env_http_headers || {}).map(([k, v]) => [k, process.env[v]])) };
+}
+
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 const reply = (id, result) => send({ id, result });
 const notify = (method, params) => send({ method, params });
@@ -112,6 +118,8 @@ const store = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-threads.json');
 const threads = existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : {};
 const save = () => writeFileSync(store, JSON.stringify(threads));
 const enableSteer = process.argv.includes('--enable-steer');
+const demoInvoices = () => process.argv.includes('--demo-invoices') &&
+  process.argv.some(a => a.startsWith('mcp_servers=') && a.includes('"invoices"') && a.includes('"demo-invoices"'));
 let threadId = null;
 let threadServiceTier = null;
 let lastTurnServiceTier = null;
@@ -138,6 +146,12 @@ input.on('line', line => {
   if (!message.method) {
     const waiting = approvals.get(message.id); if (!waiting) return;
     approvals.delete(message.id);
+    if (waiting === 'agents') {
+      notify('item/completed', { threadId: 'B', turnId: 't-B', item: { id: 'b', type: 'agentMessage', text: '[文档乙](b.md)' } });
+      notify('turn/completed', { threadId: 'B', turn: { id: 't-B', status: message.result?.decision === 'accept' ? 'completed' : 'failed' } });
+      notify('item/completed', { threadId, turnId: active, item: { id: `msg-${active}`, type: 'agentMessage', text: '[总结](sum.md)' } });
+      return finish('');
+    }
     if (waiting === 'question') return finish(Object.keys(message.result.answers).length ? 'ANSWERED' : 'UNANSWERED');
     const allow = waiting === 'form' ? message.result?.action === 'accept' : waiting === 'mcp' ? Object.values(message.result.answers)[0]?.answers[0] === 'Accept' : message.result?.decision === 'accept';
     return finish(allow ? 'ALLOWED' : 'DENIED');
@@ -174,6 +188,8 @@ input.on('line', line => {
       return reply(message.id, { outcome: 'reset' });
     }
     case 'model/list': return reply(message.id, { data: models, nextCursor: null });
+    case 'config/read': return reply(message.id, { config: { mcp_servers: demoInvoices() ? { invoices: { enabled: true } } : {} } });
+    case 'mcpServerStatus/list': return reply(message.id, { data: demoInvoices() ? [{ name: 'invoices', tools: { tabulate: {} } }] : [] });
     case 'skills/list': return reply(message.id, { data: [{ cwd: '/tmp', skills: [
       { name: 'code-review', description: '代码审查与重构检查', enabled: true },
       { name: 'release-notes', description: '发布日志与变更整理', enabled: true },
@@ -215,6 +231,34 @@ input.on('line', line => {
       notify('turn/started', { threadId, turn: { id: active, status: 'inProgress' } });
       const text = message.params.input.filter(p => p.type === 'text').at(-1)?.text || '';
       if (text.includes('MAMBABOT_READY')) return finish('MAMBABOT_READY');
+      if (process.argv.includes('--demo-invoices') && text === '把本周发票整理成表格' && !demoInvoices()) {
+        notify('item/completed', { threadId, turnId: active, item: { type: 'mcpToolCall', server: 'invoices',
+          tool: 'tabulate', id: 'invoices-1', status: 'failed', error: { code: 'MCP_SERVER_NOT_FOUND' } } });
+        return finish('发票工具不可用，尚未生成表格。');
+      }
+      if (text === 'two agents') {
+        // Two sub-agents write at the same time as the reply, as Codex 0.179 reports them.
+        const main = { threadId, turnId: active, itemId: `msg-${active}` };
+        const say = (id, itemId, delta) => notify('item/agentMessage/delta', { threadId: id, turnId: `t-${id}`, itemId, delta });
+        notify('item/started', { threadId, turnId: active, item: { id: 'spawn-a', type: 'collabAgentToolCall', tool: 'spawnAgent', status: 'inProgress', senderThreadId: threadId, receiverThreadIds: ['A'], prompt: '整理文档甲', agentsStates: {} } });
+        for (const id of ['A', 'B']) {
+          notify('thread/started', { thread: { id, parentThreadId: threadId, agentNickname: `agent-${id}`, agentRole: null } });
+          notify('turn/started', { threadId: id, turn: { id: `t-${id}`, status: 'inProgress' } });
+        }
+        notify('item/agentMessage/delta', { ...main, delta: '[总' });
+        say('A', 'a', '[文档甲]('); say('B', 'b', '[文档乙](');
+        notify('item/started', { threadId: 'A', turnId: 't-A', item: { id: 'cmd-a', type: 'commandExecution', command: 'echo a', status: 'inProgress' } });
+        notify('item/agentMessage/delta', { ...main, delta: '结](sum.md)' });
+        say('A', 'a', 'a.md)'); say('B', 'b', 'b.md)');
+        notify('item/completed', { threadId: 'A', turnId: 't-A', item: { id: 'cmd-a', type: 'commandExecution', command: 'echo a', status: 'completed', aggregatedOutput: 'a' } });
+        notify('item/completed', { threadId: 'A', turnId: 't-A', item: { id: 'a', type: 'agentMessage', text: '[文档甲](a.md)' } });
+        notify('thread/tokenUsage/updated', { threadId: 'A', tokenUsage: { last: { inputTokens: 9, cachedInputTokens: 0, outputTokens: 1, totalTokens: 10 }, modelContextWindow: 5 } });
+        notify('turn/completed', { threadId: 'A', turn: { id: 't-A', status: 'completed' } });
+        const id = 9000 + serial;
+        approvals.set(id, 'agents');
+        send({ id, method: 'item/commandExecution/requestApproval', params: { threadId: 'B', turnId: 't-B', itemId: 'cmd-b', command: 'echo b', cwd: '/tmp' } });
+        return;
+      }
       if (text === 'tier?') return finish(`TIER:${threadServiceTier ?? 'standard'}/${lastTurnServiceTier ?? 'standard'}`);
       if (text === 'steer-slow') {
         notify('item/started', { threadId, turnId: active, item: { id: `tool-${active}`, type: 'commandExecution', command: 'echo working', cwd: '/tmp', status: 'inProgress' } });

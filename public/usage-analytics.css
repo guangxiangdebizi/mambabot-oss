@@ -438,3 +438,5 @@
 @media (prefers-reduced-motion: reduce) {
   .us-an-body, .ua-donut-seg, .ua-wc-word { transition: none; }
 }
+
+.ua-kpi-sub { white-space: normal; line-height: 1.35; }

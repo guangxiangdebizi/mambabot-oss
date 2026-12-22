@@ -1,6 +1,6 @@
 import { LoginLimiter, readAuthRecord, verifyPassword } from './auth.js';
 import { PERMISSION_MODES } from './runner.js';
-import { catalogKey, idOfRuntime, runtimeId } from './runtimes.js';
+import { catalogKey, idOfRuntime, runtimeId, setAlias } from './runtimes.js';
 import { TOOL_NAME } from './remote-runtimes.js';
 import { acpAdapter } from './acp-adapters.js';
 import { acpDiagnosticsFor } from './acp-diagnostics.js';
@@ -14,7 +14,7 @@ export function createAccountRoutes({
   cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
   codex, codexService = () => codex, visibleCodexAccounts = () => [], activeCodexAccount = () => null, codexAccountById = () => null,
-  remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null,
+  remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, buildId = null,
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -60,6 +60,11 @@ export function createAccountRoutes({
     const prefs = getPrefs();
     const body = await readBody(req);
     const next = { ...prefs };
+    if (body.runtimeAlias !== undefined) {
+      const { runtime, alias } = body.runtimeAlias || {};
+      if (!resolveRuntime(runtime)) throw new HttpError(400, '没有这个 AI 服务或账号');
+      try { next.runtimeAliases = setAlias(prefs.runtimeAliases, String(runtime), alias); } catch (err) { throw new HttpError(400, err.message); }
+    }
     if (body.provider !== undefined && !(typeof body.runtime === 'string' && body.runtime)) next.remoteRuntime = null;
     if (typeof body.runtime === 'string' && body.runtime) {
       const rt = resolveRuntime(body.runtime);
@@ -184,6 +189,7 @@ export function createAccountRoutes({
       };
       if (versionService) init.version = { version: versionService.summary() };
       if (notifications) init.notify = { unread: notifications.unreadCount() };
+      if (buildId) init.build = { id: await buildId() };
       events.subscribe(res, init);
       return undefined;
     }
@@ -351,7 +357,7 @@ export function createAccountRoutes({
     const active = activeAccount();
     return sendJson(res, 200, {
       accounts: visibleClaudeAccounts().map((a) => ({
-        id: a.id, name: a.name, active: a === active, sharedHistory: a.sharedHistory,
+        id: a.id, name: getPrefs().runtimeAliases?.[runtimeId('claude', a.id)] || a.name, active: a === active, sharedHistory: a.sharedHistory,
         email: accountServices.get(a.id)?.data?.account?.email || null,
         plan: accountServices.get(a.id)?.data?.account?.plan || null,
       })),

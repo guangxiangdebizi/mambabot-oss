@@ -3,6 +3,7 @@ import { hydrateIcons, icon } from './icons.js';
 import {
   browserSnapshot, close as closeBrowser, helpKindLabel, open as openBrowser, startBrowserEvents, stopBrowserEvents,
 } from './browser.js';
+import { startTakeover, stopTakeover } from './takeover.js';
 import {
   closeFiles, initFiles, openFiles, openPath, openRemote, openUpload, refreshFilesSoon, setFilesRoot,
 } from './files.js';
@@ -46,7 +47,7 @@ import { setVersionState } from './version.js';
 import {
   EFFORT_LABEL, applyModels, bindModelPickerEvents, currentRuntime, currentSel, effortText, findModel,
   handleFastCommand, initModelPicker, loadModels, machineOf, modelByResolved, modelsOf, renderModelPop,
-  resolveTierFor, runtimeIdOf, runtimeInfo, runtimeShort, setRuntime, setSelection, toggleFastMode,
+  readableModelId, resolveTierFor, runtimeIdOf, runtimeInfo, runtimeShort, setRuntime, setSelection, toggleFastMode,
   updateModelChrome, updatePermChip,
 } from './model-picker.js';
 import { dayKey, dayLabel } from './time.js';
@@ -58,6 +59,7 @@ import {
   isHelpTool, isQuietTool, isShellTool, toolLabel,
 } from './tool-view.js';
 import { appendExtensionEvents } from './extension-source.js';
+import { appendRecovery } from './tool-recovery.js';
 import { closeNotifyInbox, initNotifyInbox, onNotifyEvent, openNotifyInbox } from './notify-ui.js';
 import { closeChatFind, handleMentionKey, initPalette, openChatFind } from './palette.js';
 import { closePops, handleMenuBackKey, initPopoverUi, openMenu, openPop, positionPop, toast } from './popover-ui.js';
@@ -72,6 +74,7 @@ import { failoverCard } from './failover.js';
 import { onDailyEvent } from './daily.js';
 import { initProjectSettings, openProjectSettings } from './project-settings.js';
 import { carryNote } from './carry-note.js';
+import { noteBrowserUse, replyBrowser, syncProjectBrowser } from './project-browser.js';
 import { initGitPanel, openGitPanel } from './git-panel.js';
 import { buildEmptyHandoffNode, handleHandoffCommand, initHandoffDoc, openHandoffDialog } from './handoff-doc.js';
 
@@ -86,7 +89,7 @@ const ui = {
   scrim: $('scrim'), menu: $('menu'), topNew: $('top-new'), sbCollapse: $('sb-collapse'),
   newChat: $('new-chat'), search: $('search'), groups: $('conv-groups'), convEmpty: $('conv-empty'),
   title: $('chat-title'),
-  modelBtn: $('model-btn'), modelBtnName: $('model-btn-name'), modelBtnEffort: $('model-btn-effort'), modelBtnTier: $('model-btn-tier'),
+  modelBtn: $('model-btn'), modelBtnName: $('model-btn-name'), modelBtnEffort: $('model-btn-effort'), modelBtnTier: $('model-btn-tier'), modelBtnTag: $('model-btn-tag'), modelBtnProj: $('model-btn-proj'),
   convMenuBtn: $('conv-menu-btn'), banner: $('banner'), scroller: $('scroller'), messages: $('messages'),
   jump: $('jump'), composer: $('composer'), attachList: $('attach-list'), input: $('input'),
   attachBtn: $('attach-btn'), fileInput: $('file-input'), send: $('send'),
@@ -265,6 +268,7 @@ function showLogin() {
   historyReads.cancel();
   closeStream();
   stopBrowserEvents();
+  stopTakeover();
   stopAppEvents();
   onBehaviorLoggedOut();
   authed = false;
@@ -288,6 +292,7 @@ async function showApp() {
   renderAccountTrigger();
   onBehaviorAuthed();
   if (state.serverFeatures?.browser !== false) startBrowserEvents(browserHooks);
+  startTakeover(browserHooks);
   if (!store.get('aw.sb') && getUiConfig().sidebar?.defaultCollapsed && !narrow.matches) document.body.classList.add('sb-collapsed');
   const id = location.hash.slice(1);
   if (id) await openConversation(id);
@@ -328,7 +333,7 @@ function newProject(onCreated = null) {
   ui.projectLoc.replaceChildren();
   const opt = (value, text) => { const o = el('option', '', text); o.value = value; ui.projectLoc.append(o); };
   opt('', '云机（这台服务器）');
-  for (const m of ms) opt(m.id, `${m.name} · ${m.host}${m.online === false ? '（离线）' : ''}`);
+  for (const m of ms) opt(m.id, `${m.name} · ${m.host}${m.online === false ? '（暂时连不上）' : ''}`);
   ui.projectLoc.value = '';
   projectLocation();
   ui.projectDialog.showModal();
@@ -686,8 +691,7 @@ function applyEvent(ev) {
     if (!msg.parts[ev.index]) msg.parts[ev.index] = { type: 'text', text: '' };
     msg.parts[ev.index].text += ev.delta;
   } else if (ev.type === 'meta') {
-    if (ev.modelUsed) msg.modelUsed = ev.modelUsed;
-    if (ev.usage) msg.usage = ev.usage;
+    for (const key of ['modelUsed', 'usage', 'browser']) if (ev[key]) msg[key] = ev[key];
     if (ev.contextMeter !== undefined) {
       if (state.conv) state.conv.contextMeter = ev.contextMeter;
       setContextMeter(ev.contextMeter);
@@ -711,6 +715,7 @@ function applyEvent(ev) {
     return;
   }
   scheduleMessageRender(msg);
+  noteBrowserUse(msg);
 }
 
 /* ================= rendering ================= */
@@ -827,12 +832,13 @@ function updateChrome() {
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   ui.projChip.hidden = !project;
   ui.projChipName.textContent = project?.name || '';
+  ui.modelBtnProj.textContent = project?.name || '';
   ui.projChip.title = project ? (project.remote
     ? `项目在 ${project.remote.machine || '远程机器'}：${project.remote.display}（点击浏览文件）`
     : `项目目录：${project.dir}（点击浏览文件）`) : '';
-  const pr = project?.remote ? {
-    machineId: project.remote.machineId, root: project.remote.path, label: project.remote.machine || '远程机器', display: project.remote.display,
-  } : null;
+  const { machineId, path: root, machine: label = '远程机器', display } = project?.remote || {};
+  const pr = machineId ? { machineId, root, label: label || '远程机器', display } : null;
+  syncProjectBrowser(project, state.conv, currentRuntime());
   setFilesRoot(project ? project.id : 'default', project?.name || '', pr);
   setTerminalRoot(project ? project.id : 'default', project?.name || '');
   scheduleSlotsRender();
@@ -961,9 +967,12 @@ function renderMessages() {
       const wrap = emptyState(project.name, '');
       const chip = el('button', 'empty-proj-chip');
       chip.type = 'button';
-      chip.append(icon('folder', 14), el('span', '', project.remote
-        ? `${project.remote.machine || '远程机器'} · ${project.remote.display}${project.remote.online === false ? '（离线）' : ''}`
+      const where = el('span', 'empty-proj-path');
+      where.append(el('bdi', '', project.remote
+        ? `${project.remote.machine || '远程机器'} · ${project.remote.display}${project.remote.online === false ? '（暂时连不上）' : ''}`
         : project.dir));
+      chip.title = where.textContent;
+      chip.append(icon('folder', 14), where);
       chip.addEventListener('click', openFiles);
       wrap.append(chip);
       if (stage === 'onboarding') {
@@ -1277,7 +1286,7 @@ function modelBadge(msg) {
   const reqRt = msg.requested ? runtimeIdOf(msg.requested) : currentRuntime();
   const want = msg.requested?.model ? findModel(msg.requested.model, reqRt) : null;
   const usedInfo = used ? modelByResolved(used) : null;
-  const name = usedInfo?.displayName || used || (want ? (want.value === 'default' ? '默认模型' : want.displayName) : '');
+  const name = usedInfo?.displayName || readableModelId(used) || (want ? (want.value === 'default' ? '默认模型' : want.displayName) : '');
   if (!name) return null;
   const effVal = msg.requested?.effort || want?.inferredEffort || usedInfo?.inferredEffort || '';
   const effort = effVal ? ` · ${EFFORT_LABEL[effVal] || effVal}` : '';
@@ -1423,10 +1432,12 @@ function fillAssistant(node, msg) {
   }
   const nav = branchNav(msg);
   if (nav) actions.append(nav);
-  const badge = modelBadge(msg);
-  if (badge) actions.append(badge);
-  const time = replyTime(msg);
-  if (time) actions.append(time);
+  const facts = [modelBadge(msg), replyBrowser(msg), replyTime(msg)].filter(Boolean);
+  if (facts.length) {
+    const meta = el('span', 'msg-meta');
+    meta.append(...facts);
+    actions.append(meta);
+  }
   node.append(actions);
 }
 
@@ -1493,6 +1504,11 @@ function activityBlock(tools, running, messageId) {
   built = true;
   const ul = el('ul', 'tool-list');
   appendExtensionEvents(ul, tools);
+  if (!running) appendRecovery(ul, tools, messageId, { api, currentProject, resume: text => {
+    if (!ui.input.value.trim()) setComposer(text);
+    else toast('已保留草稿。请确认已完成的步骤后再发送。');
+    ui.input.focus();
+  } });
   for (const t of tools) {
     const li = el('li', `tool-li tool-${t.state}`);
     const row = el('div', 'tool-row');
@@ -1518,7 +1534,7 @@ function activityBlock(tools, running, messageId) {
         const diff = extractDiff(part);
         if (diff) content.append(buildDiffNode(diff));
         else if (part.detail) content.append(el('pre', 'tool-detail', part.detail));
-        if (part.output) content.append(buildToolOutputNode(part.output, { toast }));
+        if (part.output) content.append(buildToolOutputNode(part.output, { toast, prose: t.name === 'subAgent' }));
         if (!diff && !part.detail && !part.output) content.append(el('p', '', '没有更多详情'));
         loaded = true;
       } catch (err) {
@@ -1755,14 +1771,17 @@ async function send(extra = {}) {
     if (draft) state.conv = null;
     const restored = fromComposer ? restoreComposer(saved.text, saved.attachments) : false;
     render();
-    if (err.status === 409 && err.data?.remoteOffline && restored) retryOffline = `${err.data.machine || '这台电脑'} `;
+    if (err.status === 409 && err.data?.remoteOffline && restored) retryOffline = err.message;
     else if (err.status !== 401) setError(ui.composerError, `发送失败：${err.message}${restored ? '。内容已放回输入框，可以重试' : ''}`);
   } finally {
     state.sending = false;
     updateChrome();
   }
-  // The project's computer is offline: ask before sending anyway (Claude is told so).
-  if (retryOffline && await confirmDialog('远程机器离线', `${retryOffline}当前离线，Claude 无法访问项目文件。仍然发送吗？发送后会告诉 Claude 这台电脑离线，不让它反复尝试连接。`, '仍然发送', false)) send({ ...extra, ignoreOffline: true });
+  if (retryOffline) {
+    loadMachines(true);
+    const note = `${retryOffline}仍要先处理不依赖项目文件的部分吗？`;
+    if (await confirmDialog('无法读取远程项目文件', note, '仍然发送', false)) send({ ...extra, ignoreOffline: true });
+  }
 }
 
 /** Adds to the running reply; Claude Code picks it up after the step it is on. */
@@ -2063,7 +2082,16 @@ initMonitor({
   // Connecting or disconnecting a computer changes the runtimes the model picker offers.
   modelsChanged: async () => { await loadModels(); updateModelChrome(); },
 });
-onMachinesChange(() => { if (authed) updateChrome(); });
+onMachinesChange((list) => {
+  if (!authed) return;
+  let changed = false;
+  for (const { remote } of state.projects) {
+    const machine = remote && list.find((m) => m.id === remote.machineId);
+    if (machine && remote.online !== machine.online) { remote.online = machine.online; changed = true; }
+  }
+  if (changed) renderList();
+  updateChrome();
+});
 initTerminal({ api, toast, claudeCommands, loadCommandIndex,
   loadClaudeCommand: (id) => {
     const command = claudeCommands().find((c) => c.id === id);

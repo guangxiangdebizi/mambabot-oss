@@ -23,6 +23,28 @@ export function isProtectedChat(chat, { activeConvId = null, selectedIds = null 
   );
 }
 
+/** How many projects the sidebar lists before folding the rest. */
+export const PROJECT_LIST_LIMIT = 5;
+
+/**
+ * Projects to list while the section is folded: the first `limit` in the owner's order, plus any
+ * further down that are pinned, open, running or current. Folding one row away is not worth a
+ * button, so a list only one over the limit stays whole.
+ */
+export function selectVisibleProjects(projects, {
+  limit = PROJECT_LIST_LIMIT, expanded = false, openIds = null, currentId = null,
+} = {}) {
+  const list = Array.isArray(projects) ? projects : [];
+  const cap = Number(limit);
+  const all = { visible: list, hiddenCount: 0, expandable: false, expanded: false };
+  if (!Number.isInteger(cap) || cap <= 0 || list.length <= cap + 1) return all;
+  const visible = list.filter((p, i) => i < cap || p.pinned || p.running || p.id === currentId || openIds?.has(p.id));
+  const hiddenCount = list.length - visible.length;
+  if (hiddenCount <= 0) return all;
+  if (expanded) return { visible: list, hiddenCount: 0, expandable: true, expanded: true };
+  return { visible, hiddenCount, expandable: true, expanded: false };
+}
+
 /**
  * Computes which chats of a project should render now and whether a fold toggle is needed.
  * Preserves the original recency order from `/api/conversations?project=<id>&pinned=0`.

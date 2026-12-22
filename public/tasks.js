@@ -1,4 +1,5 @@
 // Scheduled tasks sheet (#tasks-dialog): scannable L2 list with inline switch + L3 detail & form drilldown.
+import { hookPanel, manualInputs } from './task-workflow.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { createDrillStack, drillGroup, drillRow } from './drilldown.js';
@@ -14,7 +15,7 @@ let stack = null;
 const tasks = { list: [], timezone: '', error: '', poll: null, loaded: false };
 let scope = ALL_TASKS;
 let generation = 0;
-const taskHooks = () => ({ ...h, projects: () => tasks.projects || h.projects?.() || [] });
+const taskHooks = () => ({ ...h, tasks: () => tasks.list, projects: () => tasks.projects || h.projects?.() || [] });
 
 export function initTasks(hooks) {
   h = hooks;
@@ -105,7 +106,17 @@ function openTaskDetail(taskId) {
         timezone: tasks.timezone,
         onCloseDialog: () => $('tasks-dialog'),
         onEdit: (item) => openTaskForm(item),
-        onRun: (item) => taskAction(() => h.api(`/api/tasks/${item.id}/run`, { method: 'POST', body: {} }), '已开始运行'),
+        onHook: () => stack.push({ id: 'task-hook', title: 'n8n / Webhook', render: () => hookPanel(t, h, loadTasks) }),
+        onRun: (item) => {
+          const run = input => h.api(`/api/tasks/${item.id}/run`, { method: 'POST', body: { input } });
+          if (!item.dynamicPrompt) return taskAction(() => run(), '已开始运行');
+          stack.push({ id: 'task-inputs', title: '运行参数', render: () => manualInputs(item, async input => {
+            const data = await run(input);
+            tasks.list = data.tasks;
+            h.toast('已开始运行');
+            if (stack.top()?.id === 'task-inputs') stack.pop();
+          }) });
+        },
         onToggle: (item) => taskAction(() => h.api(`/api/tasks/${item.id}`, { method: 'PATCH', body: { enabled: !item.enabled } }), item.enabled ? '已停用' : '已启用'),
         onDelete: async (item) => {
           if (!(await h.confirm('删除定时任务？', `将删除“${item.name}”，之后不会再运行。已产生的对话会保留。`))) return;

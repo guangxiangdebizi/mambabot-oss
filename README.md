@@ -322,6 +322,27 @@ sudo nginx -t && sudo systemctl reload nginx
 
 证书 90 天有效，certbot 会自动续期并重载 nginx。
 
+<details>
+<summary>用 Caddy 或其他反向代理，页面反复提示「网络断开，正在自动重连」</summary>
+
+页面靠长连接接收更新，每 15 秒一次心跳，超过 40 秒没有收到就会重连。代理如果压缩或缓冲这些响应，心跳会积压。v0.35.0 起响应会标明编码，Caddy 2.6.2 开着 `encode gzip` 也能逐条送达。更早的版本，或自定义了压缩规则时，把实时路径排除在压缩之外，并关闭缓冲：
+
+```caddyfile
+example.com {
+    @compressible not path /api/events /api/browser/events /api/takeover/events /api/conversations/*/events /api/terminal/*/events
+    encode @compressible gzip
+    respond /internal/* 404
+    reverse_proxy 127.0.0.1:3400 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+}
+```
+
+只写 `/api/*/events` 会漏掉对话和终端这类多级路径。
+
+</details>
+
 ### 6. 启动，并设置开机自启
 
 ```sh
@@ -398,6 +419,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `AW_CLAUDE_ACCOUNTS` | — | 你自己在这台机器上的多个 Claude 账号，格式 `名称\|配置目录`，逗号分隔 |
 | `AW_CLAUDE_TZ` | 继承 `TZ` | 单独覆盖 Claude CLI 子进程的时区，填 `system` 则跟随宿主机 |
 | `AW_CODEX_BIN` / `AW_CODEX_HOME` | 未启用 / `~/.config/mambabot-codex` | 官方 Codex 可执行文件及其独立配置目录 |
+| `AW_ATTACHMENT_ORIGIN` | 自动 | 可信 HTTPS 站点地址，不带路径。`AW_TRUST_PROXY` 和 `AW_COOKIE_SECURE` 都为 `1` 时默认取 `AW_ALLOWED_HOSTS` 里的第一个域名，`off` 关闭。接入的电脑用一次性凭据拉取总计 ≥256 KiB 的附件，失败回退到 SFTP。反代需透传 `/api/attachment-pull` 的 `Authorization` 且禁止缓存。 |
 | `AW_CODEX_ACCOUNTS` | — | 多个 Codex 账号或 ChatGPT Team 空间目录，格式 `名称\|目录`，逗号分隔；也可在网页设置里直接添加 |
 | `AW_CLI_AUTO_UPDATE` / `AW_CLI_ROOT` | `1` / `~/.local/opt/mambabot-cli` | 自动把 CLI 更新到最新版（`0` 关闭）；MambaBot 自己保存的各版本 CLI 放在哪 |
 | `AW_NPM_REGISTRY` / `AW_NPM_MIRRORS` | 官方源 / `https://registry.npmmirror.com` | 下载 CLI 用的 npm 源；官方源连不上时依次换镜像 |
@@ -476,7 +498,7 @@ AW_CODEX_PROVIDER_KEY='<provider-key>'
 
 重启后，在设置 → AI 服务与记忆里检查 Codex。检查会发送一次可能计费的短请求。核对返回的服务商、模型和服务商访问日志中的 `POST /v1/responses`、模型 ID。对话上下文会发送到该服务商。服务只向本地 Codex 注入 `MAMBABOT_PROVIDER_KEY`。不要把密钥写入 URL、仓库或截图。此模式不提供 ChatGPT 额度和重置。
 
-[Codex 官方配置参考](https://developers.openai.com/codex/config-reference/) · [远程会话导入与长作业](docs/remote-work.md)
+[Codex 官方配置参考](https://developers.openai.com/codex/config-reference/) · [远程会话导入与长作业](docs/remote-work.md) · [记忆迁移与可选自动化](docs/memory-automation.md)
 
 Codex 对话使用持久的 Codex 线程：续接同一线程，从较早的消息分支时用 Codex 自己的 fork；`/compact`、`/btw`、`/status` 都走 Codex 自己的能力。
 

@@ -2,13 +2,14 @@
 // 1. Line-level LCS Unified Diff renderer for Edit / Write / MultiEdit / fileChange.
 // 2. Expandable, searchable, copyable tool output viewer (eliminating the dead-end 2000-char slice).
 import { el } from './dom.js';
+import { renderMarkdown } from './markdown.js';
 
 export const TOOL_LABELS = {
   Bash: '运行命令', commandExecution: '运行命令', Read: '读取文件', Write: '写入文件', Edit: '编辑文件',
   MultiEdit: '编辑文件', fileChange: '修改文件', NotebookEdit: '编辑笔记本', Glob: '查找文件', Grep: '搜索内容',
   WebFetch: '获取网页', WebSearch: '网络搜索', webSearch: '网络搜索', mcpToolCall: '调用工具', dynamicToolCall: '调用工具',
   'mcp__assistant-media__show_file': '展示文件',
-  Agent: '子任务', Task: '子任务', TodoWrite: '更新待办', Skill: '使用技能', ToolSearch: '加载工具',
+  subAgent: '子代理', missingService: '缺少服务', Agent: '子任务', Task: '子任务', TodoWrite: '更新待办', Skill: '使用技能', ToolSearch: '加载工具',
 };
 export const BROWSER_TOOLS = {
   tabs: '标签页', navigate: '打开网页', snapshot: '读取页面结构', act: '操作页面', read: '读取页面', grep: '搜索页面',
@@ -18,10 +19,12 @@ export const BROWSER_TOOLS = {
   browser_profiles: '浏览器配置', browser_target: '选择浏览器', save_skill: '保存浏览技能', mark_skill_run: '记录技能运行',
 };
 const BROWSER_PREFIX = 'mcp__browseros-neo__';
+const BROWSER_CALL = /^mcp__(?:browseros-neo|project-browser)__(.+)$/;
 export const isShellTool = (name) => name === 'Bash' || name === 'commandExecution';
 export const toolLabel = (name) => {
   if (TOOL_LABELS[name]) return TOOL_LABELS[name];
-  if (name?.startsWith(BROWSER_PREFIX)) return `浏览器 · ${BROWSER_TOOLS[name.slice(BROWSER_PREFIX.length)] || name.slice(BROWSER_PREFIX.length)}`;
+  const browser = BROWSER_CALL.exec(name || '')?.[1];
+  if (browser) return `浏览器 · ${BROWSER_TOOLS[browser] || browser}`;
   return name?.startsWith('mcp__') ? name.split('__').slice(1).join(' · ') : name || '工具';
 };
 export const isHelpTool = (name) => name === `${BROWSER_PREFIX}request_human_help`;
@@ -99,8 +102,13 @@ export function buildDiffNode(diff) {
   return box;
 }
 
-/** Builds an expandable, searchable, copyable tool output block. */
-export function buildToolOutputNode(rawOutput, { toast } = {}) {
+/** Builds an expandable, searchable, copyable tool output block; `prose`: an AI's own words, shown as such. */
+export function buildToolOutputNode(rawOutput, { toast, prose = false } = {}) {
+  if (prose) {
+    const said = el('div', 'agent-output');
+    said.append(renderMarkdown(String(rawOutput || '')));
+    return said;
+  }
   const text = String(rawOutput || '');
   const isLong = text.length > OUTPUT_PREVIEW;
   let expanded = !isLong;

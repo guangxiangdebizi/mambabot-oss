@@ -274,7 +274,7 @@ export class ExtensionRegistry extends ProjectSkills {
     const servers = this.installed(scope).filter(row => row.kind === 'mcp');
     for (const row of servers) additions[row.name] = await this.serverSpec(row, project, runtime);
     if (this.state !== current) fail('扩展设置已变更，请重试');
-    this.bindRun(runId, scope);
+    if (runId) this.bindRun(runId, scope);
     return { scope, disabled, additions, restored: restored.filter(name => known.includes(name)), current };
   }
 

@@ -6,9 +6,10 @@ import { isConnectionError, reportLost, whenOnline } from './live.js';
 import { icon } from './icons.js';
 import { el, iconButton } from './dom.js';
 import { checkMachine } from './machines.js';
+import { titleLine } from './sidebar-title.js';
 import { makeSortable } from './sortable.js';
 import { getUiConfig } from './ui-prefs.js';
-import { createProjectFoldStore, selectVisibleProjectChats } from './sidebar-collapse.js';
+import { createProjectFoldStore, selectVisibleProjectChats, selectVisibleProjects } from './sidebar-collapse.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -16,8 +17,10 @@ const ui = {
   filters: $('sb-filters'), batch: $('sb-batch'),
 };
 const FILTERS = [
-  ['', '全部'], ['running', '运行中'], ['approval', '待审批'], ['unread', '未读'], ['archived', '已归档'],
+  ['', '全部'], ['running', '运行中'], ['approval', '待审批'], ['unread', '未读'],
 ];
+// The fold store's key for the project list itself (project ids never start with '*').
+const PROJECT_LIST_KEY = '*projects';
 let batchMode = false;
 const selectedIds = new Set();
 
@@ -84,16 +87,7 @@ export async function refreshList() {
 /** Online state of the machines remote projects live on (each checked at most once a minute). */
 function checkRemoteProjects() {
   const ids = [...new Set(state.projects.filter((p) => p.remote).map((p) => p.remote.machineId))];
-  for (const id of ids) {
-    checkMachine(id).then((m) => {
-      if (!m) return;
-      let changed = false;
-      for (const p of state.projects) {
-        if (p.remote?.machineId === id && p.remote.online !== m.online) { p.remote.online = m.online; changed = true; }
-      }
-      if (changed) renderList();
-    });
-  }
+  for (const id of ids) checkMachine(id);
 }
 
 /** Next page when the sidebar is scrolled to its end. */
@@ -172,7 +166,7 @@ function convRow(c) {
   if (c.matchedMessageId) btn.dataset.around = c.matchedMessageId;
   if (state.conv?.id === c.id) btn.setAttribute('aria-current', 'page');
   const label = el('span', 'conv-text');
-  label.append(el('span', 'conv-title', c.title || '新对话'));
+  label.append(titleLine(c.title || '新对话'));
   // Searching, filtered, or in the pinned section, a chat names its project.
   const project = (state.query.trim() || state.listFilter || c.pinned) && findProject(c.projectId);
   if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
@@ -224,7 +218,12 @@ function projectSection() {
     li.append(b);
     ul.append(li);
   }
-  for (const p of state.projects) {
+  const shown = selectVisibleProjects(state.projects, {
+    expanded: Boolean(foldStore?.isExpanded(PROJECT_LIST_KEY)),
+    openIds: state.openProjects,
+    currentId: state.conv ? state.conv.projectId : state.draftProject,
+  });
+  for (const p of shown.visible) {
     const open = state.openProjects.has(p.id);
     const li = el('li', 'proj-li');
     li.dataset.sortId = p.id;
@@ -237,7 +236,7 @@ function projectSection() {
     const label = el('span', 'conv-text');
     label.append(el('span', 'conv-title', p.name));
     // A project on one of the owner's computers names the machine, and says when it is offline.
-    if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 离线' : ''}`));
+    if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 暂时连不上' : ''}`));
     btn.append(icon(open ? 'chevron-down' : 'chevron-right', 14), icon(p.remote ? 'monitor' : 'folder', 18), label);
     if (p.pinned) btn.append(pinBadge());
     if (p.running && !open) btn.append(el('span', 'conv-running'));
@@ -288,6 +287,17 @@ function projectSection() {
   }
   if (pinned.children.length) box.append(pinned);
   box.append(ul);
+  if (shown.expandable) {
+    const all = el('button', 'proj-fold-toggle proj-list-fold');
+    all.type = 'button';
+    all.dataset.project = PROJECT_LIST_KEY;
+    all.setAttribute('aria-expanded', String(shown.expanded));
+    all.append(
+      icon(shown.expanded ? 'chevron-up' : 'chevron-down', 14),
+      el('span', '', shown.expanded ? '收起项目' : `其余 ${shown.hiddenCount} 个项目`),
+    );
+    box.append(all);
+  }
   return box;
 }
 
@@ -299,24 +309,37 @@ function renderFilterBar() {
   ui.filters.hidden = !hasAny;
   if (!hasAny) return;
   ui.filters.replaceChildren();
-  for (const [id, label] of FILTERS) {
-    const b = el('button', 'sb-pill', label);
-    b.type = 'button';
-    b.setAttribute('aria-pressed', String(f === id));
-    b.addEventListener('click', () => {
-      if (state.listFilter === id) return;
-      state.listFilter = id;
-      state.conversations = [];
-      state.listCursor = null;
-      refreshList();
-    });
-    ui.filters.append(b);
-  }
-  const bm = el('button', 'sb-pill', batchMode ? '完成多选' : '多选');
-  bm.type = 'button';
-  bm.setAttribute('aria-pressed', String(batchMode));
-  bm.addEventListener('click', () => { batchMode = !batchMode; selectedIds.clear(); renderList(); });
-  ui.filters.append(bm);
+  const pill = (label, pressed, run) => {
+    const el_ = el('button', 'sb-pill', label);
+    el_.type = 'button';
+    el_.setAttribute('aria-pressed', String(pressed));
+    el_.addEventListener('click', run);
+    ui.filters.append(el_);
+  };
+  // The state filters are exclusive with the archive, so the archive view offers only the way back.
+  for (const [id, label] of f === 'archived' ? [FILTERS[0], ['archived', '已归档']] : FILTERS) pill(label, f === id, () => setFilter(id));
+  const more = iconButton('more', '归档与多选', 'sb-pill sb-pill-more');
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-expanded', 'false');
+  more.addEventListener('click', () => hooks.openMenu(more, [
+    { icon: 'archive', label: f === 'archived' ? '返回全部对话' : '已归档', run: () => setFilter(f === 'archived' ? '' : 'archived') },
+    { icon: 'check', label: batchMode ? '完成多选' : '多选对话', run: toggleBatch },
+  ]));
+  ui.filters.append(more);
+}
+
+function toggleBatch() {
+  batchMode = !batchMode;
+  selectedIds.clear();
+  renderList();
+}
+
+function setFilter(id) {
+  if (state.listFilter === id) return;
+  state.listFilter = id;
+  state.conversations = [];
+  state.listCursor = null;
+  refreshList();
 }
 
 function renderBatchBar() {
@@ -341,6 +364,7 @@ function renderBatchBar() {
       ? [Object.assign(el('button', 'link-btn', '取消归档'), { type: 'button', disabled: !n, onclick: () => runBatch('unarchive') })]
       : [Object.assign(el('button', 'link-btn', '归档'), { type: 'button', disabled: !n, onclick: () => runBatch('archive') })]),
     Object.assign(el('button', 'link-btn danger-text', '删除'), { type: 'button', disabled: !n, onclick: () => runBatch('delete') }),
+    Object.assign(el('button', 'link-btn', '完成'), { type: 'button', onclick: toggleBatch }),
   );
 }
 
@@ -467,11 +491,9 @@ async function saveOrder(list, ids) {
   if (renderLater || !ids) renderList();
   if (!ids) return;
   const moved = new Set(ids);
-  const group = list.classList.contains('proj-pinned');
-  const rest = state.projects.filter((p) => !moved.has(p.id) && Boolean(p.pinned) !== group);
   const byId = new Map(state.projects.map((p) => [p.id, p]));
-  const sorted = ids.map((id) => byId.get(id)).filter(Boolean);
-  state.projects = group ? [...sorted, ...rest] : [...rest, ...sorted];
+  const next = ids.map((id) => byId.get(id)).filter(Boolean);
+  state.projects = state.projects.map((p) => (moved.has(p.id) ? next.shift() : p));
   try {
     const res = await api('/api/projects/order', { method: 'PUT', body: { ids: state.projects.map((p) => p.id) } });
     state.projects = res.projects;

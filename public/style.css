@@ -154,6 +154,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .conv-text { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 0; }
 .conv-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-sched { display: inline-block; vertical-align: -2px; margin-right: 5px; color: var(--text-3); }
 .conv-snippet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-2); }
 .conv-running { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; animation: pulse 1.2s ease-in-out infinite; }
 .conv-more {
@@ -172,16 +173,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .menu-btn, .top-new { display: none; }
 .sb-collapsed .menu-btn, .sb-collapsed .top-new { display: inline-grid; }
 .topbar-spacer { flex: 1; }
-.model-btn {
-  display: inline-flex; align-items: center; gap: 6px; min-height: 40px; max-width: 100%; padding: 0 10px 0 12px;
-  border: 0; border-radius: 10px; background: transparent; cursor: pointer; font-size: 17px; font-weight: 600;
-  min-width: 0;
-}
-.model-btn:hover, .model-btn[aria-expanded="true"] { background: var(--hover); }
-.model-btn-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-btn-effort { color: var(--text-2); font-weight: 500; font-size: 15px; white-space: nowrap; }
-.model-btn-caret { display: grid; color: var(--text-3); }
-.model-btn-caret .ico { width: 16px; height: 16px; }
 .top-chip {
   display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 999px;
   border: 1px solid var(--border-strong); background: var(--bg); cursor: pointer; font-size: 14px; position: relative;
@@ -233,6 +224,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .msg-time { font-size: 12px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .msg-user .msg-actions .msg-time { margin-left: 4px; }
 .msg-assistant .msg-actions .msg-time { margin-left: 6px; }
+.msg-meta { display: inline-flex; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+@media (max-width: 767px) { .msg-meta { flex-basis: 100%; } .msg-meta > :first-child { margin-left: 4px; } }
 .day-divider { display: flex; align-items: center; gap: 12px; margin: 4px 0 24px; font-size: 12px; color: var(--text-3); }
 .day-divider::before, .day-divider::after { content: ''; flex: 1; border-top: 1px solid var(--border); }
 .act { width: 32px; height: 32px; border-radius: 8px; }
@@ -473,8 +466,6 @@ button { -webkit-tap-highlight-color: transparent; }
   #sb-collapse { display: none; }
   .sb-head { justify-content: flex-end; }
   .topbar { padding-left: 4px; padding-right: 4px; }
-  .model-btn { font-size: 16px; padding: 0 6px 0 8px; }
-  .model-btn-effort { font-size: 14px; }
   .messages { padding: 12px 16px 24px; }
   .bubble { max-width: 88%; }
   .composer-wrap { padding: 0 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
@@ -491,7 +482,6 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 @media (pointer: coarse), (hover: none) { .composer-hint { display: none !important; } }
 @media (max-width: 360px) {
-  .model-btn-effort { display: none; }
   .messages { padding-left: 12px; padding-right: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -862,6 +852,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .path-link:hover { color: var(--accent); }
 @media (max-width: 767px) {
   .proj-chip { padding: 0 8px; max-width: 120px; }
+  .fpanel.viewing .fp-root { display: none; }
   .fp-body { margin: 0; border-radius: 0; border-left: 0; border-right: 0; border-bottom: 0; }
 }
 

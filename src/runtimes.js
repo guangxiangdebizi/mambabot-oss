@@ -63,6 +63,7 @@ const BROWSER_HANDOFF = [
   '浏览器：browseros-neo 工具连接的是这台服务器上的一个真实浏览器，所有者可以在网页右侧实时看到它。',
   '遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：调用 request_human_help（kind 选 login/captcha/approval/other，reason 用中文简述需要所有者做什么），然后反复调用 await_human_help 直到状态为 resolved，期间不要操作页面。',
   '所有者交还控制后，先用 snapshot 或 read 核实页面上确实已登录或已完成，再继续任务；没有核实之前不要声称登录成功。',
+  '其他电脑上的浏览器（Waymark、Chrome、Edge 等开着调试端口的）遇到这类步骤时，调用 assistant-tasks 的 request_takeover（url_contains 填页面网址的一段），所有者的手机会立即弹出实时画面由本人操作；然后反复调用 await_takeover 直到不再是 waiting。不要把验证码截图发到对话里让所有者报编号，也不要自己识别或点击验证码。',
 ];
 const TOOLS_HANDOFF = [
   '图文并茂：网页会把回复里的 Markdown 图片直接显示出来。讲解时需要配图（截图、图表、示意图、网上的图片），就在正文相应位置写 ![简短说明](地址)，可以和文字穿插、一条回复放多张。地址可以是本机文件的绝对路径、相对当前工作目录的路径，或 https 图片链接（服务器代为加载，所有者在国内也能看到）。本机图片在回复结束时自动保存一份，之后文件被删也不影响显示。不要为了显示图片再额外调用工具。',
@@ -87,6 +88,12 @@ const MODE_NOTE = {
   bypassPermissions: '当前权限模式：完全放行，所有者选择了不逐条确认，工具调用（包括 sudo -n）会直接执行。正因为没有确认环节：删除数据、修改系统或服务配置、对外发送消息/发帖/付款这类不可逆操作，先在回复里说明并得到所有者明确同意再做。',
 };
 
+function connectionNote(remote) {
+  if (!remote?.connectionError && !remote?.offline) return '';
+  const reason = remote.connectionError || '远程连接检查未通过';
+  return `发送消息时，服务器暂时无法连接项目所在的电脑（${reason}）。不要反复尝试连接，也不要推断电脑已关机。继续能完成的部分，说明哪些操作需要恢复连接。`;
+}
+
 /** Where the chat's project lives: this server, or one of the owner's computers over SSH. */
 export function projectNote(project, cwd) {
   if (!project) return `工作目录：${cwd}。`;
@@ -97,7 +104,7 @@ export function projectNote(project, cwd) {
     r.windows ? '这台机器是 Windows，ssh 登录后的默认 shell 是 PowerShell 或 cmd，不是 bash；路径用 Windows 写法。' : '',
     `服务器上的工作目录 ${cwd} 只用来放这个项目的 CLAUDE.md、记忆和临时文件；所有者在网页右侧“文件”面板里看到的是远程目录，回复里写远程文件的完整路径即可。`,
     r.missing ? '注意：这台远程机器已经从设置里删除。' : '',
-    r.offline ? `注意：发送这条消息时「${r.name}」无法连接（离线、休眠或网络断开）。不要反复尝试连接；先告诉所有者机器离线，说明哪些事要等它上线后再做。` : '',
+    connectionNote(r),
   ].filter(Boolean).join('');
 }
 
@@ -107,6 +114,7 @@ export function remoteNote(remote, project = null) {
   return [
     `你运行在所有者自己的电脑「${remote.name}」上（${windows ? 'Windows' : remote.os === 'macos' ? 'macOS' : 'Linux'}），不是 MambaBot 服务器：用的是这台电脑上登录的账号和额度，读写、执行的都是这台电脑上的文件和程序。所有者通过 MambaBot 网页和你对话，网页上只看得到你的文字回复。`,
     `工作目录：${remote.cwd || '用户主目录'}。${project?.remote?.sameMachine ? `这个对话属于项目“${project.name}”，项目文件就在这个目录里。` : ''}`,
+    connectionNote(project?.remote),
     windows ? '这台电脑是 Windows：路径用 Windows 写法，Bash 工具如不可用就用 PowerShell。' : '',
     remote.mcp
       ? 'MambaBot 服务器的工具在这里也能用：assistant-tasks（待办、定时任务、共享记忆 memory_search / memory_upsert、实时界面定制）和 assistant-media 的 show_file（path 写这台电脑上文件的完整路径，网页会取回一份显示给所有者）。所有者要求调整 MambaBot 网页界面布局时，用 assistant-tasks 的界面工具，不要修改任何源码。服务器浏览器在这里不可用。回复里引用的本机图片网页上无法直接显示：要交付文件，用 show_file。'
@@ -116,6 +124,20 @@ export function remoteNote(remote, project = null) {
 }
 
 const REMOTE_WIN_HANDOFF_CAP = 22000;
+
+/** A runtime under the owner's own short name; what it is called otherwise stays in `baseName`. */
+export function withAlias(entry, alias) {
+  if (!alias) return entry;
+  return { ...entry, alias, baseName: entry.name, name: `${entry.name.split('·')[0].trim()} · ${alias}`, short: alias };
+}
+
+/** `aliases` (runtime id → name) with one set, changed or, when empty, removed. */
+export function setAlias(aliases, id, raw) {
+  const { [id]: _old, ...rest } = aliases || {};
+  const alias = String(raw ?? '').replace(/[\s·]+/g, ' ').trim();
+  if ([...alias].length > 24) throw new Error('备注名最多 24 个字');
+  return alias ? { ...rest, [id]: alias } : rest;
+}
 
 export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, systemKernel = '', handoffExtra = '' }) {
   const kernelPart = systemKernel ? [systemKernel] : [];

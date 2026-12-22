@@ -115,10 +115,18 @@ function renderComposerSlot(surface) {
   syncComposerOverflow();
 }
 
+let overflowWatch = null;
+
 function syncComposerOverflow() {
   const host = $('composer-slot');
   if (!host) return;
-  host.classList.toggle('is-overflowing', host.scrollWidth > host.clientWidth + 2);
+  if (!overflowWatch && typeof ResizeObserver === 'function') {
+    overflowWatch = new ResizeObserver(syncComposerOverflow);
+    overflowWatch.observe(host);
+  }
+  const last = host.lastElementChild;
+  const end = last ? last.getBoundingClientRect().right - host.getBoundingClientRect().left + host.scrollLeft : 0;
+  host.classList.toggle('is-overflowing', end > host.clientWidth + 2);
 }
 
 /* ---------------- 2. composer_plus ---------------- */
@@ -138,6 +146,7 @@ export function openPlusMenu(anchor) {
   items.push({
     icon: 'file',
     label: '把输入框文字转成 Markdown 附件',
+    disabled: !$('input')?.value.trim(),
     run: () => window.dispatchEvent(new CustomEvent('mambabot:paste-as-md')),
   });
   items.push({

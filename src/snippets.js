@@ -118,7 +118,7 @@ export class SnippetStore {
 
 /* ---------------- assistant-tasks MCP tools ---------------- */
 
-const PLACEHOLDER_DOC = '内容里可用 {{selection}}（插入时页面上选中的文字，没有选中则为输入框里已有的文字）、{{clipboard}}（剪贴板文字）、{{date}}（当天日期），插入时由网页替换。';
+const PLACEHOLDER_DOC = '内容里可用 {{selection}}（插入时页面上选中的文字，没有选中则为输入框里已有的文字）、{{clipboard}}（剪贴板文字）、{{date}}（当天日期）、{{input.主题}}（自定义字段，插入时填写，同名只填一次），插入时由网页替换。';
 
 export const SNIPPET_TOOLS = [
   {

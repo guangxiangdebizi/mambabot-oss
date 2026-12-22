@@ -1,3 +1,4 @@
+import { sshFailure, connectionMessage, operationError } from './ssh-diagnostics.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { open, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
@@ -5,6 +6,7 @@ import { homedir } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { copyTimeout, lanes } from './lanes.js';
+import { managedSpawnOptions, reapTree } from './proc.js';
 import { browseDir, resolveProjectDir } from './machine-browse.js';
 import { buildPreview, kindOf, previewPart, typeOf } from './preview.js';
 import { RemoteFiles } from './remote-files.js';
@@ -47,10 +49,7 @@ const MAX_ROOTS = 10;
 export const sshHosts = parseSshHostsText;
 
 /** The connection itself failed (machine off, tunnel down, key refused), not a file operation. */
-function offline(res) {
-  return res.timedOut || res.code === 255 || res.code === -1
-    || /ssh:|connection (refused|closed|timed out|reset)|could not resolve|no route|network is unreachable|host key verification|permission denied \(|banner exchange|kex_exchange/i.test(res.stderr);
-}
+const offline = (res) => Boolean(sshFailure(res));
 
 /**
  * Runs a program; resolves { code, stdout, stderr, timedOut }. With `stderrFile` the program
@@ -62,9 +61,9 @@ async function run(bin, args, { input = '', timeoutMs, stderrFile = null, onChil
   const res = await new Promise((resolve) => {
     let child;
     try {
-      child = spawn(bin, args, {
+      child = spawn(bin, args, managedSpawnOptions({
         env: { ...process.env, LC_ALL: 'C.UTF-8' }, stdio: errFd ? ['ignore', 'ignore', errFd.fd] : ['pipe', 'pipe', 'pipe'],
-      });
+      }));
     } catch (err) {
       resolve({ code: -1, stdout: '', stderr: err.message });
       return;
@@ -73,13 +72,14 @@ async function run(bin, args, { input = '', timeoutMs, stderrFile = null, onChil
     let stdout = '';
     let stderr = '';
     let done = false;
+    let expired = false;
     const finish = (code) => {
-      if (done) return;
+      if (done || (expired && code !== 'timeout')) return;
       done = true;
       clearTimeout(timer);
       resolve({ code, stdout, stderr, timedOut: code === 'timeout' });
     };
-    const timer = setTimeout(() => { child.kill('SIGKILL'); finish('timeout'); }, timeoutMs);
+    const timer = setTimeout(() => { expired = true; reapTree(child).then(() => finish('timeout')); }, timeoutMs);
     child.on('error', (err) => { stderr += err.message; finish(-1); });
     if (errFd) {
       child.on('exit', (code) => finish(code));
@@ -113,7 +113,7 @@ export class MachineStore {
     // null: never start a shared connection (sftp then connects on its own every time).
     this.sshBin = cfg.sshBin === undefined ? 'ssh' : cfg.sshBin;
     this.sshPrefixArgs = cfg.sshPrefixArgs || [];
-    this.masters = new Map();
+    this.masters = new WeakMap();
     this.masterAt = new Map();
     this.realRoots = new Map();
     this.maxFile = cfg.remoteMaxBytes || 20 * 1024 * 1024;
@@ -121,6 +121,8 @@ export class MachineStore {
     this.lists = new Map();
     this.browses = new Map();
     this.status = new Map();
+    this.probes = new WeakMap();
+    this.sequence = 0;
     this.copies = new Map();
     this.extraRootsOf = null;
     this.files = new RemoteFiles(this, offline);
@@ -150,7 +152,7 @@ export class MachineStore {
     return {
       id: m.id, name: m.name, host: m.host, writable: Boolean(m.writable),
       roots: m.roots.map((p) => ({ path: p, display: displayPath(p) })),
-      online: s ? s.online : null, error: s?.online === false ? s.error : null, checkedAt: s ? new Date(s.at).toISOString() : null,
+      stage: s?.stage || null, online: s ? s.online : null, error: s?.error || null, checkedAt: s ? new Date(s.at).toISOString() : null,
     };
   }
 
@@ -188,13 +190,18 @@ export class MachineStore {
   async update(id, body) {
     const m = this.get(id);
     if (!m) throw new MachineError(404, '远程机器不存在');
-    Object.assign(m, await this.validate(body, m));
+    // Object identity is the configuration generation for in-flight requests.
+    const next = { ...m, ...await this.validate(body, m) };
+    const index = this.items.indexOf(m);
+    if (index < 0) throw new MachineError(409, '机器设置已更改，请重新加载');
+    this.items[index] = next;
+    this.masterAt.delete(m.id);
     this.lists.clear();
     this.browses.clear();
     this.realRoots.clear();
     this.status.delete(id);
     await this.save();
-    return m;
+    return next;
   }
 
   async remove(id) {
@@ -202,6 +209,7 @@ export class MachineStore {
     this.items = this.items.filter((m) => m.id !== id);
     if (this.items.length === before) return false;
     this.status.delete(id);
+    this.masterAt.delete(id);
     await this.save();
     return true;
   }
@@ -211,22 +219,43 @@ export class MachineStore {
    * `-oControlMaster no` to ssh: it can use a shared connection but never opens one, so
    * `master()` opens it first. Through a reverse tunnel that saves about 2 s per folder.
    */
-  async sftp(m, commands, timeoutMs = LIST_TIMEOUT_MS, copyBytes = 0) {
-    const master = await this.master(m);
+  async sftp(m, commands, timeoutMs = LIST_TIMEOUT_MS, copyBytes = 0, { fresh = false } = {}) {
+    const master = !fresh && await this.master(m);
     if (master && master.code !== 0 && offline(master)) return master;
-    const res = await run(this.sftpBin, [
-      ...this.sftpPrefixArgs, ...(copyBytes ? lanes.options(m.host, 'get') : []), '-q', '-b', '-', ...this.sshOptions(), '--', m.host,
+    return run(this.sftpBin, [
+      ...this.sftpPrefixArgs, ...(copyBytes ? lanes.options(m.host, 'get') : []), '-b', '-', ...this.sshOptions(fresh), '--', m.host,
     ], { input: `${commands.join('\n')}\n`, timeoutMs, onChild: (child) => { if (copyBytes) lanes.copy(m.host, child, copyBytes, 'get'); } });
-    // A failure may mean the shared connection died with the tunnel: check it next time.
-    if (res.code === 0 && this.sshBin) this.masterAt.set(m.id, Date.now());
-    else this.masterAt.delete(m.id);
+  }
+
+  // Publish only observations of transport, in request order. A file error,
+  // a local deadline or a cached directory is not a new connection failure.
+  observe(m) {
+    const seq = ++this.sequence;
+    return (res, { probe = false, fresh = false } = {}) => {
+      if (this.get(m.id) !== m || this.status.get(m.id)?.seq > seq) return;
+      const failure = sshFailure(res);
+      const ok = res.code === 0 || (!failure && /^sftp> /m.test(res.stdout || ''));
+      if (!failure && !ok && !probe) return;
+      const online = failure ? false : ok ? true : null;
+      const error = ok ? null : failure?.detail || operationError(res) || '远程检查未通过';
+      const at = Math.max(Date.now(), (this.status.get(m.id)?.at || 0) + 1);
+      this.status.set(m.id, { seq, online, error, stage: failure?.stage, at });
+      if (!ok) this.masterAt.delete(m.id);
+      else if (!fresh && this.sshBin) this.masterAt.set(m.id, Date.now());
+    };
+  }
+
+  async batch(m, ...args) {
+    const publish = this.observe(m);
+    const res = await this.sftp(m, ...args);
+    publish(res);
     return res;
   }
 
-  sshOptions() {
+  sshOptions(fresh = false) {
     return [
-      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
-      '-o', `ControlPath=${join(this.ctlDir, '%C')}`,
+      '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
+      '-o', fresh ? 'ControlPath=none' : `ControlPath=${join(this.ctlDir, '%C')}`,
     ];
   }
 
@@ -237,21 +266,17 @@ export class MachineStore {
    */
   master(m) {
     if (!this.sshBin || Date.now() - (this.masterAt.get(m.id) || 0) < MASTER_FRESH_MS) return Promise.resolve(null);
-    if (this.masters.has(m.id)) return this.masters.get(m.id);
-    const ssh = (args, timeoutMs) => run(this.sshBin, [...this.sshPrefixArgs, '-q', ...this.sshOptions(), ...args, '--', m.host], {
+    if (this.masters.has(m)) return this.masters.get(m);
+    const ssh = (args, timeoutMs) => run(this.sshBin, [...this.sshPrefixArgs, ...this.sshOptions(), ...args, '--', m.host], {
       timeoutMs, stderrFile: join(this.ctlDir, `${m.id}.log`),
     });
     const p = (async () => {
-      if ((await ssh(['-O', 'check'], 5000)).code === 0) {
-        this.masterAt.set(m.id, Date.now());
-        return null;
-      }
+      if ((await ssh(['-O', 'check'], 5000)).code === 0) return null;
       const res = await ssh(['-o', 'ControlMaster=yes', '-o', `ControlPersist=${PERSIST_S}`, '-N', '-f'], 20000);
-      if (res.code === 0) this.masterAt.set(m.id, Date.now());
-      else this.log.warn?.(`远程机器 ${m.name} 共享连接未建立：${res.stderr.trim().split('\n')[0] || res.code}`);
+      if (res.code !== 0) this.log.warn?.(`远程机器 ${m.name} 共享连接未建立：${sshFailure(res)?.detail || res.code}`);
       return res;
-    })().finally(() => this.masters.delete(m.id));
-    this.masters.set(m.id, p);
+    })().finally(() => this.masters.delete(m));
+    this.masters.set(m, p);
     return p;
   }
 
@@ -268,11 +293,11 @@ export class MachineStore {
   fail(m, res) {
     const msg = (res.stderr || '').split('\n').map((s) => s.trim()).filter(Boolean);
     const first = msg[0] || '';
-    if (offline(res)) {
-      this.status.set(m.id, { online: false, error: res.timedOut ? '连接超时' : first.slice(0, 200), at: Date.now() });
-      return new MachineError(503, `${m.name} 离线或无法连接${first && !res.timedOut ? `（${first.slice(0, 160)}）` : res.timedOut ? '（连接超时）' : ''}`, { offline: true });
+    const failure = sshFailure(res);
+    if (failure) {
+      return new MachineError(503, connectionMessage(m.name, failure), { offline: true, stage: failure.stage });
     }
-    this.status.set(m.id, { online: true, at: Date.now() });
+    if (operationError(res)) return new MachineError(res.timedOut ? 504 : 502, operationError(res));
     if (/not found|no such file|couldn't canonicali[sz]e|can't change directory/i.test(res.stderr)) return new MachineError(404, '文件或目录不存在');
     if (/permission denied/i.test(res.stderr)) return new MachineError(403, '远程机器上没有权限读取这个位置');
     return new MachineError(502, `读取远程机器失败${first ? `：${first.slice(0, 160)}` : ''}`);
@@ -302,10 +327,9 @@ export class MachineStore {
     const known = this.realRoots.get(rootKey);
     const roots = known && Date.now() - known.at < REAL_ROOT_TTL_MS ? known : null;
     const head = roots ? [] : [`cd ${quote(allowed)}`, 'pwd', `cd ${quote(base)}`, 'pwd'];
-    const res = await this.sftp(m, [...head, `cd ${quote(target)}`, 'pwd', 'ls -lna']);
+    const res = await this.batch(m, [...head, `cd ${quote(target)}`, 'pwd', 'ls -lna']);
     const secs = MachineStore.sections(res.stdout);
     if (res.code !== 0) throw this.fail(m, res);
-    this.status.set(m.id, { online: true, at: Date.now() });
     const pwd = (s) => unescapeSftp((s?.lines.find((l) => l.startsWith('Remote working directory: ')) || '').slice('Remote working directory: '.length));
     const allowedReal = roots ? roots.allowedReal : pwd(secs[1]);
     const rootReal = roots ? roots.rootReal : pwd(secs[3]);
@@ -352,16 +376,26 @@ export class MachineStore {
 
   resolveProjectDir(id, rawPath) { return resolveProjectDir(this, id, rawPath); }
 
-  /** Online check: the first root can be opened. Cached for a short while. */
+  /** A read-only SFTP round trip. Manual checks bypass the multiplexed socket. */
   async check(id, { force = false } = {}) {
     const m = this.get(id);
     if (!m) throw new MachineError(404, '远程机器不存在');
+    const active = this.probes.get(m);
+    if (active && (!force || active.force)) return active.promise;
     const s = this.status.get(id);
     if (!force && s && Date.now() - s.at < STATUS_TTL_MS) return this.view(m);
-    const res = await this.sftp(m, [`cd ${quote(m.roots[0])}`, 'pwd'], 15000);
-    if (res.code === 0) this.status.set(id, { online: true, at: Date.now() });
-    else this.fail(m, res);
-    return this.view(m);
+    const publish = this.observe(m);
+    const probe = { force };
+    probe.promise = this.sftp(m, ['pwd'], 15000, 0, { fresh: force }).then((res) => {
+      if (this.get(id) !== m) throw new MachineError(409, '机器设置已更改，请重新检查');
+      publish(res, { probe: true, fresh: force });
+      const current = this.probes.get(m);
+      return current && current !== probe ? current.promise : this.view(m);
+    }).finally(() => {
+      if (this.probes.get(m) === probe) this.probes.delete(m);
+    });
+    this.probes.set(m, probe);
+    return probe.promise;
   }
 
   /**
@@ -407,7 +441,7 @@ export class MachineStore {
 
   async copyIn(m, remote, local, size) {
     const tmp = `${local}.part`;
-    const res = await this.sftp(m, [`get ${quote(remote)} ${quote(tmp)}`], copyTimeout(size), size);
+    const res = await this.batch(m, [`get ${quote(remote)} ${quote(tmp)}`], copyTimeout(size), size);
     if (res.code !== 0) {
       await rm(tmp, { force: true });
       throw this.fail(m, res);

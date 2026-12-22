@@ -20,7 +20,7 @@ const revised = original + '\n备选路线：沿海步道\n';
 async function run(mobile) {
   const dirs = await makeDirs();
   const ctx = await startApp(dirs, { durableRuns: false, localPlanner: true, monitorEnabled: false,
-    extensionHome: dirs.root, codexHome: dirs.configDir, codexBin: process.execPath, codexPrefixArgs: [fixture] });
+    extensionHome: dirs.root, codexHome: dirs.configDir, codexBin: process.execPath, codexPrefixArgs: [fixture, '--demo-invoices'] });
   const { app } = ctx;
   app.scheduler.stop();
   if (process.platform === 'win32') {
@@ -80,6 +80,7 @@ async function run(mobile) {
     git('init', '-q');
     git('add', '.');
     git('-c', 'user.name=Demo', '-c', 'user.email=demo@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Guide');
+    await writeFile(join(dirs.root, '.claude.json'), JSON.stringify({ mcpServers: { invoices: { command: 'demo-invoices' } } }));
     const conv = await app.store.create({ provider: 'claude' });
     Object.assign(conv, { title, projectId: project.id, cwd: project.dir });
     const createdAt = new Date().toISOString();
@@ -159,6 +160,18 @@ async function run(mobile) {
     await hit('#settings-body .dd-row-main', '环境健康体检');
     await shot('doctor');
     await closeSettings();
+    await page.route('**/api/monitor', route => route.fulfill({ json: {
+      enabled: true, machines: [{ id: 'demo', label: '工作站', aliases: ['demo'], online: true, tools: [], sessions: [], apps: [] }],
+      remoteHosts: [{ host: 'demo', name: '工作站', online: true, tools: {}, sftpRates: { get: 81920, put: 10240 } }],
+      hidden: [], excluded: [],
+    } }));
+    await sidebar();
+    await hit('#open-center');
+    await centerTab('设备监控');
+    await hit('#monitor-dialog .dd-row-main', '工作站');
+    await page.getByText(/发到电脑 10.0 KiB.*接收 80.0 KiB/).waitFor();
+    await shot('transfer');
+    await hit('#monitor-dialog [data-close]');
     await command('查看对话文件快照');
     await hit('#git-body button', '立即拍快照');
     await page.waitForSelector('.cp-info');
@@ -197,6 +210,23 @@ async function run(mobile) {
     await hit('dialog[open] .btn-danger', '回滚');
     await until(async () => (await readFile(file, 'utf8')).replaceAll('\r','') === original, 'checkpoint restored', 5000);
     await hit('#git-dialog [data-close]');
+    const task = await c.start('把本周发票整理成表格', { runtime: 'codex', projectId: project.id });
+    await c.follow(task.id, task.run.id);
+    const gap = await c.conv(task.id);
+    assert.equal(gap.messages.at(-1).parts.find(p => p.extension)?.extension?.missing, 'tabulate');
+    await page.reload();
+    await page.waitForSelector('#app-view:not([hidden])');
+    await sidebar();
+    if (await page.locator('.proj-item').first().getAttribute('aria-expanded') === 'false') await hit('.proj-item', '旅行手册');
+    await hit('.conv-item', gap.title);
+    await hit('.activity > summary');
+    await hit('.tool-li button', '检查可用来源');
+    await page.getByText(/仅添加到工作空间「旅行手册」/).waitFor();
+    await shot('gap');
+    await hit('.tool-li button', '确认添加并核验');
+    await hit('.tool-li button', '回到原任务');
+    assert.match(await page.inputValue('#input'), /核对已有产物/);
+    await shot('resume');
     assert.deepEqual(errors, []);
   } catch (err) {
     await page.screenshot({ path: join(out, prefix + 'failure.png') }).catch(() => {});

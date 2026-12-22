@@ -10,7 +10,11 @@ export function createGitRoutes({ projects, projectConfig, checkpoints, store, r
         if (key === 'default') throw new HttpError(400, '默认目录不支持项目专属配置');
         if (!projects.get(key)) throw new HttpError(404, '项目不存在');
         if (method === 'GET') return sendJson(res, 200, { config: await projectConfig.get(key) });
-        if (method === 'PUT') return sendJson(res, 200, { config: await projectConfig.update(key, await readBody(req)) });
+        if (method === 'PUT') {
+          const patch = await readBody(req);
+          const config = await projectConfig.update(key, patch).catch((err) => { throw err.status ? new HttpError(err.status, err.message) : err; });
+          return sendJson(res, 200, { config });
+        }
         throw new HttpError(405, '不支持的请求方法');
       }
       if (action === 'git') {

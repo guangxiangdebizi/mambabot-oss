@@ -39,7 +39,7 @@ export class TaskRunLog {
     for (let i = this.runs.length - 1; i >= 0; i -= 1) {
       const r = this.runs[i];
       const n = counts.get(r.taskId) || 0;
-      if (n >= MAX_PER_TASK) continue;
+      if (n >= MAX_PER_TASK && r.status !== 'running') continue;
       counts.set(r.taskId, n + 1);
       kept.push(r);
       if (kept.length >= MAX_TOTAL) break;
@@ -63,9 +63,9 @@ export class TaskRunLog {
     return this.writeChain;
   }
 
-  recordStart({ runId, taskId, trigger = 'cron', startedAt = new Date().toISOString(), conversationId = null }) {
+  recordStart({ snapshot = {}, runId, taskId, trigger = 'cron', startedAt = new Date().toISOString(), conversationId = null }) {
     const rec = {
-      runId, taskId, trigger, startedAt, finishedAt: null, durationMs: null,
+      ...snapshot, runId, taskId, trigger, startedAt, finishedAt: null, durationMs: null,
       status: 'running', error: null, conversationId, costUsd: null, tokens: null,
     };
     this.runs.push(rec);
@@ -101,10 +101,10 @@ export class TaskRunLog {
     return rec;
   }
 
-  recordImmediateFailure({ taskId, trigger = 'cron', error = '启动失败', at = new Date().toISOString() }) {
+  recordImmediateFailure({ parentRunId, taskId, trigger = 'cron', error = '启动失败', at = new Date().toISOString() }) {
     const runId = `fail-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const rec = {
-      runId, taskId, trigger, startedAt: at, finishedAt: at, durationMs: 0,
+      runId, taskId, trigger, parentRunId, startedAt: at, finishedAt: at, durationMs: 0,
       status: 'error', error: String(error || '启动失败').slice(0, 400),
       conversationId: null, costUsd: null, tokens: null,
     };

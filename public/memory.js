@@ -10,6 +10,7 @@ import {
 } from './memory-detail.js';
 import { buildKernelEditor, buildKernelTab } from './memory-kernel.js';
 import { buildWikiLinksSection, buildWikiLintView } from './memory-wiki.js';
+import { buildAutomation } from './memory-automation.js';
 
 const $ = (id) => document.getElementById(id);
 const KIND_KEYS = ['all', 'profile', 'project', 'lesson', 'distilled', 'shared', 'archived'];
@@ -42,6 +43,7 @@ function safeRerender() {
   if (isEditFrame(topId)) return;
   const active = document.activeElement;
   if (topId === 'mem-root' && active?.classList?.contains('mem-search')) return;
+  if (topId === 'mem-root' && active?.closest?.('.mem-automation[data-dirty]')) return;
   stack?.rerender();
 }
 
@@ -290,7 +292,7 @@ function renderRoot() {
   const top = el('div', 'mem-top');
   const tabs = el('div', 'mem-tabs');
   tabs.setAttribute('role', 'tablist');
-  for (const [id, label] of [['cards', 'Wiki 知识库'], ['kernel', '思维内核'], ['distill', '定时蒸馏'], ['connect', '跨端接入']]) {
+  for (const [id, label] of [['cards', 'Wiki 知识库'], ['kernel', '思维内核'], ['distill', '蒸馏与编译'], ['connect', '跨端接入']]) {
     const b = el('button', '', label);
     b.type = 'button';
     b.setAttribute('role', 'tab');
@@ -467,7 +469,8 @@ function fillCardRows(host) {
     const isConflict = c.status === 'candidate' && (c.tags || []).includes('conflict');
     const isHop = c.matchType === 'graph-1hop';
     const linkCount = (c.outlinks?.length || 0) + (c.backlinks?.length || 0);
-    const badge = isConflict ? '冲突' : isHop ? '1-hop' : c.status === 'candidate' ? '待确认' : (KIND_META[c.kind]?.label || c.kind);
+    const hitType = { semantic: '语义', hybrid: '混合' }[c.matchType];
+    const badge = hitType || (isConflict ? '冲突' : isHop ? '1-hop' : c.status === 'candidate' ? '待确认' : (KIND_META[c.kind]?.label || c.kind));
     const badgeTone = isConflict ? 'danger' : (isHop || c.pinned) ? 'accent' : c.status === 'candidate' ? 'warn' : '';
     const prefix = isHop && c.via?.length ? `经 [[${c.via[0]}]] 关联 · ` : linkCount ? `${linkCount} 条双链 · ` : '';
     return drillRow({
@@ -482,6 +485,7 @@ function fillCardRows(host) {
 }
 
 function renderDistillTab(body) {
+  body.append(buildAutomation(h));
   body.append(buildDistillTab({ mem: getUiConfig().memory || {}, distill: data?.distill, busyAction }, {
     setCadence: async (days) => {
       await saveUiPatch({ memory: { distillDays: days, autoDistill: days > 0 } }, { silent: true });

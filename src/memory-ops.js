@@ -34,74 +34,60 @@ export function scoreMemoryCard(c, rawQuery) {
   return score;
 }
 
+const PINNED_SNIPPET = 160;
+
+/** Whether a card states something an AI should follow: not a chat digest or an unresolved sync conflict. */
+// Notes Claude Code wrote itself stay searchable, but are mostly project diaries: Claude lists them in
+// its own MEMORY.md, and the preferences among them reach the others through live-rules.js.
+export function isRuleCard(c, projectId = null) {
+  if (c.provenance?.source === 'native') return false;
+  return c.kind !== 'distilled' && !(c.tags || []).includes('conflict') && (!c.projectId || c.projectId === projectId);
+}
+
 /**
- * Builds the bounded core memory brief injected into Claude/Codex/Antigravity runs,
- * returning BOTH the prompt text AND full budget/truncation transparency metadata.
+ * Builds the memory catalogue every Claude/Codex/Antigravity conversation starts with: each card by
+ * title, pinned ones with their opening words. Titles rather than a few whole cards, because a rule
+ * the AI does not know exists is one the owner has to repeat. Candidates count: corrections wait
+ * there up to a week for the weekly merge. Returns the text and what did not fit.
  */
-export function buildHandoffBriefWithMeta(activeCards, { maxChars = 1700, projectId = null } = {}) {
-  const scoped = activeCards.filter((c) => !c.projectId || c.projectId === projectId);
-  if (!scoped.length) {
-    return {
-      text: '', injectedCards: [], omittedPinned: [], truncatedCards: [],
-      charCount: 0, maxChars, estTokens: 0,
-    };
-  }
+export function buildHandoffBriefWithMeta(cards, { maxChars = 9000, projectId = null } = {}) {
+  const scoped = cards.filter((c) => isRuleCard(c, projectId));
+  const meta = { text: '', injectedCards: [], omittedPinned: [], truncatedCards: [], omittedCount: 0, charCount: 0, maxChars, estTokens: 0 };
+  if (!scoped.length) return meta;
   const lines = [
     '共享协作记忆中心（跨设备 / Claude · Codex · Antigravity 共享，由所有者在 MambaBot 平台管理）：',
-    '需要细节时先调用 assistant-tasks 的 memory_read / memory_search；所有者要求跨设备长期记住偏好、项目决策或经验教训时调用 memory_upsert（写入会自动同步给其他终端和模型）。',
+    '- 用法：动手前先对照下面的目录，标题沾边的先 memory_read 读全文再做，不要等所有者提醒“看最新的规矩”。目录没有的用 memory_search。',
+    '- 沉淀：所有者在任何对话里立规矩、改规矩或纠正你时（不必说“记住”），当轮就用 memory_upsert 写进对应卡片：先 memory_search，有就改原卡，没有才新建；回复里用一句话说明记了什么。一次性的要求不记。',
+    '- 冲突时：所有者这次说的 > 更新时间晚的 > 早的。其他对话里的新改动会随下一条消息自动带到。',
   ];
   let budget = maxChars - lines.join('\n').length;
-  const injectedCards = [];
-  const omittedPinned = [];
-  const truncatedCards = [];
-
-  // Prioritize project-scoped pinned cards first, then global pinned cards.
-  const pinned = scoped
-    .filter((c) => c.pinned)
+  const pinned = scoped.filter((c) => c.pinned)
     .sort((a, b) => Number(Boolean(b.projectId)) - Number(Boolean(a.projectId)));
-
-  for (let i = 0; i < pinned.length; i += 1) {
-    const c = pinned[i];
-    if (i >= 4) {
-      omittedPinned.push({ id: c.id, title: c.title, reason: '置顶超过 4 张上限' });
-      continue;
-    }
-    const flat = c.body.replace(/\s+/g, ' ').trim();
-    const snippet = flat.slice(0, 220);
-    if (flat.length > 220) truncatedCards.push({ id: c.id, title: c.title, keptChars: 220, totalChars: flat.length });
-    const line = `- [置顶:${c.id}] ${c.title}：${snippet}`;
-    if (line.length + 2 > budget) {
-      omittedPinned.push({ id: c.id, title: c.title, reason: '超出注入字符预算' });
-      continue;
-    }
+  const rest = scoped.filter((c) => !c.pinned);
+  const add = (c, mode, line) => {
+    if (line.length + 1 > budget) return false;
     lines.push(line);
     budget -= line.length + 1;
-    injectedCards.push({ id: c.id, title: c.title, mode: 'pinned', projectId: c.projectId || null, chars: line.length });
-  }
-
-  const rest = scoped.filter((c) => !c.pinned).slice(0, 12);
-  if (rest.length && budget > 120) {
-    lines.push('可用记忆索引（按需 memory_read）：');
-    for (const c of rest) {
-      const tagText = c.tags?.length ? ` #${c.tags.slice(0, 3).join(' #')}` : '';
-      const line = `- ${c.id}（${c.kind}${c.scope === 'private' ? '·仅本机' : ''}）：${c.title}${tagText}`;
-      if (line.length + 2 > budget) break;
-      lines.push(line);
-      budget -= line.length + 1;
-      injectedCards.push({ id: c.id, title: c.title, mode: 'index', projectId: c.projectId || null, chars: line.length });
-    }
-  }
-
-  const text = lines.join('\n');
-  return {
-    text,
-    injectedCards,
-    omittedPinned,
-    truncatedCards,
-    charCount: text.length,
-    maxChars,
-    estTokens: Math.ceil(text.length / 2.6),
+    meta.injectedCards.push({ id: c.id, title: c.title, mode, projectId: c.projectId || null, chars: line.length });
+    return true;
   };
+  for (const c of pinned) {
+    const flat = c.body.replace(/\s+/g, ' ').trim();
+    const cut = flat.length > PINNED_SNIPPET;
+    if (!add(c, 'pinned', `- [置顶:${c.id}] ${c.title}：${flat.slice(0, PINNED_SNIPPET)}${cut ? '…' : ''}`)) {
+      meta.omittedPinned.push({ id: c.id, title: c.title, reason: '超出注入字符预算' });
+    } else if (cut) meta.truncatedCards.push({ id: c.id, title: c.title, keptChars: PINNED_SNIPPET, totalChars: flat.length });
+  }
+  if (rest.length && budget > 120) {
+    lines.push('其余规矩与经验（只列标题，新的在前）：');
+    budget -= 20;
+    for (const c of rest) if (!add(c, 'index', `- ${c.id}${c.scope === 'private' ? '（仅本机）' : ''}：${c.title}`)) meta.omittedCount += 1;
+  }
+  if (meta.omittedCount) lines.push(`（另有 ${meta.omittedCount} 张较早的卡没列出，用 memory_list 查看）`);
+  meta.text = lines.join('\n');
+  meta.charCount = meta.text.length;
+  meta.estTokens = Math.ceil(meta.charCount / 2.6);
+  return meta;
 }
 
 /** Resolves a sync conflict candidate card (`mode`: 'keep_local' | 'accept_conflict' | 'merged'). */

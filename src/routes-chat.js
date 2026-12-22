@@ -11,7 +11,7 @@ import { MAX_ATTACHMENTS } from './uploads.js';
 import { readJson } from './fsutil.js';
 import { displayPath } from './machines.js';
 import { HttpError, readBody, sendJson } from './http.js';
-import { PING } from './events.js';
+import { PING, STREAM_HEADERS } from './events.js';
 import { createSteerRoutes } from './routes-steer.js';
 import { createChatSelection } from './routes-chat-selection.js';
 import { Idempotency, clientIdOf } from './idempotency.js';
@@ -40,12 +40,7 @@ export function createChatRoutes({
     if (Number.isFinite(lastId) && lastId > after) after = lastId;
     if (!Number.isFinite(after)) after = 0;
 
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
+    res.writeHead(200, STREAM_HEADERS);
     let sawEnd = false;
     const write = (ev) => {
       if (res.writableEnded) return;
@@ -85,7 +80,7 @@ export function createChatRoutes({
       spawn: remoteHosts.spawner(host, sel.provider, { env: { NO_COLOR: '1' }, durable: cfg.durableRuns }),
       attach: (opts) => remoteHosts.attach(host, opts),
       onModels: (raw) => remoteSvcs.service(key)?.update?.(raw),
-      explain: (stderr, code) => explainRemote(name, stderr, code),
+      explain: (stderr, code, child) => explainRemote(name, stderr, code, child),
       fail: (reason) => remoteSvcs.noteFailure(key, reason),
       service: remoteSvcs.service(key),
     };
@@ -125,7 +120,7 @@ export function createChatRoutes({
     const m = machines.get(project.remote.machineId);
     return {
       name: m?.name || '远程机器', host: m?.host || '', path: displayPath(project.remote.path),
-      windows: /^\/[A-Za-z]:/.test(project.remote.path), offline, missing: !m,
+      windows: /^\/[A-Za-z]:/.test(project.remote.path), offline: Boolean(offline), connectionError: offline || null, missing: !m,
     };
   }
 
@@ -133,11 +128,15 @@ export function createChatRoutes({
     if (!project?.remote) return false;
     const m = machines.get(project.remote.machineId);
     if (!m) return false;
-    let online = true;
-    try { online = (await machines.check(m.id)).online !== false; } catch { online = false; }
-    if (online) return false;
-    if (body.ignoreOffline) return true;
-    throw new HttpError(409, `${m.name} 当前离线，Claude 无法访问项目文件`, { remoteOffline: true, machine: m.name });
+    let status;
+    try { status = await machines.check(m.id); } catch { status = { online: null }; }
+    if (status.online === true) return false;
+    const reason = status.error || '远程连接检查未通过';
+    if (body.ignoreOffline) return reason;
+    const summary = status.online === false ? `暂时连不上「${m.name}」` : `未能确认「${m.name}」的连接状态`;
+    throw new HttpError(409, `${summary}。${reason}。`, {
+      remoteOffline: true, machine: m.name, stage: status.stage || 'unknown',
+    });
   }
 
   function preflight(conv, { bypassMaxRuns = false } = {}) {
@@ -189,6 +188,8 @@ export function createChatRoutes({
     };
     const runId = crypto.randomUUID();
     const project = conv.projectId ? projects.get(conv.projectId) : null;
+    const chosen = compact || !project ? null : await runTools.projectBrowsers?.forRun(runId, conv, parentId, { ...sel, provider: selectedProvider }, content);
+    if (chosen) { content = chosen.content; assistantMessage.browser = chosen.info; }
     // Async setup can outlive a branch change, a delete or a new reply from another device.
     const launch = (options) => {
       const before = { leafId: conv.leafId, settings: conv.settings };
@@ -219,13 +220,13 @@ export function createChatRoutes({
       const remote = remoteRunFor(sel, conv, project);
       const run = launch({
         model: sel.model, effort: sel.effort, serviceTier: sel.serviceTier || null, resume, runId, permissionMode: effPerm, timeoutSec, stallTimeoutSec,
-        cwd: cwdOf(conv), project: project && { id: project.id, name: project.name, remote: project.remote ? { sameMachine: remote.sameMachine } : null },
-        provider: selectedProvider, compact, remote, ...(remote.mcp ? await runTools.forRemote(runId, selectedProvider) : {}),
+        cwd: cwdOf(conv), project: project && { id: project.id, name: project.name, remote: project.remote ? { sameMachine: remote.sameMachine, connectionError: offline || null } : null },
+        provider: selectedProvider, compact, remote, ...(remote.mcp ? await runTools.forRemote(runId, selectedProvider, chosen) : {}),
       });
       if (scheduledTaskId) run.scheduledTaskId = scheduledTaskId;
       return { assistantMessage, run };
     }
-    const mcpFile = await runTools.issue(runId, conv.id);
+    const mcpFile = await runTools.issue(runId, conv.id, chosen);
     const extraArgs = ['--mcp-config', mcpFile, '--allowedTools', runTools.allowedToolsArg()];
     const mcpServers = selectedProvider !== 'claude' ? Object.entries((await readJson(mcpFile, {})).mcpServers || {}).map(([name, s]) => ({
       name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
@@ -387,6 +388,7 @@ export function createChatRoutes({
     for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，无法重新生成`);
     const content = await contentFor(text + (extra.continuation || ''), files, sel);
     const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, clientId, lead, ...extra });
+    extra.onStarted?.(run.id);
     if (lead) failover.announce(conv, lead, cause);
     await store.saveNow(conv);
     return { assistantMessage, leafId: conv.leafId, run: { id: run.id, seq: run.seq, messageId: assistantMessage.id } };
@@ -578,6 +580,7 @@ export function createChatRoutes({
       parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
       permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: task.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC, scheduledTaskId: task.id, lead: task.failoverLead || null,
     });
+    task.onStarted?.({ conversationId: conv.id, runId: run.id });
     await store.saveNow(conv);
     return { conversationId: conv.id, runId: run.id };
   }

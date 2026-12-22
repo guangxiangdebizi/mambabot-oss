@@ -10,7 +10,7 @@ import { CodexService } from './codex.js';
 import {
   AUTH_FILE, CodexLogin, baseCodexAccounts, codexAccountLabel, codexIdentity, codexProfilesRoot, insideCodexProfiles, scanCodexProfiles,
 } from './codex-accounts.js';
-import { PROVIDERS, catalogKey, idOfRuntime, machineField, parseRuntime, runtimeId } from './runtimes.js';
+import { PROVIDERS, catalogKey, idOfRuntime, machineField, parseRuntime, runtimeId, withAlias } from './runtimes.js';
 import { REMOTE_FEATURES, RemoteHosts, RemoteServices, TOOL_NAME, shortVersion } from './remote-runtimes.js';
 import { AccountService } from './account.js';
 import { sharesProjects } from './claude-accounts.js';
@@ -412,6 +412,8 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   // A model first seen in the last days carries `fresh` (cli-updater.js), shown as 「新」 in the picker.
   const withFresh = (list) => (catalog.isFresh ? list.map((m) => (catalog.isFresh(m) ? { ...m, fresh: true } : m)) : list);
 
+  const aliasOf = (id) => getPrefs().runtimeAliases?.[id] || '';
+
   function runtimeList() {
     const status = (key) => {
       const a = providerService(key)?.availability;
@@ -474,7 +476,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
         features: featuresOf({ provider: e.provider, account: null, machine: e.host }), defaultModel: defaultSel(e.key), models: withFresh(catalog.modelsFor(e.key)),
       });
     }
-    return list;
+    return list.map((r) => withAlias(r, aliasOf(r.id)));
   }
 
   /** Lightweight cached CLI versions snapshot for About/Environment summary (never spawns probes). */
@@ -504,9 +506,9 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
 
   return {
     adopt, configured, listsReady, gemini, geminiBrand, geminiService, visibleGeminiAccounts, activeGeminiAccount, geminiAccountById,
-    geminiLogin, rescanGeminiProfiles, geminiLabel: (a) => accountLabel(a, geminiServices.get(a.id)?.email),
+    geminiLogin, rescanGeminiProfiles, geminiLabel: (a) => aliasOf(runtimeId('gemini', a.id)) || accountLabel(a, geminiServices.get(a.id)?.email),
     geminiDirOf, codex, codexService, visibleCodexAccounts, activeCodexAccount, codexAccountById, codexLogin,
-    rescanCodexProfiles, removeCodexProfile, codexLabel, codexHomeOf, remoteHosts, remoteSvcs, checkLocalServices,
+    rescanCodexProfiles, removeCodexProfile, codexLabel: (a) => aliasOf(runtimeId('codex', a.id)) || codexLabel(a), aliasOf, codexHomeOf, remoteHosts, remoteSvcs, checkLocalServices,
     refreshClaudeAccountsLazy, visibleClaudeAccounts,
     activeAccount, accountById, accountService, accountServices, claudeAccountLabel, dirOf, claudeDir,
     provider, providerService, providerName, resolveRuntime, defaultRuntime, serviceOf, featuresOf,

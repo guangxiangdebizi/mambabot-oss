@@ -1,5 +1,7 @@
 // L3 Scheduled Task Detail view (prompt, config summary, run history) and Task Editor form.
 // Extracted from tasks.js to keep both modules concise (< 330 lines) and strictly acyclic.
+import { promptControls } from './task-workflow.js';
+import { fallbackControls } from './task-fallback.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
@@ -7,7 +9,7 @@ import { drillGroup, drillRow } from './drilldown.js';
 import { scopeName, scopeSelect, wallTime, zoneSuffix } from './task-scope.js';
 
 export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra', persistent: '持续' };
-const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['once', '单次'], ['cron', '自定义']];
+const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['once', '单次'], ['cron', '自定义'], ['after', '接力'], ['webhook', '外部']];
 const DAYS = [['1', '一'], ['2', '二'], ['3', '三'], ['4', '四'], ['5', '五'], ['6', '六'], ['0', '日']];
 export const STATUS_TEXT = { running: '运行中', done: '成功', ok: '成功', failed: '失败', error: '失败', timeout: '超时', stopped: '已停止' };
 export const PERM_OPTS = [['inherit', '继承全局权限'], ['auto', '自动判断'], ['acceptEdits', '自动改文件'], ['manual', '逐条确认'], ['bypassPermissions', '完全放行']];
@@ -81,7 +83,7 @@ function btn(text, cls, onClick, iconName) {
 
 /* ---------------- L3 Task Detail View ---------------- */
 
-export function buildTaskDetail(t, { h, timezone, onEdit, onRun, onToggle, onDelete, onCloseDialog }) {
+export function buildTaskDetail(t, { h, timezone, onEdit, onHook, onRun, onToggle, onDelete, onCloseDialog }) {
   const wrap = el('div', 'dd-detail');
 
   // 1. Prompt & status summary card
@@ -103,6 +105,7 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onRun, onToggle, onDel
   acts.append(
     btn('立即运行', 'btn btn-primary btn-sm', () => onRun(t), 'arrow-up'),
     btn('编辑', 'btn btn-ghost btn-sm', () => onEdit(t), 'pencil'),
+    btn('n8n / Webhook', 'btn btn-ghost btn-sm', onHook),
     btn(t.enabled ? '停用' : '启用', 'btn btn-ghost btn-sm', () => onToggle(t)),
     btn('让助理改', 'btn btn-ghost btn-sm', () => {
       closeDialogStack(onCloseDialog());
@@ -119,14 +122,19 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onRun, onToggle, onDel
   cfgCard.append(el('h4', 'dd-group-title', '执行配置'));
   const dl = el('dl', 'kv');
   dl.append(el('dt', '', '模型与引擎'), el('dd', '', selText(h, t.model, t.effort, taskRuntime(t))));
+  if (t.fallback) dl.append(el('dt', '', '额度用完时改用'), el('dd', '', selText(h, t.fallback.model, t.fallback.effort, t.fallback.runtime)));
   dl.append(el('dt', '', '目标对话'), el('dd', '', t.target === 'same' ? '写入同一个对话' : '每次新建对话'));
   dl.append(el('dt', '', '任务归属'), el('dd', '', scopeName(t.projectId, h.projects())));
   dl.append(el('dt', '', '执行权限'), el('dd', '', PERM_OPTS.find(([k]) => k === (t.permissionMode || 'inherit'))?.[1] || t.permissionMode));
+  const next = h.tasks().filter(x => x.afterTaskId === t.id).map(x => x.name + (x.enabled ? '' : '（停用）'));
+  if (next.length) dl.append(el('dt', '', '成功后接力'), el('dd', '', next.join('、')));
+  if (t.dynamicPrompt) dl.append(el('dt', '', '动态指令'), el('dd', '', '已开启'));
+  if (t.webhookHost) dl.append(el('dt', '', '结果发送至'), el('dd', '', t.webhookHost));
   const hardSec = t.timeoutSec ?? 3600;
   const stallSec = t.stallTimeoutSec ?? 600;
   dl.append(el('dt', '', '超时策略'), el('dd', '', `最长 ${hardSec} 秒 · ${stallSec > 0 ? `无响应 ${stallSec} 秒终止` : '已关闭无响应终止'}`));
   if (t.stats?.total) {
-    const rate = Math.round((t.stats.ok / t.stats.total) * 100);
+    const rate = Math.round((t.stats.done / t.stats.total) * 100);
     dl.append(el('dt', '', '历史统计'), el('dd', '', `近 ${t.stats.total} 次 · 成功率 ${rate}%`));
   }
   cfgCard.append(dl);
@@ -152,7 +160,7 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onRun, onToggle, onDel
         const tone = ['failed', 'error', 'timeout'].includes(r.status) ? 'danger' : r.status === 'running' ? 'warn' : 'ok';
         return drillRow({
           title: `${whenInZone(r.startedAt, timezone)}${zoneSuffix(timezone)}`,
-          subtitle: `${dur}${cost}${r.error ? ` · ${r.error}` : ''}`,
+          subtitle: `${({ after: '接力', webhook: '外部', manual: '手动', cron: '定时' })[r.trigger] || ''} · ${dur}${cost}${r.delivery ? ' · Webhook ' + r.delivery : ''}${r.error ? ` · ${r.error}` : ''}`,
           badge: STATUS_TEXT[r.status] || r.status,
           badgeTone: tone,
           chevron: Boolean(r.conversationId),
@@ -215,6 +223,9 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   const s = t?.scheduleKind === 'once'
     ? { mode: 'once', time: '09:00', days: ['1'], every: 30, unit: 'm', cron: '0 9 * * *', runAt: originalWall }
     : { ...fromCron(t?.cron), runAt: '' };
+  const isEvent = () => ['after', 'webhook'].includes(s.mode);
+  if (['after', 'webhook'].includes(t?.scheduleKind)) s.mode = t.scheduleKind;
+  const parent = el('select');
   const form = el('form', 'task-form');
   form.noValidate = true;
 
@@ -228,8 +239,9 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   prompt.value = t?.prompt || [todo?.text, todo?.note].filter(Boolean).join('\n');
   prompt.placeholder = '到点时发给助理的完整指令…';
 
+  const dynamic = promptControls(t, prompt);
   const sched = el('fieldset', 'sched');
-  sched.append(el('legend', 'field-label', '触发时间' + zoneSuffix(timezone)));
+  sched.append(el('legend', 'field-label', '触发方式' + zoneSuffix(timezone)));
   const seg = el('div', 'seg');
   seg.setAttribute('role', 'radiogroup');
   seg.setAttribute('aria-label', '重复方式');
@@ -242,6 +254,12 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   const updatePreview = () => {
     const seq = ++previewSeq;
     clearTimeout(previewTimer);
+    if (isEvent()) {
+      preview.className = 'sched-preview';
+      preview.textContent = s.mode === 'webhook' ? '保存后在任务详情的 n8n / Webhook 中生成密钥。仅外部或手动触发。'
+        : '上游成功后立即执行。开启动态指令，用 {{upstream.output}} 接收结果。';
+      return;
+    }
     if (s.mode === 'once') {
       preview.className = s.runAt ? 'sched-preview' : 'sched-preview bad';
       preview.textContent = s.runAt ? `单次触发：${s.runAt.replace('T', ' ')}${zoneSuffix(timezone)}，触发后自动停用` : '请选择触发日期与时间';
@@ -263,6 +281,17 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
 
   const renderDetail = () => {
     detail.replaceChildren();
+    if (s.mode === 'after') {
+      const selected = parent.value || t?.afterTaskId || '';
+      parent.replaceChildren(new Option('请选择同一工作空间的任务', ''));
+      for (const item of h.tasks()) {
+        if (item.id === t?.id || (item.projectId || '') !== projSel.value) continue;
+        parent.add(new Option(item.name + (item.enabled ? '' : '（停用）'), item.id));
+      }
+      parent.value = selected;
+      if (parent.selectedIndex < 0) parent.selectedIndex = 0;
+      detail.append(field('上游任务', parent, 'task-parent'));
+    }
     for (const b of seg.children) b.setAttribute('aria-checked', String(b.dataset.mode === s.mode));
     if (['daily', 'weekdays', 'weekly'].includes(s.mode)) {
       const time = el('input');
@@ -320,7 +349,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     b.type = 'button';
     b.dataset.mode = mode;
     b.setAttribute('role', 'radio');
-    b.addEventListener('click', () => { if (mode === 'cron') s.cron = toCron(s); s.mode = mode; renderDetail(); });
+    b.addEventListener('click', () => { if (mode === 'cron' && !isEvent()) s.cron = toCron(s); s.mode = mode; renderDetail(); });
     seg.append(b);
   }
   sched.append(seg, detail, preview);
@@ -368,7 +397,10 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   model.addEventListener('change', () => { changedModel = true; fillEffort(effort.value); });
   effort.addEventListener('change', () => { changedModel = true; });
 
+  const fallback = fallbackControls(t, h, runtime, EFFORT_LABEL);
+
   const projSel = scopeSelect(h.projects(), t ? t.projectId : defaultProject);
+  projSel.addEventListener('change', () => { if (s.mode === 'after' && projSel.value !== '+') renderDetail(); });
   if (h.newProject) {
     let selected = projSel.value;
     const add = new Option('＋ 新建工作空间（项目）', '+');
@@ -380,6 +412,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
         if (!projSel.isConnected) return;
         projSel.add(new Option(`工作空间 · ${p.name}`, p.id), add);
         selected = projSel.value = p.id;
+        if (s.mode === 'after') renderDetail();
         projSel.focus();
       });
     };
@@ -420,9 +453,9 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   actions.append(cancel, save);
 
   form.append(
-    field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), sched,
+    field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), dynamic.wrap, sched,
     ...(runtimes.length > 1 || missing ? [field('AI 服务与账号', runtime, 'task-runtime')] : []),
-    field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'),
+    field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'), fallback.wrap,
     field('任务归属', projSel, 'task-project'),
     field('权限模式', permSel, 'task-perm'),
     field('最长运行上限（秒）', timeoutIn, 'task-timeout'),
@@ -436,8 +469,8 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     const body = {
       name: name.value, prompt: prompt.value,
       ...(t?.updatedAt ? { ifUpdatedAt: t.updatedAt } : {}),
-      scheduleKind: isOnce ? 'once' : 'cron',
-      ...(isOnce ? { runAt: s.runAt && s.runAt === originalWall ? t.runAt : s.runAt } : { cron: toCron(s) }),
+      scheduleKind: isEvent() ? s.mode : isOnce ? 'once' : 'cron',
+      ...(isEvent() ? { afterTaskId: s.mode === 'after' ? parent.value : null } : isOnce ? { runAt: s.runAt && s.runAt === originalWall ? t.runAt : s.runAt } : { cron: toCron(s) }),
       enabled: enabled.checked,
       ...(!t || (changedModel && !model.disabled) ? {
         ...(runtime.value ? { runtime: runtime.value } : {}),
@@ -452,6 +485,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     };
     save.disabled = true;
     try {
+      Object.assign(body, dynamic.fields(), fallback.fields());
       const data = t
         ? await h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body })
         : await h.api('/api/tasks', { method: 'POST', body });
@@ -461,6 +495,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       if (ex.status === 401) return;
       err.textContent = ex.message;
       err.hidden = false;
+      err.scrollIntoView({ block: 'nearest' });
       save.disabled = false;
     }
   });

@@ -1,3 +1,5 @@
+import { allowsHook, requestKey } from './task-webhooks.js';
+import { inputObject } from './task-workflow.js';
 import { stat } from 'node:fs/promises';
 import { checkHost, checkOrigin } from './auth.js';
 import { ID_RE } from './store.js';
@@ -9,7 +11,7 @@ import { DEFAULT_ROOT, FileError } from './projects.js';
 import { createProjectWithRemote } from './projects-mcp.js';
 import { buildPreview, previewPart, sendFile, typeOf } from './preview.js';
 import { displayPath } from './machines.js';
-import { PING } from './events.js';
+import { PING, STREAM_HEADERS } from './events.js';
 import { COOKIE, HttpError, readBody, readCookie, sendJson, sendPart } from './http.js';
 
 const MAX_COMMAND = 20000;
@@ -23,6 +25,32 @@ export function createPanelRoutes({
     tasks: scheduler.list(projectId), projects: projects.list().map(({ id, name }) => ({ id, name })),
     timezone: serverZone, utcOffsetMinutes: -new Date().getTimezoneOffset(), now: new Date().toISOString(),
   });
+
+  async function receiveTaskHook(req, res, id) {
+    const authorized = () => allowsHook(scheduler.hooks[id], req.headers.authorization);
+    if (!authorized()) throw new HttpError(401, '凭据无效');
+    const body = await readBody(req, 32000);
+    if (!authorized()) throw new HttpError(401, '凭据无效');
+    const task = scheduler.get(id);
+    if (!task?.enabled || task.scheduleKind !== 'webhook') throw new HttpError(409, '外部触发已关闭');
+    let key, input;
+    try {
+      key = requestKey(req.headers['idempotency-key']);
+      input = inputObject(body);
+    } catch (err) { throw new HttpError(400, err.message); }
+    const recent = scheduler.runsFor(id, 50);
+    const duplicate = key && recent.find(r => r.requestKey === key);
+    if (duplicate) return sendJson(res, 200, { runId: duplicate.runId, duplicate: true });
+    if (scheduler.firing.has(id) || recent.some(r => r.status === 'running' && runs.isRunning(r.conversationId))) {
+      throw new HttpError(429, '任务正在运行');
+    }
+    try {
+      const started = await scheduler.execute(task, { trigger: 'webhook', input, requestKey: key });
+      return sendJson(res, 202, started);
+    } catch (err) {
+      throw new HttpError(err.retry ? 429 : 400, '任务未启动，请在任务历史查看');
+    }
+  }
 
   async function tasksApi(req, res, path, method, params) {
     const wrap = async (fn) => {
@@ -56,8 +84,12 @@ export function createPanelRoutes({
         return sendJson(res, 200, { text: describeCron(cron), next });
       });
     }
-    const tm = path.match(/^\/api\/tasks\/([^/]+)(?:\/(run|runs))?$/);
+    const tm = path.match(/^\/api\/tasks\/([^/]+)(?:\/(run|runs|hook))?$/);
     if (!tm || !ID_RE.test(tm[1])) throw new HttpError(404, '接口不存在');
+    if (tm[2] === 'hook' && method === 'POST') {
+      const body = await readBody(req);
+      return wrap(async () => sendJson(res, 200, await scheduler.configureHook(tm[1], body)));
+    }
     if (tm[2] === 'runs' && method === 'GET') {
       return sendJson(res, 200, { taskId: tm[1], runs: scheduler.runsFor(tm[1], 30) });
     }
@@ -67,7 +99,8 @@ export function createPanelRoutes({
     }
     if (!tm[2] && method === 'DELETE') return wrap(async () => { await scheduler.remove(tm[1]); return sendJson(res, 200, tasksPayload()); });
     if (tm[2] === 'run' && method === 'POST') {
-      return wrap(async () => sendJson(res, 200, { task: await scheduler.runNow(tm[1]), ...tasksPayload() }));
+      const body = req.headers['content-type'] ? await readBody(req) : {};
+      return wrap(async () => sendJson(res, 200, { task: await scheduler.runNow(tm[1], body?.input), ...tasksPayload() }));
     }
     throw new HttpError(405, '不支持的请求方法');
   }
@@ -242,7 +275,11 @@ export function createPanelRoutes({
     if (action === 'browse') return sendJson(res, 200, await machines.browseDir(id, url.searchParams.get('path') || ''));
     const root = url.searchParams.get('root') || '';
     const rel = url.searchParams.get('path') || '';
-    if (action === 'tree') return sendJson(res, 200, await machines.listDir(id, root, rel, { force: url.searchParams.get('force') === '1' }));
+    if (action === 'tree') {
+      const tree = await machines.listDir(id, root, rel, { force: url.searchParams.get('force') === '1' });
+      const machine = machines.get(id);
+      return sendJson(res, 200, { ...tree, machine: machine ? machines.view(machine) : null });
+    }
     if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
     if (action === 'part') return sendPart(res, await machines.part(id, root, rel, url.searchParams.get('entry') || ''));
     const download = url.searchParams.get('download') === '1';
@@ -262,9 +299,7 @@ export function createPanelRoutes({
     try { dir = projects.rootDir(key); } catch (err) { throw new HttpError(err.status || 404, err.message); }
     if (!action && method === 'GET') return sendJson(res, 200, terminal.snapshot(key, dir));
     if (action === 'events' && method === 'GET') {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
-      });
+      res.writeHead(200, STREAM_HEADERS);
       const send = (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); };
       send({ type: 'snapshot', ...terminal.snapshot(key, dir) });
       const listener = (k, ev) => { if (k === key) send(ev); };
@@ -303,9 +338,7 @@ export function createPanelRoutes({
     if (!browser) throw new HttpError(404, '浏览器功能未启用');
     if (path === '/api/browser' && method === 'GET') return sendJson(res, 200, { browser: browser.snapshot() });
     if (path === '/api/browser/events' && method === 'GET') {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
-      });
+      res.writeHead(200, STREAM_HEADERS);
       const send = (snap) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(snap)}\n\n`); };
       send(browser.snapshot());
       browser.on('change', send);
@@ -422,7 +455,7 @@ export function createPanelRoutes({
   }
 
   return {
-    tasksApi, projectsApi, remoteHostsApi, machinesApi, terminalApi, browserApi,
+    tasksApi, receiveTaskHook, projectsApi, remoteHostsApi, machinesApi, terminalApi, browserApi,
     upload, serveUpload, hostFilesApi, remoteImage, onUpgrade,
   };
 }

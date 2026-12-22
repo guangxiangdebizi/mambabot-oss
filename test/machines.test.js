@@ -131,7 +131,7 @@ test('an offline machine says so instead of spinning; remote projects warn befor
   res = await get(`/api/machines/${off.id}/tree?${q({ root: 'D:\\Projects' })}`);
   assert.equal(res.status, 503);
   assert.equal(res.json.offline, true);
-  assert.match(res.json.error, /家里的电脑 离线或无法连接/);
+  assert.match(res.json.error, /暂时连不上「家里的电脑」。SSH 连接被拒绝/);
   assert.equal((await get(`/api/machines/${off.id}/status`)).json.machine.online, false);
   // A project needs a reachable folder inside an allowed root.
   assert.equal((await post('/api/projects', { name: 'x', machineId: off.id, remoteDir: 'D:\\Projects\\x' })).status, 503);
@@ -193,11 +193,15 @@ test('an offline machine says so instead of spinning; remote projects warn befor
   res = await post('/api/conversations', { projectId: project.id, message: { text: 'handoff?' } });
   assert.equal(res.status, 409);
   assert.equal(res.json.remoteOffline, true);
+  assert.equal(res.json.stage, 'refused');
+  assert.match(res.json.error, /SSH 连接被拒绝/);
+  assert.doesNotMatch(res.text, /127\.0\.0|离线|Claude/);
   assert.equal((await get('/api/conversations')).json.conversations.length, before, 'no empty chat is left behind');
   res = await post('/api/conversations', { projectId: project.id, message: { text: 'handoff?' }, ignoreOffline: true });
   assert.equal(res.status, 201, res.text);
   ({ events } = await readEvents(ctx.port, `/api/conversations/${res.json.conversation.id}/events?run=${res.json.run.id}&after=0`, cookie));
-  assert.match(textOf(events), /无法连接（离线、休眠或网络断开）。不要反复尝试连接/);
+  assert.match(textOf(events), /SSH 连接被拒绝）。不要反复尝试连接/);
+  assert.doesNotMatch(textOf(events), /机器离线|127\.0\.0/);
   stored.host = 'my-pc';
 
   // A machine in use by a project cannot be removed.
@@ -219,5 +223,17 @@ test('folders opened one after another share one SSH connection; an offline mach
   const off = (await post('/api/machines', { name: '关机的电脑', host: 'offline-pc', roots: ['D:\\Projects'] })).json.machine;
   const res = await get(`/api/machines/${off.id}/tree?${q({ root: 'D:\\Projects', path: 'sub' })}`);
   assert.equal(res.status, 503);
-  assert.match(res.json.error, /离线或无法连接（ssh: connect to host/);
+  assert.match(res.json.error, /SSH 连接被拒绝/);
+});
+
+
+test('a forced check clears the previous SSH failure and diagnostic', async () => {
+  const pc = (await get('/api/machines')).json.machines.find((m) => m.host === 'my-pc');
+  ctx.app.machines.observe(ctx.app.machines.get(pc.id))({ code: 255, stderr: 'Connection timed out during banner exchange' });
+  const gate = await get(`/api/machines/${pc.id}/status`);
+  assert.equal(gate.json.machine.stage, 'handshakeTimeout');
+  const recovered = (await get(`/api/machines/${pc.id}/status?force=1`)).json.machine;
+  assert.equal(recovered.online, true);
+  assert.equal(recovered.error, null);
+  assert.equal(recovered.stage, null);
 });

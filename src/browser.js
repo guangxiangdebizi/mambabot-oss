@@ -256,11 +256,11 @@ export class BrowserManager extends EventEmitter {
 
   /* ---------- runs, hand-off ---------- */
 
-  adopt(runId, convId, token) { this.tokens.set(createHash('sha256').update(token).digest('hex'), { convId, runId }); }
+  adopt(runId, convId, token, instead = '') { this.tokens.set(createHash('sha256').update(token).digest('hex'), { convId, runId, instead }); }
   /** A run gets a private MCP config file pointing at this app with its own bearer token. */
-  async mcpConfigFor(runId, convId, extraServers = {}) {
+  async mcpConfigFor(runId, convId, extraServers = {}, instead = '') {
     const token = randomBytes(32).toString('base64url');
-    this.adopt(runId, convId, token);
+    this.adopt(runId, convId, token, instead);
     await writeFile(this.mcpFile(runId), JSON.stringify({
       mcpServers: {
         'browseros-neo': {
@@ -404,6 +404,9 @@ export class BrowserManager extends EventEmitter {
     }
     if (msg.method === 'tools/list' && !local.upstream && this.cache?.tools) {
       return jsonRes(res, 200, { jsonrpc: '2.0', id: msg.id, result: this.cache.tools });
+    }
+    if (msg.method === 'tools/call' && who.instead) { // the project has a browser of its own (project-browser.js)
+      return jsonRes(res, 200, { jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: `没有执行：所有者为这个项目选定的浏览器是「${who.instead}」，这里登录的是别的账号。选定的用不了时先告诉所有者，由所有者在项目设置里更换。` }] } });
     }
     if (msg.method === 'tools/call') {
       const name = msg.params?.name;

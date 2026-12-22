@@ -27,7 +27,7 @@ test('remote runtime ids, the launcher and failure messages', () => {
   assert.match(launcherCommand('linux'), /^node -e '/);
   assert.equal(shortVersion('2.1.337 (Claude Code)'), '2.1.337');
   assert.equal(shortVersion('codex-cli 0.169.0'), '0.169.0');
-  assert.equal(explainRemote('PC', 'ssh: connect to host x port 22: Connection refused\n', 255), '连不上「PC」（离线、休眠或网络断开）。');
+  assert.equal(explainRemote('PC', 'ssh: connect to host x port 22: Connection refused\n', 255), '暂时连不上「PC」。SSH 连接被拒绝。');
   assert.match(explainRemote('PC', 'MAMBABOT_NO_BIN codex\n', 127), /「PC」上没有找到 codex/);
   assert.match(explainRemote('PC', 'MAMBABOT_NO_CWD D:\\x\n', 126), /没有这个目录：D:\\x/);
   assert.equal(explainRemote('PC', 'something else', 1), null);
@@ -69,7 +69,7 @@ test('replies run on a connected computer; its sessions and threads stay there',
     assert.ok(pc1.tools.claude && pc1.tools.codex);
     const offline = (await api('POST', '/api/remote-hosts', { host: 'gone', name: '关机的电脑' })).json.hosts.find((h) => h.host === 'gone');
     assert.equal(offline.online, false);
-    assert.match(offline.error, /Connection refused/);
+    assert.match(offline.error, /SSH 连接被拒绝/);
 
     const models = (await api('GET', '/api/models')).json;
     const ids = models.runtimes.map((r) => r.id);

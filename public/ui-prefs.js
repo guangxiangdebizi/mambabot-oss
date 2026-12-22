@@ -1,6 +1,7 @@
 // Client-side declarative UI preferences, dual-surface Slot x Widget layout config,
 // epoch+rev+clientMutationId SSE state machine, 30-step backend Undo bridge & lifecycle state.
 import { openLive } from './live.js';
+import { onBuild, watchBuild } from './update.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { DEFAULT_LAYOUTS } from './widget-registry.js';
@@ -303,6 +304,7 @@ export function startAppEvents() {
   stopAppEvents();
   if (!hooks.isAuthed?.()) return;
   const on = (fn) => (e) => { try { fn(JSON.parse(e.data)); } catch { /* ignore */ } };
+  watchBuild();
   es = openLive(() => '/api/events', {
     events: {
       ui: on((p) => {
@@ -313,6 +315,7 @@ export function startAppEvents() {
           });
         }
       }),
+      build: on((p) => onBuild(p?.id)),
       lifecycle: on((p) => { if (p?.lifecycle) setLifecycle(p.lifecycle); }),
       version: on((p) => { if (p?.version) hooks.onVersionEvent?.(p.version); }),
       behavior: on((p) => { if (p?.insights) hooks.onBehaviorEvent?.(p.insights); }),

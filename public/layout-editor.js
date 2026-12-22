@@ -89,7 +89,8 @@ export function layoutEditorPane(sh) {
     const ico = el('span', 'le-ico');
     ico.append(icon(w.icon, 15));
 
-    const name = el('span', 'le-name', w.label);
+    const name = el('span', 'le-name');
+    name.append(el('span', 'le-name-text', w.label));
     row.append(grip, ico, name);
 
     if (w.supportsRule) {
@@ -97,7 +98,7 @@ export function layoutEditorPane(sh) {
       ruleBtn.type = 'button';
       ruleBtn.title = '点击切换显示条件';
       ruleBtn.addEventListener('click', () => cycleCompactRule(item, slotId));
-      row.append(ruleBtn);
+      name.append(ruleBtn);
     }
 
     const sel = el('select', 'le-select');

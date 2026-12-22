@@ -1,3 +1,4 @@
+import { sshFailure, operationError } from './ssh-diagnostics.js';
 import { spawn } from 'node:child_process';
 import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { readJson, writeJsonAtomic } from './fsutil.js';
@@ -590,8 +591,9 @@ export class Monitor {
       const scan = parseScan(res.stdout, os);
       if (!scan.complete && !scan.host) {
         const first = (res.stderr || '').split('\n').map((s) => s.trim()).find((s) => s && !/post-quantum|store now|may need to be upgraded|openssh\.com\/pq|^Pseudo-terminal/i.test(s)) || '';
-        st.online = false;
-        st.error = res.timedOut ? '连接超时' : (first.slice(0, 200) || `扫描失败（退出码 ${res.code}）`);
+        const failure = id !== LOCAL_ID && sshFailure(res);
+        st.online = failure ? false : null;
+        st.error = failure?.detail || operationError(res) || (id === LOCAL_ID && first.slice(0, 200)) || `扫描失败（退出码 ${res.code}）`;
         if (res.code !== 255 && !res.timedOut) st.os = null; // maybe guessed the shell wrong
         st.nextAt = Date.now() + Math.max(this.intervalMs, OFFLINE_RETRY_MS);
       } else {
@@ -609,8 +611,8 @@ export class Monitor {
       st.at = Date.now();
       st.tookMs = st.at - started;
     } catch (err) {
-      st.online = false;
-      st.error = String(err.message || err).slice(0, 200);
+      st.online = null;
+      st.error = '设备扫描未完成';
       st.at = Date.now();
       st.nextAt = st.at + Math.max(this.intervalMs, OFFLINE_RETRY_MS);
     } finally {
@@ -675,9 +677,9 @@ export class Monitor {
       checkedAt: st.at ? new Date(st.at).toISOString() : null, tookMs: st.tookMs || null,
       os: d.os || st.os || null,
       host: d.host || (local ? { name: hostname() } : null),
-      tools: st.online === false ? [] : (d.tools || []),
-      apps: st.online === false ? [] : (d.apps || []),
-      sessions: st.online === false ? [] : (d.sessions || []),
+      tools: !st.online ? [] : (d.tools || []),
+      apps: !st.online ? [] : (d.apps || []),
+      sessions: !st.online ? [] : (d.sessions || []),
     };
   }
 

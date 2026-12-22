@@ -1,6 +1,7 @@
 // Prompt templates in the page: the owner's list (/api/snippets), putting one into the composer
 // with its placeholders filled, and the rows the "/" menu (/p) and Cmd+K show for them.
 // The Settings page that edits them is snippets-settings.js.
+import { el } from './dom.js';
 import { fillSnippet, localDay, matchSnippets, placeholdersIn } from './snippet-fill.js';
 
 const FRESH_MS = 15000;
@@ -73,7 +74,10 @@ export async function insertSnippet(s, { fromSlash = false } = {}) {
   if (uses.includes('clipboard')) {
     try { clipboard = await navigator.clipboard.readText(); } catch { h.toast?.('没能读取剪贴板，模板里剪贴板的位置先空着'); }
   }
-  const text = fillSnippet(s.text, { selection, clipboard, date: localDay() });
+  const keys = uses.filter(k => k.startsWith('input.'));
+  const fields = keys.length ? await requestFields(s.name, keys) : {};
+  if (!fields) return;
+  const text = fillSnippet(s.text, { ...fields, selection, clipboard, date: localDay() });
   if (fromSlash || takesTyped || !typed) { h.setComposer(text); return; }
   const a = input.selectionStart ?? typed.length;
   const b = input.selectionEnd ?? a;
@@ -100,4 +104,30 @@ export function paletteSnippetRows(q, onFresh) {
   return found.map((s) => ({
     id: `snippet:${s.id}`, group: '常用模板', icon: 'braces', label: s.name, sub: preview(s.text), hint: '插入', run: () => insertSnippet(s),
   }));
+}
+
+function requestFields(name, keys) {
+  const dialog = el('dialog', 'dialog snippet-inputs');
+  const form = el('form');
+  form.method = 'dialog';
+  form.append(el('h2', 'dialog-title', name));
+  for (const key of keys) {
+    const label = el('label', 'field-label', key.slice(6));
+    label.append(Object.assign(el('input'), { name: key, required: true, autocomplete: 'off' }));
+    form.append(label);
+  }
+  const actions = el('div', 'dialog-actions');
+  const cancel = Object.assign(el('button', 'btn btn-ghost', '取消'), { type: 'button' });
+  cancel.onclick = () => dialog.close();
+  actions.append(cancel, Object.assign(el('button', 'btn btn-primary', '插入指令'), { value: 'ok' }));
+  form.append(actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'ok' ? Object.fromEntries(new FormData(form)) : null);
+    };
+    dialog.showModal();
+  });
 }

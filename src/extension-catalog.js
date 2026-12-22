@@ -8,7 +8,12 @@ import { homedir } from 'node:os';
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 export const safeName = value => typeof value === 'string' && /^[A-Za-z0-9][\w-]{0,79}$/.test(value) &&
-  !['prototype', 'constructor', 'assistant-tasks', 'assistant-media', 'browseros-neo'].includes(value);
+  !['prototype', 'constructor', 'assistant-tasks', 'assistant-media', 'browseros-neo', 'project-browser'].includes(value);
+export function missingTool(item) {
+  if (item?.type !== 'mcpToolCall' || item.status !== 'failed' || !safeName(item.server)
+    || !safeName(item.tool) || !['MCP_SERVER_NOT_FOUND', 'MCP_TOOL_NOT_FOUND'].includes(item.error?.code)) return null;
+  return item.tool;
+}
 const keysOnly = (obj, names) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
   Object.keys(obj).every(k => names.includes(k));
 

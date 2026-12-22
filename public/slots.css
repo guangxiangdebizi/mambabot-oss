@@ -3,9 +3,10 @@
 /* 1. Top-Layer interactive Toast (floats cleanly above open <dialog> modals) */
 .toast {
   position: fixed;
-  inset: auto auto max(22px, env(safe-area-inset-bottom)) 50%;
-  transform: translateX(-50%);
-  margin: 0;
+  inset: calc(env(safe-area-inset-top) + 60px) 0 auto 0;
+  margin: 0 auto;
+  width: fit-content;
+  height: fit-content;
   border: 0;
   max-width: min(460px, calc(100vw - 24px));
   display: inline-flex;
@@ -270,7 +271,8 @@
 .le-row.ui-just-changed { border-color: var(--accent); background: var(--accent-soft); transition: background-color 1.4s ease, border-color 1.4s ease; }
 .le-grip { display: inline-grid; place-items: center; width: 20px; height: 28px; color: var(--text-3); cursor: grab; touch-action: none; flex: none; }
 .le-ico { display: inline-grid; place-items: center; color: var(--text-2); flex: none; }
-.le-name { flex: 1 1 78px; min-width: 0; font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.le-name { flex: 1 1 78px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; font-size: 13.5px; font-weight: 500; }
+.le-name-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .le-rule-btn {
   flex: none;
   padding: 2px 7px;
@@ -284,9 +286,9 @@
 }
 .le-rule-btn:hover { border-color: var(--accent); color: var(--accent); }
 .le-select {
-  flex: 0 1 112px;
+  flex: 0 0 128px;
   min-width: 0;
-  max-width: 112px;
+  max-width: 128px;
   height: 30px;
   padding: 0 5px;
   border-radius: 8px;
@@ -296,6 +298,7 @@
   font-size: 12px;
 }
 .le-mv { display: inline-flex; gap: 2px; flex: none; }
+
 .le-mv button { width: 26px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; display: inline-grid; place-items: center; }
 .le-mv button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .le-mv button:disabled { opacity: .3; cursor: default; }
@@ -316,11 +319,17 @@
 .le-hist-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .le-hist-meta span { color: var(--text-3); font-size: 11.5px; }
 
-@media (max-width: 420px) {
-  .le-row { gap: 4px 5px; padding: 5px 6px; }
-  .le-select { max-width: 92px; font-size: 12px; padding: 0 4px; }
-  .le-mv button { width: 22px; }
+/* Phones keep 16px selects (no zoom on focus), so the row around them tightens to fit the label. */
+@media (max-width: 767px) {
+  .le-row { gap: 4px 5px; padding: 5px 4px; }
+  .le-grip { width: 16px; }
+  .le-select { flex-basis: 134px; max-width: 134px; padding: 0 2px; }
+  .le-mv { gap: 0; }
+  .le-mv button { width: 23px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .slot-just-changed, .le-row.ui-just-changed, .w-dot.pulse, .w-top-btn .ws-dot.pulse { animation: none !important; transition: none !important; }
 }
+
+/* A menu item that cannot act right now keeps its place, visibly inactive. */
+.menu-item:disabled { opacity: .4; cursor: default; background: transparent; }

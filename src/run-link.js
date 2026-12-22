@@ -1,3 +1,4 @@
+import { sshFailure, operationError, launcherError } from './ssh-diagnostics.js';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -30,8 +31,8 @@ const DEFAULTS = {
   retryMaxMs: 20 * 1000,
 };
 
-// Failures that another attempt right away will not change.
-const DEFINITE = /connection refused|could not resolve|no route to host|permission denied|host key verification|is not recognized|not found|无法将/i;
+// A retry cannot fix configuration or a missing launcher.
+const DEFINITE = new Set(['refused', 'dns', 'network', 'auth', 'identity']);
 
 export class DurableChild extends EventEmitter {
   /**
@@ -66,7 +67,7 @@ export class DurableChild extends EventEmitter {
     this.inStart = 0; // offset of pending[0]
     this.tries = 0;
     this.downSince = 0;
-    this.lastError = '';
+    this.outcome = { kind: 'cli' };
     this.stdout = new PassThrough();
     this.stderr = new PassThrough();
     this.stdin = new Writable({
@@ -112,7 +113,7 @@ export class DurableChild extends EventEmitter {
       case 'err': if (!this.reported) this.stderr.write(payload); break;
       case 'in': this.confirmInput(f.at); break;
       case 'exit': this.finish(f.code, f.signal); break;
-      case 'fail': this.finish(f.code ?? 1, null, f.text); break;
+      case 'fail': this.finish(f.code ?? 1, null, f.text, { kind: 'host' }); break;
       case 'topen': this.tunnelOpen(f.c); break;
       case 'tdata': this.tsocks.get(f.c)?.write(payload); break;
       case 'tclose': { const sock = this.tsocks.get(f.c); this.tsocks.delete(f.c); sock?.end(); break; }
@@ -171,17 +172,21 @@ export class DurableChild extends EventEmitter {
     this.dropTunnel();
     this.conn = null;
     this.tries += 1;
-    this.lastError = stderr || this.lastError;
     if (!this.opened && this.spec) {
+      const failure = !this.link.local && sshFailure({ code, stderr });
+      const error = !this.link.local && (operationError({ code }) || (!failure && launcherError(stderr)));
       // Never started (as far as we know). Asking again with the same id cannot start it twice.
-      if (this.tries >= this.t.firstTries || DEFINITE.test(stderr)) { this.finish(code ?? 255, null, stderr); return; }
+      if (this.tries >= this.t.firstTries || DEFINITE.has(failure?.stage) || error) {
+        this.finish(code ?? 255, null, stderr, { kind: 'relay', failure, error });
+        return;
+      }
     } else {
       if (!this.downSince) {
         this.downSince = Date.now();
         this.state = 'down';
         this.emit('link', { state: 'down' });
       }
-      if (Date.now() - this.downSince > this.t.graceMs) { this.finish(255, null, 'MAMBABOT_LOST\n'); return; }
+      if (Date.now() - this.downSince > this.t.graceMs) { this.finish(255, null, 'MAMBABOT_LOST\n', { kind: 'lost' }); return; }
     }
     const wait = Math.min(this.t.retryMaxMs, this.t.retryMs * 2 ** Math.min(this.tries - 1, 6));
     this.retryTimer = setTimeout(() => this.connect(), wait * (0.75 + Math.random() / 2));
@@ -250,7 +255,8 @@ export class DurableChild extends EventEmitter {
     clearInterval(this.pingTimer);
   }
 
-  finish(code, signal, stderr = '') {
+  finish(code, signal, stderr = '', outcome = { kind: 'cli' }) {
+    if (!this.reported) this.outcome = outcome;
     const { conn } = this;
     if (conn && this.opened) conn.write(frame({ op: 'close' }));
     this.close();
@@ -260,6 +266,7 @@ export class DurableChild extends EventEmitter {
       // A host failure is a control frame, not CLI stderr. ACP consumers
       // only need the fixed status marker, never the raw error or path.
       this.transportFailure = /^MAMBABOT_(?:GONE|LOST|SPAWN|NO_BIN|NO_CWD|HOST)\b/.exec(stderr)?.[0] || '';
+      if (outcome.kind === 'host' || outcome.kind === 'lost') outcome.stderr = stderr;
       this.stderr.write(stderr);
     }
     this.report(code, signal);

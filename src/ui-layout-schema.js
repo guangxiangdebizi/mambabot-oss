@@ -23,7 +23,7 @@ export const SLOT_ALIASES = {
 
 const ALL_SLOTS = [...SLOT_IDS];
 export const WIDGET_DEFS = [
-  { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'file', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['upload_file', 'attach', 'attachment'] },
+  { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'paperclip', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['upload_file', 'attach', 'attachment'] },
   { id: 'slash', label: '插入指令 (/)', short: '指令', icon: 'slash', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['slash_cmd', 'commands'] },
   { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', allowedSlots: ALL_SLOTS, aliases: ['permission_mode', 'permission', 'permissions'] },
   { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', allowedSlots: ALL_SLOTS, aliases: ['context_meter', 'ctx', 'status'] },

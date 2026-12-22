@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { isSafeTaskTool } from './task-tool-policy.js';
+import { missingTool } from './extension-catalog.js';
 import { codexUsage, consumeCodexReset } from './codex-resets.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
 import { APP_VERSION } from './version.js';
 import { carryOver } from './handoff.js';
 import { runtimeId } from './runtimes.js';
+import { appendMain, noteSubAgents, ofSubAgent, updateSubAgent } from './codex-agents.js';
 import { pathTo } from './store.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { buildContextMeter, createMeterEmitter, extractCodexLastTokens } from './context-meter.js';
@@ -43,7 +45,7 @@ export class CodexClient {
     this.child.on('error', (error) => this.fail(error));
     this.child.on('close', (code) => {
       this.exited = true;
-      this.fail(new Error(cfg.codexExplain?.(this.stderr, code) || 'Codex CLI 连接已关闭'));
+      this.fail(new Error(cfg.codexExplain?.(this.stderr, code, this.child) || 'Codex CLI 连接已关闭'));
     });
     eachLine(this.child.stdout, (line, bytes) => { if (onBytes(bytes)) this.onLine(line); }, {
       max: MAX_LINE,
@@ -69,7 +71,7 @@ export class CodexClient {
       Promise.resolve(result).then((value) => this.answer(id, value), () => this.answer(id, undefined, 'Client request declined'));
     } else {
       if (method === 'serverRequest/resolved') this.serverRequests.delete(params.requestId);
-      if (method === 'turn/started') this.turnId = params.turn.id;
+      if (method === 'turn/started' && !ofSubAgent(this, params)) this.turnId = params.turn.id;
       this.onNotification(method, params);
       if (method === 'turn/completed' && params.threadId === this.threadId) this.turnWait?.resolve(params.turn);
     }
@@ -314,7 +316,7 @@ export class CodexRunner {
   newRun(base) {
     return Object.assign(this.manager.newRun(base), {
       backend: this, queued: [], steered: new Map(), steerUnsupported: false,
-      toolIndex: new Map(), items: new Map(), textByItem: new Map(), compactIndex: new Map(),
+      toolIndex: new Map(), items: new Map(), textByItem: new Map(), textPart: new Map(), agents: new Map(), compactIndex: new Map(),
       usage: null, inTurn: false, turnEnd: null, effort: null, serviceTier: null, compacting: false,
     });
   }
@@ -323,7 +325,7 @@ export class CodexRunner {
     work.catch((error) => {
       if (run.detached) return;
       if (!run.stopRequested && !run.terminated && AUTH_ERROR.test(error.message)) (remote ? remote.service : run.codexService || manager.catalog?.codex)?.noteFailure(error).catch(() => {});
-      const why = remote && (remote.explain?.(run.client?.stderr || run.stderr, run.client?.child?.exitCode) || null);
+      const why = remote && (remote.explain?.(run.client?.stderr || run.stderr, run.client?.child?.exitCode, run.child) || null);
       if (!run.finished) { run.translator.result = { subtype: 'error', is_error: true, result: why || error.message }; manager.finish(run, 1); }
     }).finally(() => { if (!run.detached) run.client?.close(); });
   }
@@ -422,14 +424,15 @@ export class CodexRunner {
     return {
       client: run.client.state(), effort, serviceTier, queued, steered: snapshotSteered(run), steerUnsupported,
       usage, inTurn, turnEnd, compacting, extensionProject: run.extensionProject,
-      toolIndex: [...run.toolIndex], items: [...run.items], textByItem: [...run.textByItem], compactIndex: [...run.compactIndex],
+      toolIndex: [...run.toolIndex], items: [...run.items], textByItem: [...run.textByItem], textPart: [...run.textPart], agents: [...run.agents], compactIndex: [...run.compactIndex],
       approvals: [...run.approvals].map(([id, { index, requestId, method, params }]) => ({ id, index, requestId, method, params })),
     };
   }
-  rejoin(run, { client: was, approvals, toolIndex, items, textByItem, compactIndex, steered = [], serviceTier = null, steerUnsupported = false, ...state }, child, { service = null } = {}) {
+  rejoin(run, { client: was, approvals, toolIndex, items, textByItem, textPart = [], agents = [], compactIndex, steered = [], serviceTier = null, steerUnsupported = false, ...state }, child, { service = null } = {}) {
     Object.assign(run, state, {
       serviceTier, steerUnsupported, codexService: service, account: run.msg?.account ?? null,
       toolIndex: new Map(toolIndex), items: new Map(items), textByItem: new Map(textByItem), compactIndex: new Map(compactIndex),
+      textPart: new Map(textPart), agents: new Map(agents),
     });
     const client = this.connect(run, { child });
     rejoinSteered(this.manager, run, client, steered);
@@ -441,10 +444,15 @@ export class CodexRunner {
   }
   update(run, method, params) {
     if (run.finished) return;
+    if (method === 'thread/tokenUsage/updated' && run.inTurn && params.tokenUsage?.last) run.usage = sumUsage(run.usage, params.tokenUsage.last);
+    run.textPart ||= new Map(); run.agents ||= new Map();
+    noteSubAgents(run, method, params);
+    if (ofSubAgent(run.client, params) && (method === 'thread/tokenUsage/updated' || updateSubAgent(run, method, params))) return;
     if (method === 'turn/started') {
       run.inTurn = true;
       flushQueuedSteers(this.manager, run);
     }
+    if (method === 'mcpServer/startupStatus/updated') this.manager.onMcp?.(run, [params]);
     if (method === 'turn/completed') {
       run.inTurn = false;
       if (params.threadId === run.client.threadId) {
@@ -453,10 +461,9 @@ export class CodexRunner {
         run.msg.codexTurnId = id;
       }
     }
-    if (method === 'thread/tokenUsage/updated' && run.inTurn && params.tokenUsage?.last) run.usage = sumUsage(run.usage, params.tokenUsage.last);
     if (method === 'item/agentMessage/delta') {
       run.textByItem.set(params.itemId, (run.textByItem.get(params.itemId) || '') + params.delta);
-      run.translator.appendText(params.delta, params.itemId);
+      appendMain(run, params.itemId, params.delta);
     }
     if (method === 'thread/tokenUsage/updated') {
       const prev = run.msg.codexUsage || {};
@@ -496,12 +503,12 @@ export class CodexRunner {
         if (completed) { run.msg.parts[index].state = 'done'; run.translator.updatePart(index); }
       } else if (item.type === 'agentMessage') {
         const seen = run.textByItem.get(item.id) || '';
-        if (item.text && item.text.startsWith(seen) && item.text.length > seen.length) { run.translator.appendText(item.text.slice(seen.length), item.id); run.textByItem.set(item.id, item.text); }
-        if (completed) run.textByItem.delete(item.id);
+        if (item.text && item.text.startsWith(seen) && item.text.length > seen.length) { appendMain(run, item.id, item.text.slice(seen.length)); run.textByItem.set(item.id, item.text); }
+        if (completed) { run.textByItem.delete(item.id); run.textPart.delete(item.id); }
       } else if (['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'dynamicToolCall'].includes(item.type)) {
         let index = run.toolIndex.get(item.id);
         if (index === undefined) {
-          index = run.translator.pushPart({ type: 'tool', id: item.id, name: item.type, summary: clip(item.command || (item.server ? `${item.server} · ${item.tool}` : item.type)).slice(0, 180), state: 'running' });
+          index = run.translator.pushPart({ type: 'tool', id: item.id, name: item.type, summary: clip(item.command || (item.server ? `${item.server} · ${item.tool}` : item.type)).slice(0, 180), state: 'running', at: new Date().toISOString() });
           run.toolIndex.set(item.id, index);
         }
         const part = run.msg.parts[index];
@@ -511,6 +518,7 @@ export class CodexRunner {
             : item.error || item.result?.isError || item.status === 'failed' ? 'error'
               : item.status === 'completed' ? 'done' : 'unknown';
           part.extension = { name: item.server, projectId: run.extensionProject || null, runtime: runtimeId('codex', run.account, run.remote?.host), result };
+          if (completed && !run.remote && run.extensionProject && missingTool(item)) part.extension.missing = item.tool;
           if (completed) this.manager.extensions?.recordCall(part.extension);
         }
         part.detail = clip(safeJson(item.arguments || item.changes || item.action || {}));

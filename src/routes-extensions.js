@@ -1,4 +1,5 @@
 import { fail, textSkill } from './extension-catalog.js';
+import { recoveryOptions, verifyTool } from './tool-recovery.js';
 
 export async function extensionAction({ extensions, runtimeList, projects }, path, method, body) {
   const routes = runtimeList();
@@ -8,6 +9,8 @@ export async function extensionAction({ extensions, runtimeList, projects }, pat
   if (!runtime || (body.projectId && !project)) fail('目标账号或工作空间不可用，请刷新', 404);
   const target = { runtime, project, source };
   switch (method + ' ' + path) {
+    case 'POST /api/extensions/recover': return recoveryOptions(extensions, routes, target, body.name);
+    case 'POST /api/extensions/verify-tool': return verifyTool(extensions, target, body);
     case 'GET /api/extensions':
     case 'POST /api/extensions/inspect':
       return extensions.discover(target);

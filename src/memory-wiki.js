@@ -366,14 +366,17 @@ export async function searchWikiCardsAsync(visibleCards, rawQuery, {
   if (!semanticProvider || !String(rawQuery || '').trim()) return lexical.slice(0, limit);
 
   let semanticHits = null;
+  let timeout;
   try {
-    const timer = new Promise((_, rej) => setTimeout(() => rej(new Error('semantic_timeout')), semanticTimeoutMs));
+    const timer = new Promise((_, rej) => { timeout = setTimeout(() => rej(new Error('semantic_timeout')), semanticTimeoutMs); });
     semanticHits = await Promise.race([
       Promise.resolve(semanticProvider(String(rawQuery).trim(), visibleCards, { limit: Math.max(limit, 20) })),
       timer,
     ]);
   } catch {
     return lexical.slice(0, limit);
+  } finally {
+    clearTimeout(timeout);
   }
   if (!Array.isArray(semanticHits) || !semanticHits.length) return lexical.slice(0, limit);
 
@@ -424,18 +427,18 @@ function fnv1a32(str) {
   return h >>> 0;
 }
 
-/** 64-bit SimHash over first 2000 chars of a card for O(N) near-duplicate detection. */
+/** Repeated tokens cast identical votes; accumulate their frequency once per bit. */
 function simhash64(text) {
   const sample = String(text || '').slice(0, 2000);
   const tokens = tokenizeWikiText(sample, { maxTokens: 512 });
   if (tokens.length < 12) return null;
   const v = new Int32Array(64);
-  for (const t of tokens) {
+  for (const [t, weight] of countTerms(tokens).tf) {
     const h1 = fnv1a32(t);
     const h2 = fnv1a32(`${t}#`);
     for (let b = 0; b < 32; b += 1) {
-      v[b] += (h1 & (1 << b)) ? 1 : -1;
-      v[b + 32] += (h2 & (1 << b)) ? 1 : -1;
+      v[b] += (h1 & (1 << b)) ? weight : -weight;
+      v[b + 32] += (h2 & (1 << b)) ? weight : -weight;
     }
   }
   let lo = 0;

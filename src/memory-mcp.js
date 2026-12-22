@@ -33,7 +33,7 @@ export const MEMORY_TOOLS = [
   },
   {
     name: 'memory_upsert',
-    description: '新建或更新一张共享 Wiki 记忆卡（支持正文 [[slug]] 双链、乐观锁 baseRev 防覆盖、supersedes 替代过期旧卡与跨设备同步）。仅在所有者要求记住事实/项目决策/经验，或执行记忆编译整理时调用。',
+    description: '新建或更新一张共享 Wiki 记忆卡（支持正文 [[slug]] 双链、乐观锁 baseRev 防覆盖、supersedes 替代过期旧卡与跨设备同步）。所有者立规矩、改规矩、纠正你，或定下项目决策时当轮就调用，不必等他说“记住”；先 memory_search，有相关卡就更新原卡。一次性的要求不记。写入后其他对话下一条消息就会收到。',
     inputSchema: {
       type: 'object',
       properties: {

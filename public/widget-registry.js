@@ -36,7 +36,7 @@ export const SLOT_MAP = Object.fromEntries(SLOT_DEFS.map((s) => [s.id, s]));
 
 const ALL = [...SLOT_IDS];
 export const WIDGET_DEFS = [
-  { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'file', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['附件', '图片', '文件', 'upload'] },
+  { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'paperclip', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['附件', '图片', '文件', 'upload'] },
   { id: 'slash', label: '插入指令 (/)', short: '指令', icon: 'slash', category: 'composer', displayKind: 'action', allowedSlots: ALL, keywords: ['斜杠', '命令', 'slash'] },
   { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', allowedSlots: ALL, slash: ['perm'], keywords: ['权限', '放行', '自动判断', 'permission'] },
   { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', allowedSlots: ALL, slash: ['status', 'context'], keywords: ['上下文', 'token', '花费', '窗口', 'context'] },

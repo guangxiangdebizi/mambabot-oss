@@ -25,10 +25,13 @@
   <link rel="stylesheet" href="/drilldown.css">
   <link rel="stylesheet" href="/failover.css">
   <link rel="stylesheet" href="/composer-aids.css">
+  <link rel="stylesheet" href="/project-browser.css">
+  <link rel="stylesheet" href="/topbar.css">
   <link rel="stylesheet" href="/cli-settings.css">
   <link rel="stylesheet" href="/offline.css">
   <link rel="stylesheet" href="/rich.css">
   <link rel="stylesheet" href="/handoff-doc.css">
+  <link rel="stylesheet" href="/takeover.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -52,6 +55,7 @@
   <link rel="modulepreload" href="/terminal.js">
   <link rel="modulepreload" href="/tasks.js">
   <link rel="modulepreload" href="/task-form.js">
+  <link rel="modulepreload" href="/task-fallback.js">
   <link rel="modulepreload" href="/extras.js">
   <link rel="modulepreload" href="/resize.js">
   <link rel="modulepreload" href="/conversation-load.js">
@@ -59,6 +63,7 @@
   <link rel="modulepreload" href="/drafts.js">
   <link rel="modulepreload" href="/sortable.js">
   <link rel="modulepreload" href="/sidebar.js">
+  <link rel="modulepreload" href="/sidebar-title.js">
   <link rel="modulepreload" href="/center.js">
   <link rel="modulepreload" href="/center-modules.js">
   <link rel="modulepreload" href="/dialog-nav.js">
@@ -152,8 +157,7 @@
         <button id="top-new" type="button" class="icon-btn top-new" aria-label="新对话" data-tip="新对话" data-tip-pos="bottom" data-icon="compose"></button>
         <button id="model-btn" type="button" class="model-btn" aria-haspopup="dialog" aria-controls="model-pop" aria-expanded="false">
           <span id="model-btn-name" class="model-btn-name">选择模型</span>
-          <span id="model-btn-effort" class="model-btn-effort"></span>
-          <span id="model-btn-tier" class="model-btn-tier" hidden></span>
+          <span class="model-btn-sub"><span id="model-btn-effort" class="model-btn-effort"></span><span id="model-btn-tier" class="model-btn-tier" hidden></span><span id="model-btn-tag" class="model-btn-tag"></span><span id="model-btn-proj" class="model-btn-proj"></span></span>
           <span class="model-btn-caret" data-icon="chevron-down" aria-hidden="true"></span>
         </button>
         <button id="proj-chip" type="button" class="proj-chip" hidden><span data-icon="folder" aria-hidden="true"></span><span id="proj-chip-name" class="proj-chip-name"></span></button>

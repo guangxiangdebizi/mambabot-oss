@@ -48,7 +48,14 @@ idle() {
   exit 1
 }
 idle
-(cd "$REPO" && "$NODE" --test --test-timeout=20000 test/*.test.js >/dev/null) || { echo "测试未通过，停止部署。" >&2; exit 1; }
+# Some tests start `node` by name, so the one the site runs on comes first on PATH.
+TEST_LOG=$(mktemp)
+(cd "$REPO" && PATH="$(dirname "$NODE"):$PATH" "$NODE" --test --test-timeout=20000 test/*.test.js >"$TEST_LOG" 2>&1) || {
+  grep -E '^ *not ok ' "$TEST_LOG" | head -20 >&2
+  echo "测试未通过，停止部署。完整输出：$TEST_LOG" >&2
+  exit 1
+}
+rm -f "$TEST_LOG"
 if [ -n "$NGINX_CONF" ] && [ -n "$NGINX_SITE" ]; then
   sudo -n true || { echo "需要 sudo -n（安装 nginx 配置）。" >&2; exit 1; }
 fi

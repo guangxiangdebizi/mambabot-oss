@@ -1,0 +1,37 @@
+/* The conversation's title in the top bar: model, effort, and (when they say something) the
+   project and account. On a phone it takes two lines so the model name is never cut. */
+.model-btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 40px; max-width: 100%; padding: 0 10px 0 12px;
+  border: 0; border-radius: 10px; background: transparent; cursor: pointer; font-size: 17px; font-weight: 600;
+  min-width: 0;
+}
+.model-btn:hover, .model-btn[aria-expanded="true"] { background: var(--hover); }
+.model-btn-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-btn-effort { color: var(--text-2); font-weight: 500; font-size: 15px; white-space: nowrap; }
+.model-btn-caret { display: grid; color: var(--text-3); }
+.model-btn-caret .ico { width: 16px; height: 16px; }
+.model-btn-sub { flex: 0 1000 auto; overflow: hidden; display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
+.model-btn-tag, .model-btn-proj { overflow: hidden; text-overflow: ellipsis; }
+.model-btn-sub:not(:has(> :not(:empty))), .model-btn-effort:empty, .model-btn-tag:empty, .model-btn-proj { display: none; }
+
+@media (max-width: 767px) {
+  .topbar { gap: 0; }
+  .topbar .icon-btn { width: 38px; }
+  .topbar-tools { gap: 0; }
+  .model-btn {
+    display: inline-grid; grid-template-columns: minmax(0, auto) auto; grid-template-areas: "name caret" "sub sub";
+    justify-content: start; align-content: center; column-gap: 3px; row-gap: 0; font-size: 16px; line-height: 1.25; padding: 2px 4px 2px 6px; text-align: left;
+  }
+  .model-btn-name { grid-area: name; }
+  .model-btn-caret { grid-area: caret; }
+  .model-btn-sub { grid-area: sub; width: 0; min-width: 100%; gap: 0; font-size: 12px; }
+  .model-btn-effort, .model-btn-tier { flex: none; font-size: 12px; }
+  .model-btn-proj:not(:empty) { display: inline; }
+  .model-btn-sub > :not(:empty):not([hidden]) ~ :not(:empty):not([hidden])::before { content: "·"; margin: 0 4px; }
+  /* The project's name is under the model; its files stay one tap away on the pinned files button. */
+  .topbar:has([data-widget-id="files"]) .proj-chip { display: none; }
+}
+
+@media (max-width: 360px) {
+  .topbar .icon-btn { width: 36px; }
+}

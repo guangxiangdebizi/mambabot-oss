@@ -172,7 +172,7 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
     'run_scheduled_task', 'list_task_runs',
     'list_todos', 'add_todo', 'update_todo', 'delete_todo',
     'get_platform_capabilities', 'get_ui_config', 'edit_ui_layout', 'update_ui_config', 'undo_ui_config', 'reset_ui_config',
-    'get_failover_chain', 'set_failover_chain',
+    'get_failover_chain', 'set_failover_chain', 'request_takeover', 'await_takeover',
     'get_behavior_insights', 'acknowledge_behavior_suggestion', 'clear_behavior_data',
     'memory_list', 'memory_read', 'memory_search', 'memory_upsert', 'memory_archive', 'memory_lint', 'memory_distill_status',
     'system_kernel_get', 'system_kernel_upsert_block', 'system_kernel_toggle',

@@ -36,12 +36,15 @@ import { createUiAdapter } from './ui-config.js';
 import { computeContextMeter } from './context-meter.js';
 import { APP_VERSION, VersionService } from './version.js';
 import { NotificationHub } from './notify.js';
-import { wireRunHooks, wireTaskNotices } from './run-hooks.js';
+import { wireRunHooks, wireTaskNotices, noteBrowser } from './run-hooks.js';
 import { conversationSummary } from './conversation-view.js';
 import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createGeminiAccountRoutes } from './routes-gemini-accounts.js';
 import { createCodexAccountRoutes } from './routes-codex-accounts.js';
+import { MissingTools } from './missing-tool.js';
+import { ProjectBrowsers } from './project-browser.js';
+import { createProjectBrowserRoutes } from './routes-project-browser.js';
 import { createPanelRoutes } from './routes-panels.js';
 import { CENTER_PATH, createCenterRoutes } from './routes-center.js';
 import { MEMORY_API_PATH, MEMORY_EXTERNAL_PATH, createMemoryRoutes } from './routes-memory.js';
@@ -51,6 +54,8 @@ import { createChatRoutes } from './routes-chat.js';
 import { createChatExtraRoutes } from './routes-chat-extra.js';
 import { PtySessionManager } from './pty-session.js';
 import { PTY_PATH, createTerminalWsRoutes } from './routes-terminal-ws.js';
+import { TAKEOVER_PATH, createTakeoverRoutes } from './routes-takeover.js';
+import { createTakeover } from './takeover-wiring.js';
 import { ProjectConfigStore } from './project-config.js';
 import { CheckpointStore } from './checkpoints.js';
 import { createGitRoutes } from './routes-git.js';
@@ -121,6 +126,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     return catalog.validate(model || rt.defaultSel(on).model, effort, on);
   };
   scheduler.resolveRuntime = (id) => rt.resolveRuntime(String(id));
+  scheduler.hasModels = (key) => catalog.modelsFor(key).length > 0;
   scheduler.defaultRuntime = () => idOfRuntime(rt.defaultRuntime());
   await scheduler.load();
   rt.listsReady.then(() => scheduler.migrate(rt.providerOfTask)).catch((err) => log.warn('定时任务迁移失败', err.message));
@@ -198,6 +204,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   await extensions.load();
   runs.extensions = extensions;
   taskMcp.extensions = extensions;
+  taskMcp.missing = new MissingTools({ registry: extensions, runtimeList: rt.runtimeList, projects, runs });
   const usageLedger = new UsageLedger(cfg.dataDir);
   await usageLedger.load();
   const analyticsEngine = new UnifiedAnalyticsEngine({ store, usageLedger, projects, behavior: ui.behavior });
@@ -224,6 +231,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     memory.handoffBrief(prov, proj?.id || null),
     projectConfig.getCachedContext(proj?.id || null),
   ].filter(Boolean).join('\n\n');
+  runs.liveRules = memory.liveRules;
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
     if (!done) return;
@@ -236,7 +244,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const terminal = new TerminalManager({ cfg, log });
   const shares = new ShareStore(cfg.dataDir);
   await shares.load();
-  const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser });
+  const projectBrowsers = new ProjectBrowsers({ cfg, log, remoteHosts: rt.remoteHosts, projectConfig, tellRun: (id, patch) => noteBrowser(runs, id, patch) });
+  runs.onMcp = (run, servers) => projectBrowsers.fromCli(run, servers);
+  const projectBrowserRoutes = createProjectBrowserRoutes({ browsers: projectBrowsers, projects });
+  const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser, projectBrowsers });
 
   const failover = new Failover({ log, rt, catalog, runs, store, audit, notifications, scheduler, getPrefs: () => prefs, setPrefs });
   wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine, checkpoints, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
@@ -276,12 +287,16 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
   const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events, notifications });
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
+  const takeover = createTakeover({ cfg, log, remoteHosts: rt.remoteHosts, machines, notifications, runs });
+  taskMcp.takeover = takeover;
+  const takeoverRoutes = createTakeoverRoutes({ cfg, sessions, hub: takeover });
   const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
   const ecosystemRoutes = createEcosystemRoutes({
     cfg, devices, extensions, usageLedger, analyticsEngine, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
   });
 
+  scheduler.fire = failover.attach(chats, taskMcp);
   if (cfg.durableRuns) {
     await recoverRuns(runs, {
       remoteOf: chats.remoteOf,
@@ -289,7 +304,6 @@ export async function createApp(cfg = loadConfig(), log = console) {
       restoreTools: (...a) => runTools.restore(...a),
     });
   }
-  scheduler.fire = failover.attach(chats, taskMcp);
   scheduler.start();
 
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
@@ -309,13 +323,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
       }
     },
   });
+  const { serveStatic, serveNovnc, buildId } = createStaticHandlers(PUBLIC_DIR);
   const accounts = createAccountRoutes({
     cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
     codex: rt.codex, codexService: rt.codexService, visibleCodexAccounts: rt.visibleCodexAccounts,
     activeCodexAccount: rt.activeCodexAccount, codexAccountById: rt.codexAccountById,
-    remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
+    remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
     getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
@@ -328,9 +343,17 @@ export async function createApp(cfg = loadConfig(), log = console) {
   async function api(req, res, url) {
     const { pathname: path } = url;
     const method = req.method;
+    const hook = method === 'POST' && path.match(/^\/api\/task-hooks\/([a-f0-9-]{36})$/);
+    if (hook) return panels.receiveTaskHook(req, res, hook[1]);
     if (MEMORY_EXTERNAL_PATH.test(path)) return memory.externalApi(req, res, url, method);
     if (method !== 'GET' && method !== 'HEAD' && !checkOrigin(req.headers)) throw new HttpError(403, '请求来源无效');
     if (path === '/api/login' && method === 'POST') return accounts.login(req, res);
+    if (path === '/api/attachment-pull' && method === 'GET') {
+      const file = rt.remoteHosts.pull.claim(req.headers.authorization);
+      if (!file || req.headers.range) throw new HttpError(404, '附件不可用');
+      return sendFile(req, res, { path: file.path, name: file.name, size: file.size,
+        type: 'application/octet-stream', download: true, cache: 'private, no-store' });
+    }
     const pub = path.match(/^\/api\/share\/([^/]+)$/);
     if (pub && method === 'GET') {
       const s = shares.get(pub[1]);
@@ -361,6 +384,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (HANDOFF_DOC_PATH.test(path)) return handoffDocs.api(req, res, url, method);
     if (CLI_PATH.test(path)) return cliRoutes.api(req, res, url, method);
     if (PTY_PATH.test(path)) return ptyRoutes.api(req, res, url, method);
+    if (TAKEOVER_PATH.test(path)) return takeoverRoutes.api(req, res, url, method);
     if (path === '/api/conversations') {
       if (method === 'GET') return chats.listConversations(res, url);
       if (method === 'POST') return chats.createConversation(req, res);
@@ -410,6 +434,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (workspace && method === 'POST' && ID_RE.test(workspace[1])) return sendJson(res, 200, await work.invoke(workspace[1], await readBody(req), true));
     const gop = path.match(/^\/api\/projects\/([^/]+)\/(config|git)(?:\/([^/]+))?$/);
     if (gop && (ID_RE.test(gop[1]) || gop[1] === 'default')) return gitRoutes.handleProject(req, res, url, method, gop[1], gop[2], gop[3]);
+    if (await projectBrowserRoutes(req, res, url, method)) return;
     if (path === '/api/projects' || path.startsWith('/api/projects/')) return panels.projectsApi(req, res, url, method);
     const mfs = path.match(/^\/api\/machines\/([^/]+)\/fs(?:\/([^/]+))?$/);
     if (mfs && ID_RE.test(mfs[1])) return fileOps.machine(req, res, url, method, mfs[1], mfs[2]);
@@ -452,7 +477,6 @@ export async function createApp(cfg = loadConfig(), log = console) {
     return handled;
   }
 
-  const { serveStatic, serveNovnc } = createStaticHandlers(PUBLIC_DIR);
 
   const server = http.createServer((req, res) => {
     const started = performance.now();
@@ -471,6 +495,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (/^[a-z0-9.-]+(:\d{1,5})?$/.test(host)) res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("connect-src 'self'", `connect-src 'self' wss://${host} ws://${host}`));
       if (url.pathname === '/healthz') return sendJson(res, 200, { ok: true });
       if (url.pathname === '/internal/mcp/browseros') return internalMcp(req, res, browser, log);
+      if (url.pathname === '/internal/mcp/project-browser') return internalMcp(req, res, projectBrowsers, log);
       if (url.pathname === '/internal/mcp/tasks') return internalRpc(req, res, taskMcp);
       if (url.pathname === '/internal/mcp/media') return internalRpc(req, res, mediaMcp);
       if (url.pathname.startsWith('/api/')) return api(req, res, url);
@@ -493,7 +518,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   server.requestTimeout = 60000;
   rt.remoteHosts.tunnelPort = () => server.address()?.port || cfg.port; // where remote runs' tunnels lead
   server.on('upgrade', (req, socket, head) => {
-    if (ptyRoutes.handleUpgrade(req, socket)) return;
+    if (ptyRoutes.handleUpgrade(req, socket) || takeoverRoutes.handleUpgrade(req, socket)) return;
     panels.onUpgrade(req, socket, head);
   });
 
@@ -516,6 +541,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
       events.closeAll();
       terminal.shutdown();
       pty.shutdown();
+      takeover.close();
+      projectBrowsers.close();
       side.shutdown();
       server.close();
       await Promise.all([rt.geminiLogin.stop(), rt.codexLogin.stop()]);

@@ -12,6 +12,8 @@ import { PERM_LABEL, PERM_SHORT, setWidgetState } from './widget-registry.js';
 import { setContextMeter } from './context-meter.js';
 import { openGeminiLogin } from './gemini-login.js';
 import { openCodexLogin } from './codex-login.js';
+import { keepPlace } from './keep-place.js';
+import { aliasRow, isEditingAlias, stopEditingAlias } from './runtime-alias.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -81,6 +83,20 @@ export function runtimeShort(id) {
     : 'Claude';
 }
 
+// Account names that only repeat what the model name already says.
+const PLAIN_ACCOUNTS = new Set(['', '默认', 'ChatGPT', 'Google AI']);
+
+/** The part of a runtime's identity a model name leaves out: a machine, a named account, an outside agent. */
+export function runtimeTag(id) {
+  const r = runtimeInfo(id);
+  if (!r) return '';
+  if (r.alias) return r.alias;
+  if (r.machine) return r.machineName || r.name;
+  if (!['claude', 'codex', 'gemini'].includes(r.provider)) return r.name;
+  const account = r.name.split('·').slice(1).join('·').trim();
+  return PLAIN_ACCOUNTS.has(account) ? '' : account;
+}
+
 function matchModelIn(list, value) {
   if (!value || !Array.isArray(list)) return null;
   const direct = list.find((m) => m.value === value);
@@ -93,6 +109,12 @@ function matchModelIn(list, value) {
   }
   return null;
 }
+
+/** "claude-opus-5-6" → "Opus 5.6" for ids the model list no longer (or not yet) names. */
+export const readableModelId = (id) => String(id || '').replace(
+  /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/,
+  (_, family, major, minor) => `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ''}`,
+);
 
 export const findModel = (value, rt = currentRuntime()) => matchModelIn(modelsOf(rt), value)
   || matchModelIn(h.state.runtimes.flatMap((r) => r.models), value) || null;
@@ -184,16 +206,21 @@ export function updatePermChip() {
 export function updateModelChrome() {
   const { state, ui } = h;
   const sel = currentSel();
-  const model = sel.info ? (sel.info.value === 'default' ? `默认 · ${sel.info.description.split('·')[0].trim()}` : sel.info.displayName) : '模型不可用';
+  const followsDefault = sel.info?.value === 'default';
+  const model = sel.info
+    ? ((followsDefault ? sel.info.description.split('·')[0].trim() : sel.info.displayName) || sel.info.displayName)
+    : '模型不可用';
+  const tag = state.runtimes.length > 1 && sel.runtime ? runtimeTag(sel.runtime) : '';
   const name = state.runtimes.length > 1 && sel.runtime ? `${runtimeShort(sel.runtime)} · ${model}` : model;
-  ui.modelBtnName.textContent = name;
+  ui.modelBtnName.textContent = model;
+  ui.modelBtnTag.textContent = tag;
   ui.modelBtnEffort.textContent = sel.effort ? (EFFORT_LABEL[sel.effort] || sel.effort) : '';
   if (ui.modelBtnTier) {
     ui.modelBtnTier.textContent = sel.tierInfo ? `⚡ ${sel.tierInfo.name}` : '';
     ui.modelBtnTier.hidden = !sel.tierInfo;
   }
-  ui.modelBtn.setAttribute('aria-label', `模型：${name}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort] || sel.effort}` : ''}${sel.tierInfo ? `，${sel.tierInfo.name} 模式` : ''}。点击更换`);
-  const shortModel = sel.info ? (sel.info.value === 'default' ? '默认' : sel.info.displayName) : '模型';
+  ui.modelBtn.setAttribute('aria-label', `模型：${name}${followsDefault ? '（跟随默认）' : ''}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort] || sel.effort}` : ''}${sel.tierInfo ? `，${sel.tierInfo.name} 模式` : ''}。点击更换`);
+  const shortModel = sel.info ? model : '模型';
   setWidgetState('model', {
     badge: sel.info ? `${name}${effortText(sel) ? ` · ${effortText(sel)}` : ''}${sel.tierInfo ? ` · ⚡ ${sel.tierInfo.name}` : ''}` : '模型不可用',
     shortBadge: sel.tierInfo ? `${shortModel} ⚡` : shortModel,
@@ -220,30 +247,8 @@ async function saveAsGlobalDefault(sel) {
   }
 }
 
-export function renderModelPop() {
+function renderRuntimes(sel, { canAddGemini, canAddCodex }) {
   const { state, ui } = h;
-  const sel = currentSel();
-  const focused = ui.modelPop.contains(document.activeElement) ? document.activeElement.dataset : null;
-  const option = (m) => {
-    const b = el('button', 'model-opt');
-    b.type = 'button';
-    b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String(m.value === sel.model));
-    b.dataset.model = m.value;
-    const text = el('span', 'model-opt-text');
-    const name = el('span', 'model-opt-name', m.value === 'default' ? `默认（${m.description.split('·')[0].trim()}）` : m.displayName);
-    if (m.fresh) name.append(el('span', 'model-opt-new', '新'));
-    text.append(name);
-    text.append(el('span', 'model-opt-desc', m.value === 'default' ? '跟随 Claude Code 推荐的模型' : m.description));
-    const check = el('span', 'model-opt-check');
-    check.append(icon('check', 18));
-    b.append(text, check);
-    return b;
-  };
-  const canAddGemini = Boolean(state.serverFeatures?.geminiLogin && state.runtimes.some((r) => r.provider === 'gemini' && !r.machine));
-  const canAddCodex = Boolean(state.serverFeatures?.codexLogin && state.runtimes.some((r) => r.provider === 'codex' && !r.machine));
-  ui.runtimeBox.hidden = state.runtimes.length < 2 && !canAddGemini && !canAddCodex;
-  if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available).map((r) => r.id));
   ui.runtimeList.replaceChildren(...state.runtimes.map((r) => {
     const b = el('button', 'model-opt');
     b.type = 'button';
@@ -253,7 +258,8 @@ export function renderModelPop() {
     b.disabled = !r.available && r.id !== sel.runtime;
     const text = el('span', 'model-opt-text');
     text.append(el('span', 'model-opt-name', r.name));
-    const desc = !r.available ? [(r.provider === 'gemini' || r.provider === 'codex') && r.detail, r.message].filter(Boolean).join(' · ') : r.detail;
+    const from = r.alias ? [r.baseName] : [];
+    const desc = !r.available ? [...from, (r.provider === 'gemini' || r.provider === 'codex') && r.detail, r.message].filter(Boolean).join(' · ') : [...from, r.detail].filter(Boolean).join(' · ');
     // How much of the plan is left, where the owner picks a service (read lazily, see usage.js).
     const glance = r.available ? getCachedUsageGlance(r.id) : null;
     if (desc || glance) {
@@ -264,7 +270,7 @@ export function renderModelPop() {
     const check = el('span', 'model-opt-check');
     check.append(icon('check', 18));
     b.append(text, check);
-    return b;
+    return aliasRow(r, b, { api: h.api, reload: loadModels, toast: h.toast, rerender: renderModelPop });
   }));
   // Another Google account is added right here (gemini-login.js), no config or restart.
   if (canAddGemini) {
@@ -289,6 +295,43 @@ export function renderModelPop() {
     });
     ui.runtimeList.append(add);
   }
+}
+
+/** Finds a control of the menu again after it was rebuilt. An empty value is the 「默认」 choice. */
+const selectorOf = (d) => (d.runtime ? `[data-runtime="${CSS.escape(d.runtime)}"]`
+  : d.model ? `[data-model="${CSS.escape(d.model)}"]`
+  : d.effort !== undefined ? `#effort-seg [data-effort="${CSS.escape(d.effort)}"]`
+  : d.tier !== undefined ? `#tier-seg [data-tier="${CSS.escape(d.tier)}"]`
+  : d.aliasEdit ? `[data-alias-edit="${CSS.escape(d.aliasEdit)}"]` : null);
+const refocus = (dataset) => h.ui.modelPop.querySelector(selectorOf(dataset))?.focus({ preventScroll: true });
+
+export function renderModelPop() {
+  const { state, ui } = h;
+  const sel = currentSel();
+  if (ui.modelPop.hidden) stopEditingAlias();
+  const restore = keepPlace(ui.modelPop, selectorOf);
+  const option = (m) => {
+    const b = el('button', 'model-opt');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(m.value === sel.model));
+    b.dataset.model = m.value;
+    const text = el('span', 'model-opt-text');
+    const name = el('span', 'model-opt-name', m.value === 'default' ? `默认（${m.description.split('·')[0].trim()}）` : m.displayName);
+    if (m.fresh) name.append(el('span', 'model-opt-new', '新'));
+    text.append(name);
+    text.append(el('span', 'model-opt-desc', m.value === 'default' ? '跟随 Claude Code 推荐的模型' : m.description));
+    const check = el('span', 'model-opt-check');
+    check.append(icon('check', 18));
+    b.append(text, check);
+    return b;
+  };
+  const canAddGemini = Boolean(state.serverFeatures?.geminiLogin && state.runtimes.some((r) => r.provider === 'gemini' && !r.machine));
+  const canAddCodex = Boolean(state.serverFeatures?.codexLogin && state.runtimes.some((r) => r.provider === 'codex' && !r.machine));
+  ui.runtimeBox.hidden = state.runtimes.length < 2 && !canAddGemini && !canAddCodex;
+  if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available).map((r) => r.id));
+  // A name being typed is not swept away by a quota figure arriving.
+  if (!isEditingAlias()) renderRuntimes(sel, { canAddGemini, canAddCodex });
 
   ui.runtimeNote.replaceChildren();
   if (state.conv) {
@@ -364,10 +407,7 @@ export function renderModelPop() {
   const live = h.isLive();
   ui.modelTiming.hidden = !live;
   ui.modelTiming.textContent = live ? '当前回复仍在进行，所做更改从下一条回复开始生效。' : '';
-  const again = focused?.runtime ? `[data-runtime="${CSS.escape(focused.runtime)}"]`
-    : focused?.model ? `[data-model="${CSS.escape(focused.model)}"]`
-    : focused?.tier !== undefined ? `#tier-seg [data-tier="${CSS.escape(focused.tier)}"]` : null;
-  if (again && !ui.modelPop.contains(document.activeElement)) ui.modelPop.querySelector(again)?.focus();
+  restore();
 }
 
 /**
@@ -478,7 +518,7 @@ export function bindModelPickerEvents({ openModelPop, closePops, positionPop, na
     if (rtOpt) {
       if (!rtOpt.disabled) setRuntime(rtOpt.dataset.runtime);
       renderModelPop();
-      ui.modelPop.querySelector(`[data-runtime="${CSS.escape(rtOpt.dataset.runtime)}"]`)?.focus();
+      refocus(rtOpt.dataset);
       return;
     }
     const opt = e.target.closest('.model-opt');
@@ -486,14 +526,14 @@ export function bindModelPickerEvents({ openModelPop, closePops, positionPop, na
       const sel = currentSel();
       setSelection(opt.dataset.model, sel.effort);
       renderModelPop();
-      ui.modelPop.querySelector(`[data-model="${CSS.escape(opt.dataset.model)}"]`)?.focus();
+      refocus(opt.dataset);
       return;
     }
     const eff = e.target.closest('#effort-seg button');
     if (eff && !eff.disabled) {
       setSelection(currentSel().model, eff.dataset.effort || null);
       renderModelPop();
-      ui.effortSeg.querySelector(`[data-effort="${eff.dataset.effort}"]`)?.focus();
+      refocus(eff.dataset);
       return;
     }
     const tier = e.target.closest('#tier-seg button');
@@ -501,14 +541,14 @@ export function bindModelPickerEvents({ openModelPop, closePops, positionPop, na
       const sel = currentSel();
       setSelection(sel.model, sel.effort, sel.runtime, tier.dataset.tier || null);
       renderModelPop();
-      ui.tierSeg?.querySelector(`[data-tier="${CSS.escape(tier.dataset.tier)}"]`)?.focus();
+      refocus(tier.dataset);
     }
   });
   ui.modelPop.addEventListener('keydown', (e) => {
     if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
     const group = e.target.closest('[role="radiogroup"]');
     if (!group) return;
-    const items = [...group.querySelectorAll('button:not(:disabled)')];
+    const items = [...group.querySelectorAll('button:not(:disabled):not(.model-opt-edit)')];
     const i = items.indexOf(e.target);
     if (i < 0) return;
     e.preventDefault();

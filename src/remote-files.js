@@ -67,9 +67,13 @@ export class RemoteFiles {
   /** A new SFTP session on the machine, over its shared connection when there is one. */
   async session(m) {
     const s = this.store;
+    const publish = s.observe(m);
     const master = await s.master(m);
-    if (master && master.code !== 0 && this.offline(master)) throw s.fail(m, master);
-    const child = spawn(s.sshBin, [...s.sshPrefixArgs, '-q', ...s.sshOptions(), '-s', '--', m.host, 'sftp'], {
+    if (master && master.code !== 0 && this.offline(master)) {
+      publish(master);
+      throw s.fail(m, master);
+    }
+    const child = spawn(s.sshBin, [...s.sshPrefixArgs, ...s.sshOptions(), '-s', '--', m.host, 'sftp'], {
       env: { ...process.env, LC_ALL: 'C.UTF-8' }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     const sess = new SftpSession(child);
@@ -77,18 +81,22 @@ export class RemoteFiles {
       await sess.init(INIT_TIMEOUT_MS);
     } catch (err) {
       sess.destroy();
-      s.masterAt.delete(m.id);
-      throw s.fail(m, err.exit ? { code: err.exit.code, stderr: err.exit.stderr } : { code: 'timeout', timedOut: true, stderr: '' });
+      const res = err.exit || { timedOut: true, stderr: '' };
+      publish(res);
+      throw s.fail(m, res);
     }
-    s.masterAt.set(m.id, Date.now());
-    s.status.set(m.id, { online: true, at: Date.now() });
+    publish({ code: 0 });
+    sess.publish = publish;
     return sess;
   }
 
   /** An SFTP failure as the owner reads it. */
-  error(m, err) {
+  error(m, err, sess) {
     if (!(err instanceof SftpError)) return err;
-    if (err.exit) return this.store.fail(m, { code: err.exit.code, stderr: err.exit.stderr });
+    if (err.exit) {
+      sess.publish(err.exit);
+      return this.store.fail(m, err.exit);
+    }
     if (err.code === FX.NO_SUCH_FILE) return new MachineError(404, '文件或目录不存在');
     if (err.code === FX.PERMISSION_DENIED) return new MachineError(403, '远程机器上没有权限访问这个位置');
     return new MachineError(502, `远程机器上的操作失败${err.message ? `：${String(err.message).slice(0, 160)}` : ''}`);
@@ -100,7 +108,7 @@ export class RemoteFiles {
     try {
       return await fn(sess);
     } catch (err) {
-      throw this.error(m, err);
+      throw this.error(m, err, sess);
     } finally {
       sess.end();
     }
@@ -232,7 +240,7 @@ export class RemoteFiles {
         release: () => { if (!opened) sess.end(); },
       };
     } catch (err) {
-      throw this.error(m, err);
+      throw this.error(m, err, sess);
     } finally {
       if (!kept) sess.end();
     }

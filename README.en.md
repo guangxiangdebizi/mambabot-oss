@@ -322,6 +322,27 @@ sudo nginx -t && sudo systemctl reload nginx
 
 The certificate lasts 90 days; certbot renews it and reloads nginx by itself.
 
+<details>
+<summary>Behind Caddy or another proxy, the page keeps saying it lost the connection</summary>
+
+The page receives updates over long-lived responses with a heartbeat every 15 seconds and reconnects after 40 seconds of silence. A proxy that compresses or buffers them holds the heartbeats back. Since v0.35.0 these responses name their encoding, so Caddy 2.6.2 delivers them one by one even with `encode gzip`. On older versions, or with compression rules of your own, leave the live paths out and turn buffering off:
+
+```caddyfile
+example.com {
+    @compressible not path /api/events /api/browser/events /api/takeover/events /api/conversations/*/events /api/terminal/*/events
+    encode @compressible gzip
+    respond /internal/* 404
+    reverse_proxy 127.0.0.1:3400 {
+        flush_interval -1
+        header_up X-Real-IP {remote_host}
+    }
+}
+```
+
+`/api/*/events` alone misses the nested paths of chats and terminals.
+
+</details>
+
 ### 6. Start it, and start it again after a reboot
 
 ```sh
@@ -398,6 +419,7 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_CLAUDE_ACCOUNTS` | — | Your own Claude accounts on this host, `name\|config dir`, comma-separated |
 | `AW_CLAUDE_TZ` | inherits `TZ` | Time zone for Claude CLI processes only; `system` follows the host |
 | `AW_CODEX_BIN` / `AW_CODEX_HOME` | off / `~/.config/mambabot-codex` | The official Codex binary and its own config directory |
+| `AW_ATTACHMENT_ORIGIN` | off | Trusted HTTPS origin (no path). Connected computers can pull attachments ≥256 KiB using single-use tickets. Forward `Authorization` and disable caching for `/api/attachment-pull`. SFTP is the fallback. |
 | `AW_CODEX_ACCOUNTS` | — | Several Codex account or ChatGPT Team workspace directories, `name\|dir`, comma-separated; or add them in Settings |
 | `AW_CLI_AUTO_UPDATE` / `AW_CLI_ROOT` | `1` / `~/.local/opt/mambabot-cli` | Keep the CLIs on their latest release (`0`: off); where MambaBot keeps its own copies, one per version |
 | `AW_NPM_REGISTRY` / `AW_NPM_MIRRORS` | official / `https://registry.npmmirror.com` | npm registry for CLI downloads; mirrors are tried when it cannot be reached |
@@ -476,7 +498,7 @@ AW_CODEX_PROVIDER_KEY='<provider-key>'
 
 Restart the service. Settings → AI services → Check Codex sends a short billable prompt. Verify the provider and model on the result and check the provider log for `POST /v1/responses` and the model ID. Requests, including context, go to that provider. The service passes the key to local Codex as `MAMBABOT_PROVIDER_KEY`; never put it in a URL, repository or screenshot. ChatGPT limits and resets are not available.
 
-[Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [Remote sessions and jobs](docs/remote-work.md)
+[Codex configuration reference](https://developers.openai.com/codex/config-reference/) · [Remote sessions and jobs](docs/remote-work.md) · [Optional memory automation](docs/memory-automation.md)
 
 Codex chats keep persistent Codex threads: replies resume the thread, branching from an earlier message uses Codex's own fork, and `/compact`, `/btw` and `/status` use Codex's own features.
 

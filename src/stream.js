@@ -198,6 +198,12 @@ export class StreamTranslator {
     this.emit({ type: 'text', index, delta: text });
   }
 
+  /** More of the text at `index`, which other parts may have followed by now. */
+  extendText(index, delta) {
+    this.msg.parts[index].text += delta;
+    this.emit({ type: 'text', index, delta });
+  }
+
   handle(m) {
     // Subagent internals are not part of the main reply.
     if (m.parent_tool_use_id) return;

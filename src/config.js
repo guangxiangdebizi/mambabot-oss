@@ -28,6 +28,18 @@ export function parseAccountLinks(value) {
   return links;
 }
 
+/**
+ * Where the owner's computers fetch the attachments of a remote reply (attachment-pull.js). Behind
+ * an HTTPS proxy this site's own address does, so it needs no setting; `off` keeps SFTP only.
+ */
+export function attachmentOrigin(env) {
+  const set = (env.AW_ATTACHMENT_ORIGIN || '').trim();
+  if (set) return /^(off|0)$/i.test(set) ? '' : set;
+  if (env.AW_TRUST_PROXY !== '1' || env.AW_COOKIE_SECURE !== '1') return '';
+  const site = list(env.AW_ALLOWED_HOSTS).find((h) => /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+(:\d+)?$/.test(h));
+  return site ? `https://${site}` : '';
+}
+
 export function loadConfig(overrides = {}) {
   const env = process.env;
   const home = homedir();
@@ -42,6 +54,12 @@ export function loadConfig(overrides = {}) {
     // Credentials (password hash, initial secret) live apart from user data and source.
     configDir: env.AW_CONFIG_DIR || join(home, '.config/assistant-web'),
     dataDir: env.AW_DATA_DIR || join(home, '.local/share/assistant-web'),
+    nativeMemoryDir: overrides.dataDir ? '' : env.AW_MEMORY_DIR || '',
+    // Rules kept outside the memory hub, whose changes live-rules.js passes on: a revision directory
+    // (`head` names the current file) and Claude Code's own memory of the working directory.
+    rulesProfileDir: overrides.dataDir ? '' : env.AW_RULES_PROFILE_DIR || join(home, '.local/share/ai-memory-hub/topics/profile'),
+    rulesNativeDir: overrides.dataDir ? '' : env.AW_RULES_NATIVE_DIR
+      || join(home, '.claude/projects', (env.AW_CLAUDE_CWD || join(home, 'assistant-home')).replace(/[^A-Za-z0-9]/g, '-'), 'memory'),
     claudeBin: env.AW_CLAUDE_BIN || join(home, '.local/bin/claude'),
     claudePrefixArgs: [],
     ...acpConfig(env),
@@ -83,6 +101,7 @@ export function loadConfig(overrides = {}) {
     // The owner's Claude accounts on this host, switchable in Settings; empty = the CLI's own.
     claudeAccounts: parseClaudeAccounts(env.AW_CLAUDE_ACCOUNTS, home),
     allowedHosts: ['localhost', '127.0.0.1', '[::1]', ...list(env.AW_ALLOWED_HOSTS)],
+    attachmentOrigin: overrides.dataDir ? '' : attachmentOrigin(env),
     trustProxy: env.AW_TRUST_PROXY === '1',
     cookieSecure: env.AW_COOKIE_SECURE === '1',
     sessionTtlMs: 30 * DAY,

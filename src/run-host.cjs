@@ -604,8 +604,10 @@ function runDirect(spec, rest) {
   if (fail) { process.stderr.write(fail.text); process.exit(fail.code); }
   child.stdout.pipe(process.stdout);
   child.stderr.pipe(process.stderr);
-  child.on('exit', () => setTimeout(() => process.exit(child.exitCode ?? 1), 300).unref());
-  child.on('close', (code) => process.exit(code ?? 1));
+  // Reserve 255 for OpenSSH. A direct CLI has no separate exit frame.
+  const exit = (code) => process.exit(code === 255 ? 1 : code ?? 1);
+  child.on('exit', () => setTimeout(() => exit(child.exitCode), 300).unref());
+  child.on('close', exit);
   if (rest.length) child.stdin.write(rest);
   process.stdin.on('data', (c) => child.stdin.write(c));
   process.stdin.on('end', () => { child.stdin.end(); setTimeout(() => killTree(child), 20000); });

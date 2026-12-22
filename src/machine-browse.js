@@ -32,9 +32,8 @@ export async function browseDir(store, id, rawPath = '') {
   let value;
 
   if (!target || target === '/') {
-    const res = await store.sftp(m, ['pwd', 'ls -lna /']);
+    const res = await store.batch(m, ['pwd', 'ls -lna /']);
     if (res.code !== 0) throw store.fail(m, res);
-    store.status.set(m.id, { online: true, at: Date.now() });
     const secs = store.constructor.sections(res.stdout);
     const homeRaw = pwdOf(secs[0]);
     const home = homeRaw && !hasHiddenSegment(homeRaw) ? remotePath(homeRaw) : '';
@@ -81,9 +80,8 @@ export async function browseDir(store, id, rawPath = '') {
       };
     }
   } else {
-    const res = await store.sftp(m, [`cd ${quote(target)}`, 'pwd', 'ls -lna']);
+    const res = await store.batch(m, [`cd ${quote(target)}`, 'pwd', 'ls -lna']);
     if (res.code !== 0) throw store.fail(m, res);
-    store.status.set(m.id, { online: true, at: Date.now() });
     const secs = store.constructor.sections(res.stdout);
     const dirRaw = pwdOf(secs[1]);
     if (!dirRaw) throw new MachineError(502, '远程机器的回应无法识别');
@@ -150,9 +148,8 @@ export async function resolveProjectDir(store, id, rawPath) {
   const target = remotePath(rawPath);
   if (isDiskRoot(target)) throw new MachineError(400, '不能把整个磁盘设为项目目录，请选一个具体的文件夹');
   if (hasHiddenSegment(target)) throw new MachineError(403, '这个位置可能含有凭据，不能作为项目目录');
-  const res = await store.sftp(m, [`cd ${quote(target)}`, 'pwd']);
+  const res = await store.batch(m, [`cd ${quote(target)}`, 'pwd']);
   if (res.code !== 0) throw store.fail(m, res);
-  store.status.set(m.id, { online: true, at: Date.now() });
   const secs = store.constructor.sections(res.stdout);
   const dirRaw = pwdOf(secs[1]);
   if (!dirRaw) throw new MachineError(502, '远程机器的回应无法识别');

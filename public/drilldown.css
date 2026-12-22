@@ -189,3 +189,17 @@
 }
 .dd-row-danger .dd-row-title { color: var(--danger); }
 .dd-row-danger .dd-row-ico .ico { color: var(--danger); }
+
+/* Task event sources and runtime variables */
+.task-form .sched .seg { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.task-form .flow-fields { display: grid; min-width: 0; gap: 9px; }
+.task-form .flow-fields[hidden] { display: none; }
+.task-form .flow-fields .dd-detail-acts { margin: 0; gap: 5px; }
+.task-form .flow-fields .btn-ghost { background: var(--surface-2); }
+.task-form .flow-fields .sheet-muted { font-size: 13px; margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.task-form .flow-host, .task-form .dd-detail-body { overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .task-form .flow-fields button, .task-form .sched .seg button { min-height: 42px; }
+}
+
+.dd-row-sub { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }

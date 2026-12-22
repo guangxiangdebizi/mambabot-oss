@@ -1,0 +1,35 @@
+/* Browser takeover (takeover.js): a full screen of the remote page with a few controls. */
+.tk { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; background: var(--bg); color: var(--text); height: 100dvh; }
+.tk[hidden] { display: none; }
+.tk-head { display: flex; align-items: center; gap: 10px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; border-bottom: 1px solid var(--border); }
+.tk-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tk-title strong, .tk-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-sub { font-size: 12px; color: var(--text-2); }
+.tk-delay { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
+.tk-delay[data-tone="good"] { color: var(--ok, #1a7f4b); }
+.tk-delay[data-tone="slow"] { color: var(--warn); }
+.tk-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; background: #111; }
+.tk-canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.tk-note { position: absolute; inset: 0; display: grid; place-items: center; color: #ddd; margin: 0; }
+.tk-note[hidden] { display: none; }
+.tk-ripple { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; opacity: 0; }
+.tk-ripple.on { animation: tk-tap .45s ease-out; }
+@keyframes tk-tap { from { opacity: 1; transform: scale(.4); } to { opacity: 0; transform: scale(1.3); } }
+.tk-row { display: flex; align-items: center; gap: 8px; padding: 6px 12px; margin: 0; }
+.tk-auto { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.tk-input { flex: 1; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg); color: var(--text); font-size: 16px; }
+.tk-btn, .tk-icon { min-height: 40px; min-width: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; white-space: nowrap; cursor: pointer; }
+.tk-icon { border: 0; font-size: 18px; }
+.tk-foot { padding-bottom: calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
+.tk-foot .tk-btn { min-height: 48px; }
+.tk-foot .tk-primary { flex: 1; background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.tk-chip { position: fixed; z-index: 85; left: 50%; transform: translateX(-50%); top: calc(58px + env(safe-area-inset-top)); max-width: calc(100vw - 24px); min-height: 44px; padding: 0 18px; border: 0; border-radius: 22px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 600; box-shadow: 0 6px 20px rgb(0 0 0 / .25); white-space: nowrap; cursor: pointer; }
+body.tk-open { overflow: hidden; }
+@media (min-width: 900px) {
+  .tk-zoom, .tk-foot { justify-content: flex-end; }
+  .tk-auto { flex: 1; }
+  .tk-foot .tk-primary { flex: 0 0 220px; }
+}
+/* A release reached the server while this page stayed open (update.js). */
+.upd-chip { position: fixed; z-index: 84; left: 50%; transform: translateX(-50%); top: calc(58px + env(safe-area-inset-top)); max-width: calc(100vw - 24px); min-height: 44px; padding: 0 18px; border: 1px solid var(--accent); border-radius: 22px; background: var(--bg); color: var(--accent); font: inherit; font-weight: 600; box-shadow: 0 6px 20px rgb(0 0 0 / .18); white-space: nowrap; cursor: pointer; }
+body:has(#tk-chip) .upd-chip { top: calc(108px + env(safe-area-inset-top)); }

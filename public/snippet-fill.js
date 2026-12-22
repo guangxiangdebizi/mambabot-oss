@@ -4,16 +4,19 @@
 export const PLACEHOLDERS = [
   { key: 'selection', label: '选中的文字' },
   { key: 'clipboard', label: '剪贴板' },
+  { key: 'input.主题', label: '自定义变量' },
   { key: 'date', label: '今天的日期' },
 ];
-const RE = /\{\{\s*(selection|clipboard|date)\s*\}\}/gi;
+const RE = /\{\{\s*(selection|clipboard|date|input\.[^\s{}]+)\s*\}\}/gi;
 
-/** The placeholders a template uses, each once, lower case. */
-export const placeholdersIn = (text) => [...new Set([...String(text || '').matchAll(RE)].map((m) => m[1].toLowerCase()))];
+const normalized = key => key.includes('.') ? 'input.' + key.slice(6) : key.toLowerCase();
+
+/** Built-in names ignore case. Custom field names keep it. */
+export const placeholdersIn = (text) => [...new Set([...String(text || '').matchAll(RE)].map((m) => normalized(m[1])))];
 
 /** `text` with each known placeholder replaced by its value (missing values become empty). */
 export function fillSnippet(text, vars = {}) {
-  return String(text || '').replace(RE, (_, k) => String(vars[k.toLowerCase()] ?? ''));
+  return String(text || '').replace(RE, (_, k) => String(vars[normalized(k)] ?? ''));
 }
 
 export function localDay(d = new Date()) {

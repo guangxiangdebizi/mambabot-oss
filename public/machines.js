@@ -17,37 +17,70 @@ export const findMachine = (id) => cache.machines.find((m) => m.id === id) || nu
 export function onMachinesChange(fn) { listeners.add(fn); }
 function changed() { for (const fn of listeners) fn(cache.machines); }
 
+let generation = 0;
+const checked = new Map();
+const checking = new Map();
+
+// A delayed list or status response cannot replace a newer observation or
+// resurrect a machine removed while that request was travelling.
+function latest(machine) {
+  const old = findMachine(machine.id);
+  return old && old.host === machine.host && (old.checkedAt || '') > (machine.checkedAt || '') ? old : machine;
+}
+
+function configure({ machines, sshHosts }) {
+  generation++;
+  checked.clear();
+  checking.clear();
+  Object.assign(cache, { machines, sshHosts, loaded: true });
+  changed();
+}
+
+export function acceptMachine(machine) {
+  if (!machine?.checkedAt) return;
+  const i = cache.machines.findIndex((m) => m.id === machine.id && m.host === machine.host);
+  if (i < 0 || latest(machine) !== machine || cache.machines[i].checkedAt === machine.checkedAt) return;
+  cache.machines[i] = machine;
+  changed();
+}
+
 export async function loadMachines(force = false) {
   if (cache.loaded && !force) return cache.machines;
-  if (cache.loading) return cache.loading;
-  cache.loading = h.api('/api/machines').then((d) => {
-    Object.assign(cache, { machines: d.machines, sshHosts: d.sshHosts, loaded: true });
-    changed();
+  if (cache.loading && !force) return cache.loading;
+  const version = generation;
+  const request = h.api('/api/machines').then((d) => {
+    if (version === generation && cache.loading === request) {
+      Object.assign(cache, { machines: d.machines.map(latest), sshHosts: d.sshHosts, loaded: true });
+      changed();
+    }
     return cache.machines;
-  }).catch((err) => {
-    if (err.status !== 401) cache.loaded = true;
-    return cache.machines;
-  }).finally(() => { cache.loading = null; });
-  return cache.loading;
+  }).catch(() => cache.machines).finally(() => {
+    if (cache.loading === request) cache.loading = null;
+  });
+  cache.loading = request;
+  return request;
 }
 
-const checked = new Map();
-/** Online state of a machine, checked at most once a minute from this page. */
 export async function checkMachine(id, force = false) {
+  const active = checking.get(id);
+  if (active && (!force || active.force)) return active.promise;
   if (!force && Date.now() - (checked.get(id) || 0) < 60000) return findMachine(id);
-  checked.set(id, Date.now());
-  try {
-    const { machine } = await h.api(`/api/machines/${enc(id)}/status${force ? '?force=1' : ''}`);
-    const i = cache.machines.findIndex((m) => m.id === id);
-    if (i >= 0) cache.machines[i] = machine; else cache.machines.push(machine);
-    changed();
-    return machine;
-  } catch {
+  const check = { force };
+  check.promise = h.api(`/api/machines/${enc(id)}/status${force ? '?force=1' : ''}`).then(({ machine }) => {
+    if (checking.get(id) === check) {
+      if (!cache.loaded && !findMachine(id)) cache.machines.push(machine);
+      acceptMachine(machine);
+      checked.set(id, Date.now());
+    }
     return findMachine(id);
-  }
+  }).catch(() => findMachine(id)).finally(() => {
+    if (checking.get(id) === check) checking.delete(id);
+  });
+  checking.set(id, check);
+  return check.promise;
 }
 
-export const onlineText = (m) => (m.online === true ? '在线' : m.online === false ? '离线' : '未检查');
+export const onlineText = (m) => (m.online === true ? '在线' : m.online === false ? '暂时连不上' : m.error ? '检查未通过' : '未检查');
 
 /* ---------------- settings: 远程机器 ---------------- */
 
@@ -85,14 +118,13 @@ export function machinesSection(section) {
           if (!(await h.confirm('删除远程机器？', `将删除“${m.name}”的配置（不会动那台电脑上的任何文件）。`))) return;
           try {
             const d = await h.api(`/api/machines/${enc(m.id)}`, { method: 'DELETE' });
-            Object.assign(cache, { machines: d.machines, sshHosts: d.sshHosts });
-            changed();
+            configure(d);
           } catch (err) { if (err.status !== 401) h.toast(err.message); }
           render();
         }, 'link-btn danger'),
       );
       li.append(top, roots, actions);
-      if (m.online === false && m.error) li.append(el('p', 'sheet-muted', `上次连接失败：${m.error}`));
+      if (m.error) li.append(el('p', 'sheet-muted', `上次检查：${m.error}`));
       list.append(li);
     }
     if (cache.machines.length) body.append(list);
@@ -168,11 +200,10 @@ export function machinesSection(section) {
       const body = { name: name.value, host: host.value, roots: roots.value.split('\n'), writable: writable.checked };
       try {
         const d = await h.api(m ? `/api/machines/${enc(m.id)}` : '/api/machines', { method: m ? 'PATCH' : 'POST', body });
-        Object.assign(cache, { machines: d.machines, sshHosts: d.sshHosts });
+        configure(d);
         const id = m ? m.id : d.machine.id;
         editing = null;
         error = '';
-        changed();
         render();
         h.toast('已保存，正在检查连接…');
         await checkMachine(id, true);

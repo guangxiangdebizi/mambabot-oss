@@ -57,6 +57,12 @@ function layoutHelper(uiConfig) {
   return { itemsIn, hasWidget, freeSpace, placeOp };
 }
 
+/** Names what would be hidden: the owner decides from this line alone. */
+function unusedTitle(ids) {
+  const names = ids.slice(0, 3).map((id) => MOD_LABELS[id] || id).join('、');
+  return `隐藏没用过的${names}${ids.length > 3 ? `等 ${ids.length} 项` : ''}`;
+}
+
 function resolveSuggestionConflicts(candidates) {
   const promotedOrDiscovered = new Set();
   for (const s of candidates) {
@@ -75,7 +81,7 @@ function resolveSuggestionConflicts(candidates) {
         const names = kept.map((id) => MOD_LABELS[id] || id).join('、');
         out.push({
           ...s,
-          title: `隐藏长期未用的 ${kept.length} 个模块`,
+          title: unusedTitle(kept),
           reason: `最近 ${s.evidence.windowDays || 14} 天你一直没用过「${names}」，可以先隐藏让界面和菜单更精简，日后随时能在设置里或对 AI 一句话重新打开。`,
           evidence: { ...s.evidence, unused: kept },
           suggestedPatch: { modules: Object.fromEntries(kept.map((id) => [id, false])) },
@@ -296,7 +302,7 @@ export function buildSuggestions(summary, { uiConfig, serverFeatures = {}, state
           id: 'hide_unused_modules', category: 'modules', surface: 'both', signalType: 'cleanup',
           score: Math.min(82, 52 + freshUnused.length * 6 + (summary.activeDays >= 5 ? 10 : 0)),
           metric: freshUnused.length,
-          title: `隐藏长期未用的 ${freshUnused.length} 个模块`,
+          title: unusedTitle(freshUnused),
           reason: `最近 ${summary.windowDays} 天你一直没用过「${names}」，可以先隐藏让界面和菜单更精简，日后随时能在设置里或对 AI 一句话重新打开。`,
           evidence: { unused: freshUnused, sessions: summary.sessions, windowDays: summary.windowDays },
           suggestedPatch: { modules: Object.fromEntries(freshUnused.map((id) => [id, false])) },

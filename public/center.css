@@ -258,6 +258,7 @@
   font-size: 14.5px; font-weight: 500; line-height: 1.4; color: var(--text);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
 }
+.td-row-title .dd-badge { margin-right: 6px; vertical-align: 1px; }
 .td-row-sub {
   font-size: 12.5px; line-height: 1.4; color: var(--text-2);
   display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;

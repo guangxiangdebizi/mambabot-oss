@@ -33,6 +33,7 @@ export function hostDeniedDirs(cfg) {
     join(home, '.config', 'gcloud'), join(home, '.mozilla'), join(home, '.config', 'google-chrome'), join(home, '.config', 'chromium'),
     join(home, '.config', 'BrowserOS'), join(home, '.local', 'share', 'keyrings'),
     ...(cfg.browserProfile ? [cfg.browserProfile] : []),
+    ...(cfg.nativeMemoryDir ? [cfg.nativeMemoryDir] : []),
     ...(cfg.claudeAccounts || []).map((a) => a.dir).filter(Boolean),
     ...(cfg.geminiDir || cfg.geminiProfilesDir ? [profilesRoot(cfg)] : []),
     ...(cfg.codexHome || cfg.codexProfilesDir ? [codexProfilesRoot(cfg)] : []),

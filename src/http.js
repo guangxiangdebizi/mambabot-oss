@@ -249,11 +249,14 @@ export function createStaticHandlers(publicDir) {
     html = html.replace(/(href|src)="\/([\w.-]+\.(?:js|css|svg|png))"/g, (m, attr, n) => (versions.has(n) ? `${attr}="${url(n)}"` : m));
     html = html.replace(/(\s*)(<script type="module")/, (m, ws, tag) => `${ws}<script type="importmap">${map}</script>${preloads.map((p) => `${ws}<link rel="modulepreload" href="${url(p)}">`).join('')}${ws}${tag}`);
     const hash = createHash('sha256').update(map).digest('base64');
+    // Every module and stylesheet version is in the page, so its hash names the release a tab runs (public/update.js).
+    const build = createHash('sha256').update(html).digest('base64url').slice(0, 12);
+    html = html.replace(/(\s*)(<meta charset="utf-8">)/i, (m, ws, tag) => `${ws}${tag}${ws}<meta name="mb-build" content="${build}">`);
     const variant = (text, hashes) => ({
       etag: `"${createHash('sha1').update(text).digest('base64url').slice(0, 20)}"`, hashes, raw: Buffer.from(text), gz: null, br: null,
     });
     const boot = html.replace(/(\s*)(<meta charset="utf-8">)/i, (m, ws, tag) => `${ws}${tag}${bootPreloadTags(ws)}`);
-    indexCache = { sig, plain: variant(html, [hash]), boot: variant(boot, [hash, BOOT_SCRIPT_HASH]) };
+    indexCache = { sig, build, plain: variant(html, [hash]), boot: variant(boot, [hash, BOOT_SCRIPT_HASH]) };
     return indexCache;
   }
 
@@ -361,5 +364,5 @@ export function createStaticHandlers(publicDir) {
     }
   }
 
-  return { serveIndex, serveStatic, serveNovnc };
+  return { serveIndex, serveStatic, serveNovnc, buildId: async () => (await buildIndex()).build };
 }

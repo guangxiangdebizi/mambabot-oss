@@ -39,6 +39,9 @@
 @media (pointer: coarse) {
   .mem-tabs button { min-height: 40px; padding: 8px 13px; }
 }
+@media (max-width: 420px) {
+  .mem-tabs button { flex: 1 0 auto; padding-inline: 4px; }
+}
 .mem-tabs button[aria-selected="true"] {
   background: var(--surface);
   color: var(--text);
@@ -227,6 +230,12 @@
 .mem-editor textarea { resize: vertical; line-height: 1.55; }
 .mem-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; }
 .mem-check input { width: auto; }
+.mem-automation { margin-bottom: 12px; overflow-wrap: anywhere; }
+.mem-automation .mem-check input { width: 18px; height: 18px; }
+.mem-proposal summary { cursor: pointer; padding: 8px 0; }
+.mem-proposal :is(del, ins) { display: block; white-space: pre-wrap; padding: 8px; margin: 6px 0; border-radius: 6px; text-decoration: none; font-size: 13px; }
+.mem-proposal del { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.mem-proposal ins { background: var(--accent-soft); }
 .mem-editor-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 .mem-panel {
@@ -307,3 +316,5 @@
 @media (max-width: 640px) {
   .mem-form-grid, .mem-form-grid.three, .mem-token-form { grid-template-columns: minmax(0, 1fr); }
 }
+
+.mem-toggle-strip, .mem-chips { flex-wrap: wrap; overflow-x: visible; }

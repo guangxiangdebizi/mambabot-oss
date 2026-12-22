@@ -83,3 +83,6 @@
   background: var(--surface-2);
   color: var(--text-3);
 }
+
+.snippet-inputs { max-height: 80dvh; overflow-wrap: anywhere; }
+.snippet-inputs input { margin-top: 6px; }

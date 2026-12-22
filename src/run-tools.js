@@ -6,6 +6,7 @@ import { FILE, TUNNEL } from './run-link.js';
 import { TASK_SERVER } from './schedule.js';
 import { SAFE_UI_MCP_TOOLS } from './ui-mcp.js';
 import { SAFE_SNIPPET_TOOLS } from './snippets.js';
+import { BROWSER_SERVER } from './project-browser.js';
 
 const READONLY_TASK_TOOLS = [
   'list_scheduled_tasks', 'list_task_runs', 'list_todos', 'list_projects',
@@ -19,17 +20,19 @@ const READONLY_TASK_TOOLS = [
  * file the CLI was given stays until then, so a reply that outlives a restart keeps its access.
  */
 export class RunTools {
-  constructor({ dataDir, taskMcp, mediaMcp, browser = null }) {
-    Object.assign(this, { taskMcp, mediaMcp, browser, dir: join(dataDir, 'run-mcp') });
+  constructor({ dataDir, taskMcp, mediaMcp, browser = null, projectBrowsers = null }) {
+    Object.assign(this, { taskMcp, mediaMcp, browser, projectBrowsers, dir: join(dataDir, 'run-mcp') });
   }
 
   file(runId) {
     return this.browser ? this.browser.mcpFile(runId) : join(this.dir, `mcp-${runId}.json`);
   }
 
-  async issue(runId, convId) {
+  /** @param chosen  the project's browser for this reply (project-browser.js), if it has one */
+  async issue(runId, convId, chosen = null) {
     const servers = { [TASK_SERVER]: this.taskMcp.serverFor(runId), [MEDIA_SERVER]: this.mediaMcp.serverFor(runId) };
-    if (this.browser) return this.browser.mcpConfigFor(runId, convId, servers);
+    if (chosen) servers[BROWSER_SERVER] = chosen.server;
+    if (this.browser) return this.browser.mcpConfigFor(runId, convId, servers, chosen?.label);
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     await writeFile(this.file(runId), JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
     return this.file(runId);
@@ -40,9 +43,10 @@ export class RunTools {
    * tunnel (run-host.cjs) and taken back when it ends like any other. Claude gets a config file
    * written there (no token on a command line), Codex and Antigravity a server list.
    */
-  async forRemote(runId, provider) {
+  async forRemote(runId, provider, chosen = null) {
     const via = (s) => ({ ...s, url: s.url.replace(/^http:\/\/[^/]+/, `http://${TUNNEL}`) });
     const servers = { [TASK_SERVER]: via(this.taskMcp.serverFor(runId)), [MEDIA_SERVER]: via(this.mediaMcp.serverFor(runId)) };
+    if (chosen) servers[BROWSER_SERVER] = chosen.direct ? chosen.server : via(chosen.server);
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     await writeFile(join(this.dir, `mcp-${runId}.json`), JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
     if (provider === 'claude') {
@@ -62,6 +66,7 @@ export class RunTools {
     if (token(TASK_SERVER)) this.taskMcp.adopt(runId, token(TASK_SERVER));
     if (token(MEDIA_SERVER)) this.mediaMcp.adopt(runId, token(MEDIA_SERVER));
     if (token('browseros-neo')) this.browser?.adopt(runId, convId, token('browseros-neo'));
+    await this.projectBrowsers?.restore(runId);
   }
 
   /** Comma-separated Claude CLI --allowedTools list for read-only & reversible safe UI MCP tools. */
@@ -74,6 +79,7 @@ export class RunTools {
     this.taskMcp.runEnded(runId);
     this.mediaMcp.runEnded(runId);
     await rm(join(this.dir, `mcp-${runId}.json`), { force: true });
+    await this.projectBrowsers?.revoke(runId);
     await this.browser?.runEnded(runId, convId);
   }
 }

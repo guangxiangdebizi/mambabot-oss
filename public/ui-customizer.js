@@ -299,6 +299,12 @@ export function memorySettingsSection(section, h) {
       );
     }
     sec.append(list);
+    if (memOn) {
+      const tools = el('button', 'link-btn', '语义向量混合召回与 AI 编译审批 →');
+      tools.type = 'button';
+      tools.addEventListener('click', () => { closeSettingsDialog(); h.openMemory?.('distill'); });
+      sec.append(tools);
+    }
     if (memOn && memCfg.autoDistill !== false) {
       const distRow = el('div', 'ui-field bh-cadence');
       const curD = String(memCfg.distillDays ?? 3);

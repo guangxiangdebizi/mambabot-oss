@@ -8,6 +8,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { buildHandoffBriefWithMeta, resolveConflictOp } from './memory-ops.js';
+import { NativeMemoryStore } from './memory-store.js';
 import {
   WikiSearchIndex, buildWikiGraph, lintWikiCards, searchWikiCards, searchWikiCardsAsync,
 } from './memory-wiki.js';
@@ -100,10 +101,11 @@ function parseCardMd(text) {
 }
 
 export class MemoryHub {
-  constructor(dataDir, { now = () => Date.now(), nodeId = null } = {}) {
+  constructor(dataDir, { now = () => Date.now(), nodeId = null, nativeDir = null } = {}) {
     this.root = join(dataDir, 'memory');
     this.cardsDir = join(this.root, 'cards');
-    this.indexPath = join(this.root, 'index.json');
+    this.native = nativeDir ? new NativeMemoryStore(nativeDir, cardHash) : null;
+    this.indexPath = join(this.root, this.native ? 'native-' + sha256(nativeDir).slice(0, 16) + '.json' : 'index.json');
     this.tokensPath = join(this.root, 'tokens.json');
     this.oplogPath = join(this.root, 'oplog.jsonl');
     this.now = now;
@@ -131,7 +133,7 @@ export class MemoryHub {
       if (c?.id && ID_RE.test(c.id)) indexed.set(c.id, c);
     }
     // Reconcile plain Markdown files on disk (local-first: external edits or git/Syncthing syncs take effect).
-    const names = await readdir(this.cardsDir).catch(() => []);
+    const names = this.native ? [] : await readdir(this.cardsDir).catch(() => []);
     for (const name of names) {
       if (!name.endsWith('.md')) continue;
       const raw = await readFile(join(this.cardsDir, name), 'utf8').catch(() => '');
@@ -147,14 +149,24 @@ export class MemoryHub {
       };
       indexed.set(parsed.id, merged);
     }
-    this.cards = indexed;
+    this.cards = this.native ? this.native.scan(indexed) : indexed;
     const tokData = await readJson(this.tokensPath, { tokens: [] });
     this.tokens = Array.isArray(tokData?.tokens) ? tokData.tokens : [];
     const opRaw = await readFile(this.oplogPath, 'utf8').catch(() => '');
     this.oplog = opRaw.split('\n').filter(Boolean).map((l) => {
       try { return JSON.parse(l); } catch { return null; }
     }).filter(Boolean).slice(-MAX_OPLOG);
-    if (!saved?.nodeId) await this.saveIndex();
+    if (!saved?.nodeId || this.native) await this.saveIndex();
+  }
+
+  refreshNative() {
+    if (!this.native) return false;
+    const cards = this.native.scan(this.cards);
+    const changed = cards.size !== this.cards.size || [...cards].some(([id, c]) => c.rev !== this.cards.get(id)?.rev
+      || c.status !== this.cards.get(id)?.status || c.version !== this.cards.get(id)?.version);
+    this.cards = cards;
+    if (changed) this.saveIndex().catch(() => {});
+    return changed;
   }
 
   saveIndex() {
@@ -228,13 +240,18 @@ export class MemoryHub {
   /** Async hybrid search combining BM25F + 1-hop Wiki graph + optional pluggable semantic provider. */
   async searchAsync(query, { kind = null, projectId = null, limit = 12, external = false, wikiGraph = true } = {}) {
     const pool = this.list({ kind, external }).filter((c) => !projectId || !c.projectId || c.projectId === projectId);
-    return searchWikiCardsAsync(pool, query, {
+    const hits = await searchWikiCardsAsync(pool, query, {
       limit, wikiGraph, index: this.wikiIndex, semanticProvider: this.semanticProvider,
     });
+    if (external && pool.some(c => this.get(c.id, { external })?.rev !== c.rev)) {
+      return this.searchDetailed(query, { kind, projectId, limit, external, wikiGraph });
+    }
+    return hits;
   }
 
   /** Creates or updates a memory card with optimistic concurrency (`baseRev`) and full provenance. */
   async upsert(input, ctx = {}) {
+    this.refreshNative();
     if (!input || typeof input !== 'object') throw new MemoryError(400, '请求体必须是 JSON 对象');
     const external = Boolean(ctx.external);
     const id = input.id ? normalizeSlug(input.id) : normalizeSlug(`${input.kind || 'shared'}-${crypto.randomBytes(3).toString('hex')}`);
@@ -278,7 +295,7 @@ export class MemoryHub {
       && JSON.stringify(existing.links) === JSON.stringify(links));
     if (unchanged) return { card: existing, unchanged: true };
 
-    const history = existing
+    const history = existing && existing.scope === scope
       ? [{
         rev: existing.rev, version: existing.version, updatedAt: existing.updatedAt,
         actor: existing.provenance?.actor || 'owner', device: existing.provenance?.device || 'local',
@@ -308,16 +325,16 @@ export class MemoryHub {
     if (input.supersedes && ID_RE.test(String(input.supersedes)) && input.supersedes !== id) {
       const old = this.cards.get(String(input.supersedes));
       if (old && (!external || old.scope === 'shared')) {
-        old.status = 'archived';
-        old.supersededBy = id;
-        old.updatedAt = nowIso;
-        this.cards.set(old.id, old);
-        await this.writeCardFile(old);
+        const archived = { ...old, status: 'archived', supersededBy: id, updatedAt: nowIso };
+        if (this.native) this.native.write(archived, new Map(this.cards).set(old.id, archived));
+        this.cards.set(old.id, archived);
+        if (!this.native) await this.writeCardFile(archived);
       }
     }
 
+    if (this.native) this.native.write(card, new Map(this.cards).set(id, card));
     this.cards.set(id, card);
-    await this.writeCardFile(card);
+    if (!this.native) await this.writeCardFile(card);
     await this.saveIndex();
     await this.appendOp({
       op: existing ? 'update' : 'create',
@@ -328,22 +345,28 @@ export class MemoryHub {
   }
 
   async archive(id, { hard = false, external = false, actor = 'owner', device = 'mambabot-host', provider = 'web' } = {}) {
+    this.refreshNative();
     const card = this.get(id, { external });
     if (!card) throw new MemoryError(404, '记忆卡不存在');
     if (hard && !external) {
+      if (this.native) {
+        const next = new Map(this.cards);
+        next.delete(card.id);
+        this.native.write(card, next, true);
+      }
       this.cards.delete(card.id);
-      await rm(join(this.cardsDir, `${card.id}.md`), { force: true }).catch(() => {});
+      if (!this.native) await rm(join(this.cardsDir, `${card.id}.md`), { force: true }).catch(() => {});
       await this.saveIndex();
       await this.appendOp({ op: 'delete', cardId: card.id, prevRev: card.rev, actor, device, provider });
       return { deleted: true, id: card.id };
     }
-    card.status = 'archived';
-    card.updatedAt = new Date(this.now()).toISOString();
-    this.cards.set(card.id, card);
-    await this.writeCardFile(card);
+    const archived = { ...card, status: 'archived', updatedAt: new Date(this.now()).toISOString() };
+    if (this.native) this.native.write(archived, new Map(this.cards).set(card.id, archived));
+    this.cards.set(card.id, archived);
+    if (!this.native) await this.writeCardFile(archived);
     await this.saveIndex();
     await this.appendOp({ op: 'archive', cardId: card.id, prevRev: card.rev, actor, device, provider });
-    return { archived: true, card };
+    return { archived: true, card: archived };
   }
 
   /**
@@ -425,7 +448,7 @@ export class MemoryHub {
 
   /** Compact Letta/MemGPT-style core memory brief + budget transparency metadata. */
   buildHandoffBriefMeta(opts = {}) {
-    return buildHandoffBriefWithMeta(this.list({ status: 'active' }), opts);
+    return buildHandoffBriefWithMeta(this.list(), opts);
   }
 
   buildHandoffBrief(opts = {}) {

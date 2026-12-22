@@ -38,3 +38,16 @@ button.picker-crumb:hover, button.picker-crumb:focus-visible, .picker-up:hover, 
 .glogin-code { flex: 1 1 220px; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); }
 .glogin-form .btn { min-height: 44px; }
 .glogin-error { color: var(--danger); margin: 0; font-size: 14px; }
+
+/* Service rows with a name of the owner's own (runtime-alias.js) */
+.model-opt-row { display: flex; align-items: stretch; gap: 2px; }
+.model-opt-row .model-opt { flex: 1; min-width: 0; }
+.model-opt-row .model-opt-desc { overflow-wrap: anywhere; }
+.model-opt-edit { flex: none; display: grid; place-items: center; width: 36px; min-height: 36px; border: 0; border-radius: 10px; background: none; color: var(--text-3); cursor: pointer; }
+.model-opt-edit:hover, .model-opt-edit:focus-visible { background: var(--hover); color: var(--text); }
+@media (hover: hover) { .model-opt-edit { opacity: 0; } .model-opt-row:hover .model-opt-edit, .model-opt-edit:focus-visible { opacity: 1; } }
+@media (pointer: coarse) { .model-opt-edit { width: 44px; } }
+.model-alias-form { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.model-alias-form input { flex: 1 1 120px; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 16px; }
+.model-alias-form .btn { min-height: 40px; }
+.model-alias-original { flex-basis: 100%; margin: 0; font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }

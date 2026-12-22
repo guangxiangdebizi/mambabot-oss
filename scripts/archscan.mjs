@@ -40,9 +40,11 @@ const HTTP_LAYER = new Set([
   'src/routes-memory.js',
   'src/routes-notify.js',
   'src/routes-panels.js',
+  'src/routes-project-browser.js',
   'src/routes-security.js',
   'src/routes-snippets.js',
   'src/routes-steer.js',
+  'src/routes-takeover.js',
   'src/routes-terminal-ws.js',
 ]);
 

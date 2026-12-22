@@ -1,3 +1,4 @@
+import { sshFailure, connectionMessage, operationError, connectionStage, launcherError } from './ssh-diagnostics.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -5,6 +6,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { copyTimeout, lanes } from './lanes.js';
+import { managedSpawnOptions, reapTree } from './proc.js';
+import { AttachmentPull } from './attachment-pull.js';
 import { readSshHosts } from './ssh-config.js';
 import { AccountService } from './account.js';
 import { isClaudeAuthenticated } from './claude-accounts.js';
@@ -59,6 +62,7 @@ export class RemoteHosts {
     this.sshPrefixArgs = cfg.remoteSshPrefixArgs || cfg.monitorSshPrefixArgs || [];
     this.sshConfigPath = cfg.sshConfigPath || join(homedir(), '.ssh', 'config');
     this.items = [];
+    this.pull = new AttachmentPull(cfg.attachmentOrigin, this);
     this.enabled = REMOTE_TOOLS.filter((id) => !acpAdapter(id) || cfg.remoteAcpProviders?.includes(id));
     this.status = new Map(); // host → { at, online, error, os, home, hostname, tools, probing }
     this.onChange = null;
@@ -92,7 +96,8 @@ export class RemoteHosts {
   view(h) {
     const s = this.status.get(h.host) || {};
     return {
-      host: h.host, name: h.name, online: s.online ?? null, error: s.error || '', os: s.os || null,
+      host: h.host, name: h.name, online: s.online ?? null, stage: s.stage || null, error: s.error || '', os: s.os || null,
+      sftpRates: { ...lanes.of(h.host).rates },
       hostname: s.hostname || null, probing: Boolean(s.probing), checkedAt: s.at ? new Date(s.at).toISOString() : null,
       tools: Object.fromEntries(this.enabled.map((t) => [t, s.tools?.[t] ? { name: CLI_NAME[t], version: shortVersion(s.tools[t].version), ok: s.tools[t].ok } : null])),
     };
@@ -233,14 +238,20 @@ export class RemoteHosts {
     const sep = this.osOf(host) === 'windows' ? '\\' : '/';
     const nameOf = (u) => `${String(u.id).slice(0, 8)}-${String(u.name).replace(/[\0-\x1f"\\/:*?<>|]/g, '_').slice(0, 120)}`;
     const bytes = files.reduce((n, u) => n + (u.size || 0), 0);
+    const paths = new Map(files.map((u) => [u.id, [home, '.mambabot', 'uploads', nameOf(u)].join(sep)]));
+    const device = this.get(host);
+    if (await this.pull.transfer(host, files, nameOf, bytes)) return paths;
+    if (this.get(host) !== device) throw new Error('设备接入已变更，请重试');
     const res = await this.sftp(host, [
       '-mkdir .mambabot', '-mkdir .mambabot/uploads',
       ...files.map((u) => `put "${String(u.path).replace(/"/g, '')}" ".mambabot/uploads/${nameOf(u)}"`),
     ], copyTimeout(bytes), bytes, 'put');
     if (res.code !== 0) {
-      throw new Error(explainRemote(this.get(host)?.name || host, res.stderr, res.code) || `附件传到「${this.get(host)?.name || host}」失败`);
+      const name = this.get(host)?.name || host;
+      const failure = sshFailure(res);
+      throw new Error(failure ? connectionMessage(name, failure) : operationError(res) || `附件传到「${name}」失败`);
     }
-    return new Map(files.map((u) => [u.id, [home, '.mambabot', 'uploads', nameOf(u)].join(sep)]));
+    return paths;
   }
 
   sftp(host, commands, timeoutMs, bytes, direction = 'get') {
@@ -248,8 +259,9 @@ export class RemoteHosts {
       let child;
       try {
         child = this.spawnImpl(this.cfg.sftpBin || 'sftp', [
-          ...(this.cfg.sftpPrefixArgs || []), ...lanes.options(host, direction), '-q', '-b', '-', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', '--', host,
-        ], { stdio: ['pipe', 'pipe', 'pipe'] });
+          ...(this.cfg.sftpPrefixArgs || []), ...lanes.options(host, direction), '-b', '-', '-o', 'LogLevel=ERROR', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12',
+          '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', '--', host,
+        ], managedSpawnOptions({ stdio: ['pipe', 'pipe', 'pipe'] }));
       } catch (err) {
         resolve({ code: -1, stderr: err.message });
         return;
@@ -258,8 +270,9 @@ export class RemoteHosts {
       let stderr = '';
       let stdout = '';
       let done = false;
-      const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code, stderr, stdout }); } };
-      const timer = setTimeout(() => { child.kill('SIGKILL'); finish(-1); }, timeoutMs);
+      let expired = false;
+      const finish = (code, timedOut = false) => { if (!done && (timedOut || !expired)) { done = true; clearTimeout(timer); resolve({ code, stderr, stdout, timedOut }); } };
+      const timer = setTimeout(() => { expired = true; reapTree(child).then(() => finish(-1, true)); }, timeoutMs);
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (c) => { if (stdout.length < 4 * 1024 * 1024) stdout += c; });
       child.stderr.setEncoding('utf8');
@@ -286,9 +299,10 @@ export class RemoteHosts {
       let res = null;
       for (const os of st.os ? [st.os] : ['windows', 'linux']) {
         res = await this.exec(host, os, { mode: 'probe', tools: this.enabled.map((t) => REMOTE_BIN[t]) });
-        if (res.info || res.offline) break;
+        if (res.info || res.failure || res.localError) break;
       }
       st.at = Date.now();
+      st.stage = connectionStage(res);
       if (res.info) {
         st.online = true;
         st.error = '';
@@ -302,7 +316,7 @@ export class RemoteHosts {
           await this.save();
         }
       } else {
-        st.online = false;
+        st.online = st.stage ? false : null;
         st.error = res.error;
       }
     })().finally(() => { st.probing = null; this.onChange?.(); });
@@ -340,7 +354,7 @@ export class RemoteHosts {
       try {
         child = this.spawnImpl(this.sshBin, this.sshArgs(host, launcherCommand(os)), { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C.UTF-8' } });
       } catch (err) {
-        resolve({ error: err.message, offline: true });
+        resolve({ error: '无法启动 SSH 客户端', localError: true });
         return;
       }
       let out = '';
@@ -353,12 +367,11 @@ export class RemoteHosts {
         const line = out.split('\n').map((l) => l.trim()).find((l) => l.startsWith('{"mambabot"'));
         let info = null;
         try { info = line ? JSON.parse(line) : null; } catch { info = null; }
-        const first = err.split('\n').map((s) => s.trim()).find((s) => s && !/post-quantum|store now|may need to be upgraded|openssh\.com\/pq|CLIXML|^<Objs/i.test(s)) || '';
-        const offline = timedOut || code === 255 || code === -1;
-        const noNode = !info && !offline && /node.*(not recognized|无法将|not found|找不到)/i.test(err);
+        const failure = info ? null : sshFailure({ stderr: err, code, timedOut });
+        const localError = !info && operationError({ code, timedOut });
         resolve({
-          info, offline,
-          error: info ? '' : timedOut ? '连接超时' : noNode ? '这台电脑上没有 node（需要 Node.js 才能远程启动 CLI）' : (first.slice(0, 200) || `连接失败（退出码 ${code}）`),
+          info, failure, localError,
+          error: info ? '' : failure?.detail || localError || launcherError(err) || '远程执行器未返回有效结果',
         });
       };
       const timer = setTimeout(() => { child.kill('SIGKILL'); finish(-1, true); }, timeoutMs);
@@ -507,8 +520,9 @@ export class RemoteServices {
     const name = this.nameOf(s.host);
     s.refreshing = (async () => {
       const st = await this.hosts.probe(s.host, { force });
-      if (st.online === false) {
-        s.availability = { state: 'offline', message: `「${name}」现在连不上${st.error ? `：${st.error}` : ''}`, checkedAt: new Date().toISOString() };
+      if (!st.online) {
+        const state = st.stage ? 'offline' : 'error';
+        s.availability = { state, message: `「${name}」${st.error || '远程检查未通过'}`, checkedAt: new Date().toISOString() };
       } else if (!st.tools?.[provider]) {
         s.availability = { state: 'error', message: `「${name}」上没有安装 ${TOOL_NAME[provider]}`, checkedAt: new Date().toISOString() };
       } else if (!(s.heldUntil > Date.now())) {

@@ -7,6 +7,7 @@ import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { PERMISSION_MODES } from './runtimes.js';
+import { cleanBrowser } from './browser-scan.js';
 
 const MAX_INSTRUCTIONS = 8000;
 const MAX_PINNED_FILES = 8;
@@ -35,6 +36,7 @@ export class ProjectConfigStore {
       defaultModel: null,
       defaultEffort: null,
       defaultPermissionMode: 'inherit',
+      browser: null, // { host, port, name }: the browser its chats use (project-browser.js)
       updatedAt: null,
     };
   }
@@ -69,6 +71,7 @@ export class ProjectConfigStore {
       const pm = String(patch.defaultPermissionMode || 'inherit');
       next.defaultPermissionMode = pm === 'inherit' || PERMISSION_MODES.includes(pm) ? pm : 'inherit';
     }
+    if (patch.browser !== undefined) next.browser = cleanBrowser(patch.browser);
     next.updatedAt = new Date().toISOString();
     this.cache.set(projectId, next);
     await writeJsonAtomic(this.fileFor(projectId), next);

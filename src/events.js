@@ -12,6 +12,20 @@ const MAX_CLIENTS = 32;
 const REPLAY_MS = 60 * 1000;
 const REPLAY_MAX = 64;
 
+/**
+ * Headers of every event stream. `Content-Encoding: identity` tells a reverse proxy that the body
+ * is already in its final form: compressors (Caddy's `encode`, nginx's gzip) skip a response that
+ * names an encoding, while some of them ignore `no-transform` and hold small events back until
+ * their buffer fills, which the page then takes for a dead connection.
+ */
+export const STREAM_HEADERS = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Content-Encoding': 'identity',
+  'Cache-Control': 'no-store, no-transform',
+  Connection: 'keep-alive',
+  'X-Accel-Buffering': 'no',
+};
+
 export class AppEvents {
   constructor() {
     this.clients = new Set();
@@ -28,12 +42,7 @@ export class AppEvents {
         try { oldest.end(); } catch { /* ignore */ }
       }
     }
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
+    res.writeHead(200, STREAM_HEADERS);
     res.write(': ok\n\n');
     if (initial) {
       for (const [event, data] of Object.entries(initial)) {

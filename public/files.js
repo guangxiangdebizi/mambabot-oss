@@ -3,6 +3,7 @@
 // The tree can also show a folder on one of the owner's computers (远程机器, over SFTP): the
 // source picker at the top switches between this server and the machines' allowed folders, and
 // a project that lives on a machine opens its remote folder by default.
+import { acceptMachine, loadMachines } from './machines.js';
 import { icon } from './icons.js';
 import {
   fmtSize, hasSourceToggle, hostSource, projectSource, remoteSource, renderPreview, uploadSource,
@@ -131,10 +132,12 @@ async function fetchDir(path, { force = false } = {}) {
   try {
     const data = await hooks.api(treeUrl(path, force));
     if (seq !== st.seq) return;
+    if (st.remote) acceptMachine(data.machine);
     st.dir = st.remote ? data.rootDisplay : data.root;
     st.dirs.set(path, { entries: data.entries, truncated: data.truncated });
   } catch (err) {
     if (seq !== st.seq || err.status === 401) return;
+    if (st.remote && err.data?.offline) loadMachines(true);
     st.dirs.set(path, { error: err.message, offline: Boolean(err.data?.offline) });
     if (err.status === 404 || err.status === 403) st.open.delete(path);
   }
@@ -247,7 +250,7 @@ function renderRoot() {
     const opts = [['cloud', `云机 · ${st.projectRemote ? '项目工作目录' : (st.name || '默认工作目录')}`]];
     if (st.projectRemote) opts.push(['project', `${st.projectRemote.label} · ${st.projectRemote.display}（项目目录）`]);
     for (const m of ms) {
-      for (const r of m.roots) opts.push([`m:${m.id}:${r.path}`, `${m.name} · ${r.display}${m.online === false ? '（离线）' : ''}`]);
+      for (const r of m.roots) opts.push([`m:${m.id}:${r.path}`, `${m.name} · ${r.display}${m.online === false ? '（暂时连不上）' : ''}`]);
     }
     let value = 'cloud';
     if (st.remote) value = st.remote === st.projectRemote ? 'project' : `m:${st.remote.machineId}:${st.remote.root}`;
@@ -274,7 +277,7 @@ function renderTree() {
   if (!top) { ui.tree.append(el('p', 'fp-note', '加载中…')); return; }
   if (top.error) {
     ui.tree.append(el('p', 'fp-note', top.error));
-    if (top.offline) ui.tree.append(el('p', 'fp-note', '电脑开机、联网并登录后，点右上角的刷新再试。'));
+    if (top.offline) ui.tree.append(el('p', 'fp-note', '连接恢复后，点右上角的刷新再试。'));
     return;
   }
   if (!top.entries.length) {
@@ -345,6 +348,9 @@ function renderView() {
   if (ui.searchResults && v) ui.searchResults.hidden = true;
   ui.tree.hidden = Boolean(v) || Boolean(ui.searchResults && !ui.searchResults.hidden);
   ui.view.hidden = !v;
+  ui.panel.classList.toggle('viewing', Boolean(v));
+  // With a file open the view has its own back arrow; the panel's button closes, so show a cross.
+  ui.back?.replaceChildren(icon(v ? 'x' : 'back', 20), el('span', '', '返回对话'));
   renderTree();
   setToc(false);
   ui.toc.hidden = true;

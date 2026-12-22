@@ -40,9 +40,11 @@ test('only deterministic account and connection failures move a reply', () => {
   assert.equal(cause('401 token expired', { provider: 'codex' }), 'login');
   assert.equal(cause('401 token expired', { provider: 'claude' }), null, "Codex's own words only for Codex");
   assert.equal(cause('Google 账号验证未放行（VALIDATION_REQUIRED）', { provider: 'gemini' }), 'verify');
-  assert.equal(cause('连不上「书房电脑」（离线、休眠或网络断开）。', { remote: true }), 'offline');
-  assert.equal(cause('和「书房电脑」断开太久，没能重新连上，这条回复已中断。', { remote: true }), 'offline');
+  assert.equal(cause('连不上数据库', { remote: true }), null);
+  assert.equal(cause('断开太久', { remote: true }), null);
   assert.equal(cause('连不上「书房电脑」（离线、休眠或网络断开）。'), null, 'not a remote reply');
+  assert.equal(cause('transport', { remote: true, connectionStage: 'handshakeTimeout' }), 'offline');
+  assert.equal(cause('transport', { connectionStage: 'handshakeTimeout' }), null);
   // Ordinary errors, throttling, timeouts, stops: never.
   assert.equal(cause('Claude 进程意外退出（代码 3）。'), null);
   assert.equal(cause('API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}'), null);

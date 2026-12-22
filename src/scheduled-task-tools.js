@@ -1,16 +1,24 @@
 const scopeField = { type: ['string', 'null'], description: '工作空间 id（见 list_scheduled_tasks 的 projects 和 currentProjectId）；null 表示全局。省略时新建为全局、修改时保持原归属、查询时列出全部。' };
 const timingFields = {
-  scheduleKind: { type: 'string', enum: ['cron', 'once'], description: '重复任务使用 cron，单次任务使用 once 并提供 runAt' },
+  scheduleKind: { type: 'string', enum: ['cron', 'once', 'after', 'webhook'], description: '重复使用 cron；单次使用 once 和 runAt；上游成功后使用 after 和 afterTaskId；webhook 由所有者在详情生成密钥后外部触发。' },
+  afterTaskId: { type: ['string', 'null'], description: '同一工作空间的上游任务 id，接力时必填' },
+  dynamicPrompt: { type: 'boolean', description: '勾选后才展开 {{date}} {{time}} {{now}} {{trigger}} {{task.name}} {{input.字段}} {{upstream.output}} {{upstream.runId}}，缺值中止。' },
+  variables: { type: 'object', description: 'input 默认值，运行参数逐字段覆盖，勿填密钥' },
   runAt: { type: 'string', description: '单次执行时间，ISO 8601；不带时区时按服务器时间解释' },
   timeoutSec: { type: 'integer', minimum: 60, maximum: 14400, description: '可选：最长总运行上限（秒，默认 3600，即 60 分钟）' },
   stallTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600, description: '可选：连续无输出响应超时（秒，默认 600，即 10 分钟；0 表示关闭卡死检测）' },
+  fallback: {
+    type: ['object', 'null'], required: ['runtime'], additionalProperties: false,
+    properties: { runtime: { type: 'string' }, model: { type: ['string', 'null'] }, effort: { type: ['string', 'null'] } },
+    description: '这个任务的后备服务：任务的服务额度用完、余额不足、登录失效或电脑离线时，服务器当场换它在同一对话接着做，成功后照常接力。不要另建任务轮询监看额度。null 为不设（跟随全局换用设置）。',
+  },
 };
 
 export const SCHEDULED_TASK_TOOLS = [
   {
     name: 'list_scheduled_tasks',
     description: '列出所有者在 assistant-web 里的全部定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、下次/上次运行时间），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。每个任务固定在自己的 runtime 上运行；model/effort 为 null 表示用该服务的默认模型/强度。',
-    inputSchema: { type: 'object', properties: { projectId: scopeField }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { projectId: scopeField, id: { type: 'string', description: '只取这一个任务，含完整指令。不传时列出全部，长指令只给开头（promptPreview）' } }, additionalProperties: false },
   },
   {
     name: 'create_scheduled_task',
@@ -59,8 +67,8 @@ export const SCHEDULED_TASK_TOOLS = [
   },
   {
     name: 'run_scheduled_task',
-    description: '立即手动触发运行一个已有的定时任务。',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+    description: '立即运行并可传入动态变量，成功也将触发下游与已配置的回调。',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, input: { type: 'object' } }, required: ['id'], additionalProperties: false },
   },
   {
     name: 'list_task_runs',
