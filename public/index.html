@@ -109,9 +109,16 @@
     <form id="login-form" class="login-card" novalidate>
       <img src="/icon.svg" alt="" width="40" height="40" class="login-logo">
       <h1 class="login-title">MambaBot</h1>
-      <p class="login-hint">请输入登录密钥继续。</p>
-      <label for="password" class="field-label">登录密钥</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required spellcheck="false">
+      <p id="login-hint" class="login-hint">请输入登录密钥继续。</p>
+      <div id="login-key-step">
+        <label for="password" class="field-label">登录密钥</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required spellcheck="false">
+      </div>
+      <div id="login-code-step" hidden>
+        <label id="login-code-label" for="login-code" class="field-label">验证码</label>
+        <input id="login-code" name="code" type="text" spellcheck="false" autocapitalize="characters">
+        <button id="login-code-kind" type="button" class="link-btn login-link"></button>
+      </div>
       <p id="login-error" class="form-error" role="alert" hidden></p>
       <button id="login-submit" type="submit" class="btn btn-primary btn-block">登录</button>
     </form>

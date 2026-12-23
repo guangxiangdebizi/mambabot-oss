@@ -43,6 +43,7 @@ export function createTakeoverRoutes({ cfg, sessions, hub }) {
     if (!checkOrigin(req.headers)) return refuse(403, 'Forbidden');
     if (!sessions.validate(readCookie(req, COOKIE))) return refuse(401, 'Unauthorized');
     if (!acceptUpgrade(req, socket)) return true;
+    sessions.hold(readCookie(req, COOKIE), socket, () => socket.destroy());
     serve(socket, m[1]);
     return true;
   }

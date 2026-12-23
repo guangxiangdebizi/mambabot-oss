@@ -1,6 +1,7 @@
 // Auth Sovereignty (web password change, multi-device sessions, portable data backup),
 // Declarative Scoped Tool Policy rules, and Security Audit Log UI sections for Settings.
 import { el } from './dom.js';
+import { twoFactorCard } from './two-factor.js';
 
 const EFFECT_LABEL = { allow: '自动放行', ask: '每次询问', deny: '直接拒绝' };
 
@@ -22,11 +23,14 @@ function shortUa(ua = '') {
 export function authSecuritySection(section, h) {
   const slot = el('div', 'set-slot');
   let sessions = null;
+  let account = null; // { twoFactor, weakKey }
+
+  const take = (res) => { sessions = res.sessions || []; account = res; };
 
   const loadSessions = async () => {
     try {
       const res = await h.api('/api/auth/sessions');
-      sessions = res.sessions || [];
+      take(res);
       if (slot.isConnected) render();
     } catch { /* ignore */ }
   };
@@ -34,12 +38,14 @@ export function authSecuritySection(section, h) {
   const render = () => {
     const sec = section('登录密钥与已登录的浏览器');
 
+    if (account?.weakKey) sec.append(el('p', 'sec-warn', '现在的登录密钥太容易猜。换成 12 位以上、不含常见密码的。'));
+
     // 1. Change Password form
     const pwDetails = el('details', 'sec-card');
     pwDetails.append(el('summary', '', '修改网页登录密钥'));
     const pwForm = el('form', 'sec-form');
     const curIn = el('input'); curIn.type = 'password'; curIn.placeholder = '当前登录密钥'; curIn.required = true;
-    const newIn = el('input'); newIn.type = 'password'; newIn.placeholder = '新密钥（至少 8 位）'; newIn.required = true;
+    const newIn = el('input'); newIn.type = 'password'; newIn.placeholder = '新密钥（至少 12 位）'; newIn.required = true;
     const cfmIn = el('input'); cfmIn.type = 'password'; cfmIn.placeholder = '再次输入新密钥'; cfmIn.required = true;
     const sub = el('button', 'btn btn-primary btn-sm', '更新密钥并让其他浏览器退出');
     sub.type = 'submit';
@@ -63,6 +69,7 @@ export function authSecuritySection(section, h) {
     });
     pwDetails.append(pwForm);
     sec.append(pwDetails);
+    if (account?.twoFactor) sec.append(twoFactorCard(account.twoFactor, h, (res) => { take(res); render(); }));
 
     // 2. Active Sessions list
     const sesHead = el('div', 'sheet-section-head sec-sub-head');

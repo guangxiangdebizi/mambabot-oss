@@ -52,16 +52,27 @@ export function readAuthRecord(configDir) {
   return readJson(join(configDir, AUTH_FILE));
 }
 
+const COMMON = /password|passw0rd|mambabot|qwerty|asdfgh|admin|iloveyou|welcome|letmein|0?123456\d*|abc123|111111|000000|888888|666666/gi;
+
+/** Why a login key would fall to a guessing list, or null. The key alone opens the whole server. */
+export function passwordWeakness(password) {
+  const p = String(password || '');
+  if (p.length < 12) return '至少 12 位';
+  if (/^\d+$/.test(p)) return '不能全是数字';
+  if (new Set(p).size < 6) return '重复的字符太多';
+  if (p.replace(COMMON, '').length < 6) return '不能主要由常见密码组成';
+  return null;
+}
+
 /** Verifies current secret, writes a new scrypt hash atomically, and removes plaintext initial-login-secret. */
 export async function changePassword(configDir, currentPassword, newPassword) {
   const cur = String(currentPassword || '');
   const next = String(newPassword || '');
-  if (next.length < 8 || next.length > 256) {
-    throw Object.assign(new Error('新登录密钥长度需在 8–256 位之间'), { status: 400 });
-  }
+  const weak = next.length > 256 ? '最多 256 位' : passwordWeakness(next);
+  if (weak) throw Object.assign(new Error(`新登录密钥${weak}`), { status: 400 });
   const record = await readAuthRecord(configDir);
   if (!(await verifyPassword(cur, record))) {
-    throw Object.assign(new Error('当前登录密钥不正确'), { status: 401 });
+    throw Object.assign(new Error('当前登录密钥不正确'), { status: 403, wrongKey: true });
   }
   const authPath = join(configDir, AUTH_FILE);
   await writeJsonAtomic(authPath, await hashPassword(next));
@@ -73,18 +84,45 @@ const tokenHash = (token) => createHash('sha256').update(token).digest('hex');
 
 /** Server-side sessions; only SHA-256 hashes of the cookie tokens are stored on disk. */
 export class SessionStore {
-  constructor(path, ttlMs) {
+  constructor(path, ttlMs, idleMs = ttlMs) {
     this.path = path;
     this.ttlMs = ttlMs;
+    this.idleMs = idleMs;
     this.sessions = new Map();
+    this.open = new Map(); // session hash -> closers of its live connections
+  }
+
+  /** Past its end, or unused for so long that it is more likely a forgotten browser than a used one. */
+  expired(s, now) {
+    return s.expiresAt <= now || (s.lastSeenAt || s.createdAt) + this.idleMs <= now;
   }
 
   async load() {
     const saved = await readJson(this.path, {});
     const now = Date.now();
     for (const [hash, s] of Object.entries(saved)) {
-      if (s.expiresAt > now) this.sessions.set(hash, s);
+      if (!this.expired(s, now)) this.sessions.set(hash, s);
     }
+  }
+
+  /** Ties a live connection (event stream, terminal) to its session: signing out ends both. */
+  hold(token, emitter, close) {
+    const h = tokenHash(String(token || ''));
+    if (!this.open.has(h)) this.open.set(h, new Set());
+    const set = this.open.get(h);
+    set.add(close);
+    emitter.once('close', () => {
+      set.delete(close);
+      if (!set.size && this.open.get(h) === set) this.open.delete(h);
+    });
+  }
+
+  drop(h) {
+    const had = this.sessions.delete(h);
+    const closers = this.open.get(h);
+    // The request that signs its own session out still gets its answer.
+    if (closers) setTimeout(() => { for (const close of [...closers]) close(); }, 300).unref();
+    return had;
   }
 
   persist() {
@@ -101,6 +139,7 @@ export class SessionStore {
       lastSeenAt: now,
       ip: String(meta.ip || '').slice(0, 64),
       ua: String(meta.ua || '').slice(0, 200),
+      ...(meta.weak ? { weak: true } : {}),
     });
     await this.persist();
     return token;
@@ -112,8 +151,8 @@ export class SessionStore {
     const s = this.sessions.get(h);
     if (!s) return false;
     const now = Date.now();
-    if (s.expiresAt <= now) {
-      this.sessions.delete(h);
+    if (this.expired(s, now)) {
+      this.drop(h);
       return false;
     }
     if (meta && now - (s.lastSeenAt || 0) > 60000) {
@@ -125,12 +164,17 @@ export class SessionStore {
     return true;
   }
 
+  /** Names a session in the login guard without keeping its token there. */
+  idOf(token) {
+    return tokenHash(String(token || '')).slice(0, 12);
+  }
+
   list(currentToken = null) {
     const now = Date.now();
     const curHash = currentToken ? tokenHash(currentToken) : null;
     const out = [];
     for (const [h, s] of this.sessions.entries()) {
-      if (s.expiresAt <= now) { this.sessions.delete(h); continue; }
+      if (this.expired(s, now)) { this.drop(h); continue; }
       out.push({
         id: h.slice(0, 12),
         current: h === curHash,
@@ -144,11 +188,21 @@ export class SessionStore {
     return out.sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt.localeCompare(a.lastSeenAt));
   }
 
+  /** Whether the key last typed here was a weak one (only seen at login; the store keeps no key). */
+  weakKey() {
+    return [...this.sessions.values()].some((s) => s.weak);
+  }
+
+  async keyChanged() {
+    for (const s of this.sessions.values()) delete s.weak;
+    await this.persist();
+  }
+
   async revokeById(id) {
     const prefix = String(id || '');
     for (const h of this.sessions.keys()) {
       if (h.startsWith(prefix)) {
-        this.sessions.delete(h);
+        this.drop(h);
         await this.persist();
         return true;
       }
@@ -160,51 +214,14 @@ export class SessionStore {
     const curHash = currentToken ? tokenHash(currentToken) : null;
     let removed = 0;
     for (const h of [...this.sessions.keys()]) {
-      if (h !== curHash) { this.sessions.delete(h); removed += 1; }
+      if (h !== curHash) { this.drop(h); removed += 1; }
     }
     if (removed) await this.persist();
     return removed;
   }
 
   async destroy(token) {
-    if (token && this.sessions.delete(tokenHash(token))) await this.persist();
-  }
-}
-
-/**
- * Failed-login limiter: per client address, plus a global ceiling because behind an SSH
- * forward or reverse proxy every client may look like 127.0.0.1.
- */
-export class LoginLimiter {
-  constructor({ perKey = 5, global = 20, windowMs = 15 * 60 * 1000, now = Date.now } = {}) {
-    Object.assign(this, { perKey, global, windowMs, now });
-    this.failures = new Map();
-  }
-
-  recent(key) {
-    const cutoff = this.now() - this.windowMs;
-    const list = (this.failures.get(key) || []).filter((t) => t > cutoff);
-    this.failures.set(key, list);
-    return list;
-  }
-
-  check(key) {
-    for (const [k, limit] of [[key, this.perKey], ['*', this.global]]) {
-      const list = this.recent(k);
-      if (list.length >= limit) {
-        return { allowed: false, retryAfterSec: Math.ceil((list[0] + this.windowMs - this.now()) / 1000) };
-      }
-    }
-    return { allowed: true };
-  }
-
-  fail(key) {
-    this.recent(key).push(this.now());
-    this.recent('*').push(this.now());
-  }
-
-  succeed(key) {
-    this.failures.delete(key);
+    if (token && this.drop(tokenHash(token))) await this.persist();
   }
 }
 

@@ -236,7 +236,7 @@ const TABS = [
         drillRow({
           iconName: 'key',
           title: '登录密钥与已登录的浏览器',
-          subtitle: '改登录密钥，让其他浏览器退出登录',
+          subtitle: '改登录密钥、开启两步验证，让其他浏览器退出登录',
           onClick: () => nav.openSub('security-auth'),
         }),
         drillRow({

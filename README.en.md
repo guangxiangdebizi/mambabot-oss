@@ -519,7 +519,7 @@ Describe the machine in `~/.config/assistant-web/handoff.md`, for example "this 
 
 MambaBot gives a web login everything the server user can do (the terminal panel is a command line). Please:
 
-- **Guard the login secret**: whoever has it can do as much as you can over SSH. To change it, run `node scripts/reset-login.mjs` and restart.
+- **Guard the login secret**: whoever has it can do as much as you can over SSH. Turn on two-step login in Settings › 登录与版本. To change the secret, or if you lose both phone and recovery codes, run `node scripts/reset-login.mjs` and restart.
 - **Always use HTTPS** from outside (see `deploy/nginx.example.conf`).
 - **Be careful with "bypass" mode**: tool calls are no longer confirmed one by one, and if the user also has passwordless sudo, the web login is effectively root.
 - Web pages the AI reads may carry prompt injection; for important work keep the "ask every time" or "auto" mode.
@@ -529,7 +529,7 @@ MambaBot gives a web login everything the server user can do (the terminal panel
 
 <br>
 
-- The login secret is random and stored only as a scrypt hash; cookies are `HttpOnly; SameSite=Strict; Secure`; Origin and Host are checked (against DNS rebinding); logins are rate-limited.
+- The login secret is random and stored only as a scrypt hash; cookies are `HttpOnly; SameSite=Strict; Secure`; Origin and Host are checked (against DNS rebinding); logins are limited per source with doubling locks, browsers that signed in before are counted separately, and TOTP two-step login is optional.
 - A strict CSP; model output is rendered as text, never HTML. Office files are parsed into plain data on the server; HTML is previewed only in a sandbox with no scripts.
 - The server never presses Allow for you. The file panel, the reader and `show_file` all go through a credential deny list (`~/.ssh`, `~/.claude`, service config and data, browser profiles, `/proc` and more).
 - Web images in replies are fetched by the server from public addresses only; if that worries you, set external images to "show on tap" in Settings.

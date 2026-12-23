@@ -444,6 +444,7 @@ export function createPanelRoutes({
     browser.connectViewer().then((vnc) => {
       if (socket.destroyed) { vnc.destroy(); return; }
       if (!acceptUpgrade(req, socket, { protocols: ['binary'] })) { vnc.destroy(); return; }
+      sessions.hold(readCookie(req, COOKIE), socket, () => socket.destroy());
       socket.setNoDelay(true);
       const filter = new RfbFilter(() => browser.canInput());
       bridge(socket, vnc, { filterIn: (chunk) => filter.push(chunk) });

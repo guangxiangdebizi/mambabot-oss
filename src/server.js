@@ -38,7 +38,7 @@ import { APP_VERSION, VersionService } from './version.js';
 import { NotificationHub } from './notify.js';
 import { wireRunHooks, wireTaskNotices, noteBrowser } from './run-hooks.js';
 import { conversationSummary } from './conversation-view.js';
-import { COOKIE, HttpError, SECURITY_HEADERS, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
+import { COOKIE, HttpError, SECURITY_HEADERS, clientKey, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createGeminiAccountRoutes } from './routes-gemini-accounts.js';
 import { createCodexAccountRoutes } from './routes-codex-accounts.js';
@@ -62,6 +62,9 @@ import { createGitRoutes } from './routes-git.js';
 import { PolicyStore } from './policy.js';
 import { AuditLog } from './audit.js';
 import { SECURITY_PATH, createSecurityRoutes } from './routes-security.js';
+import { LoginGuard } from './login-guard.js';
+import { TwoFactor } from './two-factor.js';
+import { createLoginRoutes } from './routes-login.js';
 import { DeviceRegistry } from './devices.js';
 import { ExtensionRegistry } from './extensions.js';
 import { UsageLedger } from './usage-analytics.js';
@@ -80,7 +83,7 @@ const REMOTE_IMAGE_MODES = ['auto', 'click'];
 
 export async function createApp(cfg = loadConfig(), log = console) {
   const secretPath = await ensureCredentials(cfg.configDir, log);
-  const sessions = new SessionStore(join(cfg.dataDir, 'sessions.json'), cfg.sessionTtlMs);
+  const sessions = new SessionStore(join(cfg.dataDir, 'sessions.json'), cfg.sessionTtlMs, cfg.sessionIdleMs);
   await sessions.load();
   const store = new ConversationStore(join(cfg.dataDir, 'conversations'));
   await store.load({ keepLive: cfg.durableRuns });
@@ -291,7 +294,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
   taskMcp.takeover = takeover;
   const takeoverRoutes = createTakeoverRoutes({ cfg, sessions, hub: takeover });
   const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
-  const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log });
+  const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
+  const guard = new LoginGuard({ maxInFlight: cfg.maxLoginInFlight });
+  const twoFactor = await new TwoFactor(cfg.configDir).load();
+  const signIn = createLoginRoutes({ cfg, log, sessions, guard, twoFactor, audit, notifications, cookieFlags });
+  const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log, guard, twoFactor, deviceCookie: signIn.deviceCookie });
   const ecosystemRoutes = createEcosystemRoutes({
     cfg, devices, extensions, usageLedger, analyticsEngine, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
   });
@@ -306,7 +313,6 @@ export async function createApp(cfg = loadConfig(), log = console) {
   }
   scheduler.start();
 
-  const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
   const geminiAccountRoutes = createGeminiAccountRoutes({ cfg, rt });
   const codexAccountRoutes = createCodexAccountRoutes({
     cfg, rt, runs, side,
@@ -325,12 +331,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
   const { serveStatic, serveNovnc, buildId } = createStaticHandlers(PUBLIC_DIR);
   const accounts = createAccountRoutes({
-    cfg, log, sessions, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
+    cfg, log, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
     codex: rt.codex, codexService: rt.codexService, visibleCodexAccounts: rt.visibleCodexAccounts,
     activeCodexAccount: rt.activeCodexAccount, codexAccountById: rt.codexAccountById,
-    remoteSvcs: rt.remoteSvcs, cookieFlags, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
+    remoteSvcs: rt.remoteSvcs, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
     getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
@@ -347,7 +353,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (hook) return panels.receiveTaskHook(req, res, hook[1]);
     if (MEMORY_EXTERNAL_PATH.test(path)) return memory.externalApi(req, res, url, method);
     if (method !== 'GET' && method !== 'HEAD' && !checkOrigin(req.headers)) throw new HttpError(403, '请求来源无效');
-    if (path === '/api/login' && method === 'POST') return accounts.login(req, res);
+    if (path === '/api/login' && method === 'POST') return signIn.login(req, res);
     if (path === '/api/attachment-pull' && method === 'GET') {
       const file = rt.remoteHosts.pull.claim(req.headers.authorization);
       if (!file || req.headers.range) throw new HttpError(404, '附件不可用');
@@ -373,11 +379,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
 
     const token = readCookie(req, COOKIE);
-    const authed = sessions.validate(token, { ip: req.headers['x-real-ip'] || req.socket?.remoteAddress || '', ua: req.headers['user-agent'] || '' });
-    if (path === '/api/session' && method === 'GET') return sendJson(res, 200, { authenticated: authed });
+    const authed = sessions.validate(token, { ip: clientKey(req, cfg.trustProxy), ua: req.headers['user-agent'] || '' });
+    if (path === '/api/session' && method === 'GET') return signIn.session(req, res, authed);
     if (!authed) throw new HttpError(401, '未登录');
 
-    if (path === '/api/logout' && method === 'POST') return accounts.logout(res, token);
+    if (path === '/api/logout' && method === 'POST') return signIn.logout(res, token);
+    sessions.hold(token, res, () => res.destroy());
     if (SECURITY_PATH.test(path)) return securityRoutes.api(req, res, url, method);
     if (ECOSYSTEM_PATH.test(path)) return ecosystemRoutes.api(req, res, url, method);
     if (SNIPPETS_PATH.test(path)) return snippets.api(req, res, url, method);

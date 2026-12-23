@@ -60,6 +60,7 @@ import {
 } from './tool-view.js';
 import { appendExtensionEvents } from './extension-source.js';
 import { appendRecovery } from './tool-recovery.js';
+import { initLogin, resetLogin } from './login.js';
 import { closeNotifyInbox, initNotifyInbox, onNotifyEvent, openNotifyInbox } from './notify-ui.js';
 import { closeChatFind, handleMentionKey, initPalette, openChatFind } from './palette.js';
 import { closePops, handleMenuBackKey, initPopoverUi, openMenu, openPop, positionPop, toast } from './popover-ui.js';
@@ -84,8 +85,7 @@ let commandIndex = { convId: null, commands: [] };
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  boot: $('boot'), loginView: $('login-view'), loginForm: $('login-form'), password: $('password'),
-  loginError: $('login-error'), loginSubmit: $('login-submit'), app: $('app-view'), sidebar: $('sidebar'),
+  boot: $('boot'), loginView: $('login-view'), app: $('app-view'), sidebar: $('sidebar'),
   scrim: $('scrim'), menu: $('menu'), topNew: $('top-new'), sbCollapse: $('sb-collapse'),
   newChat: $('new-chat'), search: $('search'), groups: $('conv-groups'), convEmpty: $('conv-empty'),
   title: $('chat-title'),
@@ -275,8 +275,7 @@ function showLogin() {
   ui.boot.hidden = true;
   ui.app.hidden = true;
   ui.loginView.hidden = false;
-  ui.password.value = '';
-  ui.password.focus();
+  resetLogin();
 }
 
 async function showApp() {
@@ -1960,25 +1959,7 @@ function newChat(projectId = null) {
 hydrateIcons();
 applyTheme(getTheme());
 
-ui.loginForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const password = ui.password.value;
-  if (!password) { setError(ui.loginError, '请输入登录密钥'); return; }
-  setError(ui.loginError, '');
-  ui.loginSubmit.disabled = true;
-  ui.loginSubmit.textContent = '登录中…';
-  try {
-    await api('/api/login', { method: 'POST', body: { password } });
-    await showApp();
-  } catch (err) {
-    const wait = err.data?.retryAfterSec;
-    setError(ui.loginError, err.status === 429 && wait ? `尝试次数过多，请 ${Math.ceil(wait / 60)} 分钟后再试` : err.message);
-    ui.password.select();
-  } finally {
-    ui.loginSubmit.disabled = false;
-    ui.loginSubmit.textContent = '登录';
-  }
-});
+initLogin({ api, onSignedIn: showApp });
 
 ui.composer.addEventListener('submit', (e) => { e.preventDefault(); send(); });
 ui.composer.addEventListener('click', (e) => { if (e.target === ui.composer) ui.input.focus(); });

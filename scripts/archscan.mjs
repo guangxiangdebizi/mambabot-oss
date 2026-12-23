@@ -37,6 +37,7 @@ const HTTP_LAYER = new Set([
   'src/routes-gemini-accounts.js',
   'src/routes-git.js',
   'src/routes-handoff.js',
+  'src/routes-login.js',
   'src/routes-memory.js',
   'src/routes-notify.js',
   'src/routes-panels.js',

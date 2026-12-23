@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
 import { parseBlocks, parseInline, safeHref } from '../public/markdown.js';
-import { LoginLimiter, checkHost, checkOrigin, hashPassword, verifyPassword } from '../src/auth.js';
+import { checkHost, checkOrigin, hashPassword, verifyPassword } from '../src/auth.js';
 import { StreamTranslator, approvalDetail, summarizeTool } from '../src/stream.js';
 
 test('markdown keeps HTML as text and only links safe protocols', () => {
@@ -36,18 +36,6 @@ test('password hashing round-trips and rejects wrong secrets', async () => {
   assert.equal(await verifyPassword('correct horse', rec), true);
   assert.equal(await verifyPassword('correct hors', rec), false);
   assert.ok(!JSON.stringify(rec).includes('correct horse'));
-});
-
-test('login limiter: per-key and global windows', () => {
-  let now = 0;
-  const lim = new LoginLimiter({ perKey: 2, global: 3, windowMs: 1000, now: () => now });
-  lim.fail('a'); lim.fail('a');
-  assert.equal(lim.check('a').allowed, false);
-  assert.equal(lim.check('b').allowed, true);
-  lim.fail('b');
-  assert.equal(lim.check('c').allowed, false, 'global ceiling');
-  now = 1001;
-  assert.equal(lim.check('a').allowed, true, 'window expires');
 });
 
 test('host allowlist and same-origin checks', () => {

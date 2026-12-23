@@ -76,6 +76,7 @@ export function createTerminalWsRoutes({ cfg, sessions, projects, machines, pty 
       return true;
     }
     if (!acceptUpgrade(req, socket)) return true;
+    sessions.hold(readCookie(req, COOKIE), socket, () => socket.destroy());
 
     let closed = false;
     const sendText = (obj) => {

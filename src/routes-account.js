@@ -1,61 +1,24 @@
-import { LoginLimiter, readAuthRecord, verifyPassword } from './auth.js';
 import { PERMISSION_MODES } from './runner.js';
 import { catalogKey, idOfRuntime, runtimeId, setAlias } from './runtimes.js';
 import { TOOL_NAME } from './remote-runtimes.js';
 import { acpAdapter } from './acp-adapters.js';
 import { acpDiagnosticsFor } from './acp-diagnostics.js';
 import { PRESET_META } from './ui-config.js';
-import { COOKIE, HttpError, clientKey, readBody, sendJson } from './http.js';
+import { HttpError, readBody, sendJson } from './http.js';
 import { resolveServiceTier } from './vendor-caps.js';
 
 export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis|failover)(\/|$)/;
 
 export function createAccountRoutes({
-  cfg, log, sessions, catalog, configured, gemini, geminiBrand = 'Antigravity',
+  cfg, log, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
   codex, codexService = () => codex, visibleCodexAccounts = () => [], activeCodexAccount = () => null, codexAccountById = () => null,
-  remoteSvcs, cookieFlags, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, buildId = null,
+  remoteSvcs, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, buildId = null,
   getPrefs, setPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
   accountService, accountServices, claudeAccountLabel, maxRunsCap, remoteImageModes,
 }) {
-  const limiter = new LoginLimiter();
-  let loginsInFlight = 0;
-
-  async function login(req, res) {
-    const key = clientKey(req, cfg.trustProxy);
-    const gate = limiter.check(key);
-    if (!gate.allowed) {
-      return sendJson(res, 429, { error: '尝试次数过多，请稍后再试', retryAfterSec: gate.retryAfterSec }, { 'Retry-After': String(gate.retryAfterSec) });
-    }
-    if (loginsInFlight >= cfg.maxLoginInFlight) {
-      return sendJson(res, 429, { error: '登录请求过于频繁，请稍后再试', retryAfterSec: 1 }, { 'Retry-After': '1' });
-    }
-    loginsInFlight += 1;
-    let ok;
-    try {
-      const body = await readBody(req);
-      ok = await verifyPassword(String(body.password || ''), await readAuthRecord(cfg.configDir));
-      if (!ok) {
-        limiter.fail(key);
-        await new Promise((r) => setTimeout(r, 300));
-      }
-    } finally {
-      loginsInFlight -= 1;
-    }
-    if (!ok) return sendJson(res, 401, { error: '登录密钥不正确' });
-    limiter.succeed(key);
-    const token = await sessions.create({ ip: key, ua: req.headers['user-agent'] || '' });
-    const maxAge = Math.floor(cfg.sessionTtlMs / 1000);
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=${token}; Max-Age=${maxAge}; ${cookieFlags}` });
-  }
-
-  async function logout(res, token) {
-    await sessions.destroy(token);
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=; Max-Age=0; ${cookieFlags}` });
-  }
-
   async function updatePrefs(req, res) {
     const prefs = getPrefs();
     const body = await readBody(req);
@@ -442,5 +405,5 @@ export function createAccountRoutes({
     return sendJson(res, 200, { commands: list, loading: Boolean(!list.length && (svc.probing || svc.checking)) });
   }
 
-  return { login, logout, updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, accountApi, resetCredit, commandsApi };
+  return { updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, accountApi, resetCredit, commandsApi };
 }

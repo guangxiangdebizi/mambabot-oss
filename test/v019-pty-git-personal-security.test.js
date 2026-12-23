@@ -217,7 +217,7 @@ test('v0.19 HTTP integration: LocalPlanner, ProjectConfig+Git, Auth password/ses
     const badPw = await request(port, 'POST', '/api/auth/password', {
       cookie: cookie1, body: { currentPassword: 'wrong', newPassword: 'new-strong-password-123' },
     });
-    assert.equal(badPw.status, 401);
+    assert.equal(badPw.status, 403, 'not 401: the page would take that for a lost session');
     const okPw = await request(port, 'POST', '/api/auth/password', {
       cookie: cookie1, body: { currentPassword: password, newPassword: 'new-strong-password-123' },
     });

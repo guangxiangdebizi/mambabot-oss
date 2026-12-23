@@ -519,7 +519,7 @@ Codex 对话使用持久的 Codex 线程：续接同一线程，从较早的消�
 
 MambaBot 让一个网页登录直接拥有服务器上那个用户的全部能力（终端面板就是一个命令行）。请务必：
 
-- **保管好登录密钥**：拿到密钥的人能做的，和你 SSH 登录这台机器一样多。换密钥：`node scripts/reset-login.mjs` 后重启服务。
+- **保管好登录密钥**：拿到密钥的人能做的，和你 SSH 登录这台机器一样多。建议在 设置 › 登录与版本 开启两步验证。换密钥或手机和恢复码都丢了：`node scripts/reset-login.mjs` 后重启服务。
 - **对外访问一定走 HTTPS**（参考 `deploy/nginx.example.conf`）。
 - **“完全放行”要慎用**：这个模式下工具调用不再逐条确认；如果这个用户还有免密 sudo，就等于网页登录直接拥有 root。
 - AI 浏览网页时读到的内容可能含有提示注入，重要操作建议保持“逐条确认”或“自动判断”。
@@ -529,7 +529,7 @@ MambaBot 让一个网页登录直接拥有服务器上那个用户的全部能�
 
 <br>
 
-- 登录密钥随机生成，只保存 scrypt 哈希；Cookie 设了 `HttpOnly; SameSite=Strict; Secure`，校验 Origin 和 Host（防 DNS rebinding），登录有限速。
+- 登录密钥随机生成，只保存 scrypt 哈希；Cookie 设了 `HttpOnly; SameSite=Strict; Secure`，校验 Origin 和 Host（防 DNS rebinding），登录按来源限速并逐次加倍锁定，登录过的浏览器单独计数，可选 TOTP 两步验证。
 - CSP 严格，模型输出只当文本渲染；Office 文档在服务器上解析成纯数据再显示，HTML 只在不运行脚本的沙箱里预览。
 - 服务器从不替你点“允许”；文件面板、阅读器和 `show_file` 都过一遍凭据黑名单（`~/.ssh`、`~/.claude`、服务配置和数据目录、浏览器配置、`/proc` 等）。
 - 回复里的网络图片由服务器代为下载，只连公网地址；有顾虑时在设置里把“外链图片”改成“点击后显示”。

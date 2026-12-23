@@ -105,6 +105,7 @@ export function loadConfig(overrides = {}) {
     trustProxy: env.AW_TRUST_PROXY === '1',
     cookieSecure: env.AW_COOKIE_SECURE === '1',
     sessionTtlMs: 30 * DAY,
+    sessionIdleMs: 14 * DAY,
     maxLoginInFlight: 2,
     approvalTimeoutMs: Number(env.AW_APPROVAL_TIMEOUT_MS || 30 * 60 * 1000),
     stopGraceMs: 2500,

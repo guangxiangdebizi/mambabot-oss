@@ -148,3 +148,20 @@
   .pty-vk { min-height: 36px; padding: 0 12px; }
   .bp-tb-btn { width: 38px; height: 38px; }
 }
+
+/* --- Two-step login --- */
+.login-link { display: block; margin: -4px 0 16px; padding-inline: 0; min-height: 32px; text-align: left; }
+.login-link:hover { background: none; text-decoration: underline; }
+.tf-state { margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 400; color: var(--text-2); background: var(--bg-2, var(--border)); }
+.tf-state.is-on { color: var(--accent); }
+.tf-body { margin-top: 8px; min-width: 0; }
+.tf-body > p { margin: 0 0 8px; }
+.tf-note { font-size: 13.5px; line-height: 1.6; }
+.tf-qr { display: block; width: 208px; max-width: 100%; margin: 8px auto; border-radius: 10px; background: #fff; fill: #000; }
+.tf-open { display: none; color: var(--text); text-decoration: none; }
+@media (pointer: coarse) { .tf-open { display: flex; justify-content: center; align-items: center; min-height: 40px; margin: 8px 0; } }
+.tf-secret { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.tf-secret code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; text-align: center; }
+.tf-codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 16px; margin: 8px 0 12px; padding-left: 24px; font-family: var(--mono); font-size: 13px; user-select: text; }
+.tf-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.sec-warn { margin: 8px 0; padding: 8px 12px; border-radius: 10px; font-size: 13px; color: var(--danger); border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent); }
