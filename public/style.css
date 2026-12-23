@@ -114,7 +114,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .form-error { color: var(--danger); font-size: 14px; margin: 0 0 12px; }
 
 /* ---------- layout ---------- */
-.app { display: flex; height: 100vh; }
+/* Clip: absolutely positioned .sr-only text inside unpositioned panes must not make the document scrollable (#43). */
+.app { display: flex; height: 100vh; position: relative; overflow: clip; }
 @supports (height: 100dvh) { .app { height: 100dvh; } }
 
 .sidebar {
@@ -187,7 +188,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .banner { margin: 0 auto; max-width: var(--col); width: calc(100% - 32px); padding: 8px 14px; font-size: 14px; background: var(--warn-soft); color: var(--warn); border-radius: 10px; }
 .banner[data-tone="error"] { background: var(--danger-soft); color: var(--danger); }
 
-.scroller { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 24px; }
+.scroller { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 24px; }
 .messages { max-width: var(--col); margin: 0 auto; padding: 16px 24px 32px; }
 
 /* ---------- empty state ---------- */

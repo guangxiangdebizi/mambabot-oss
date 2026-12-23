@@ -22,6 +22,7 @@ import {
   exportMarkdown, initExtras, invalidateCommands, notify, openSettings, openShare, openStatus, openTasks, openUsage,
 } from './extras.js';
 import { initResizers } from './resize.js';
+import './viewport.js'; // starts itself: puts the page back after the on-screen keyboard closes
 import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
 import { offlineText, openOffline, rememberConversation, showCached } from './offline-cache.js';
