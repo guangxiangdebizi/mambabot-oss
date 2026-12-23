@@ -25,6 +25,9 @@ function hydrateAttachments(list) {
   }));
 }
 
+/** Text that comes back goes in front of what was typed since; neither is dropped. */
+export const joinTexts = (...texts) => texts.filter((t) => t?.trim()).join('\n\n');
+
 export class Drafts {
   constructor(storageKey, { onExternalChange = null } = {}) {
     this.storageKey = storageKey;
@@ -34,10 +37,22 @@ export class Drafts {
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (e) => {
         if (e.key !== this.storageKey) return;
+        const before = this.saved;
         this.saved = this.readStorage();
-        this.onExternalChange?.();
+        const changed = new Set([...Object.keys(before), ...Object.keys(this.saved)]
+          .filter((k) => JSON.stringify(before[k]) !== JSON.stringify(this.saved[k])));
+        for (const key of changed) this.adopt(key);
+        this.onExternalChange?.(changed);
       });
     }
+  }
+
+  /** Another tab changed this draft: its text and files count, plus what is still uploading here. */
+  adopt(key) {
+    const extra = this.extras.get(key);
+    if (!extra) return;
+    const busy = (extra.attachments || []).filter((a) => a.status !== 'ready');
+    this.extras.set(key, { ...extra, attachments: [...hydrateAttachments(this.saved[key]?.attachments), ...busy] });
   }
 
   readStorage() {

@@ -340,6 +340,13 @@ function figureGroup(doc, text, opts) {
   return wrap;
 }
 
+/** By what is shown, not by its source: a short link has a long address. Prose keeps a readable width, one endless word may break. */
+function sizeCell(td) {
+  const text = td.textContent || '';
+  if (text.length > 12) td.classList.add('cell-long');
+  if (/[\x21-\x7e]{28}/.test(text)) td.classList.add('cell-word');
+}
+
 function renderBlocks(doc, parent, blocks, opts, tight = false) {
   for (const b of blocks) {
     switch (b.type) {
@@ -427,7 +434,7 @@ function renderBlocks(doc, parent, blocks, opts, tight = false) {
         const tbody = el(doc, 'tbody');
         for (const row of b.rows) {
           const tr = el(doc, 'tr');
-          for (let c = 0; c < b.header.length; c += 1) { const td = el(doc, 'td'); align(td, c); renderInline(doc, td, row[c] ?? '', opts); tr.append(td); }
+          for (let c = 0; c < b.header.length; c += 1) { const td = el(doc, 'td'); align(td, c); renderInline(doc, td, row[c] ?? '', opts); sizeCell(td); tr.append(td); }
           tbody.append(tr);
         }
         table.append(thead, tbody);

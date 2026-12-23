@@ -31,6 +31,14 @@ function currentFs() {
 
 export function isEditingFile() { return Boolean(editing); }
 
+/** Before anything that takes the editor away: true when nothing is lost, or the owner agrees to it. */
+export async function leaveFileEditor() {
+  if (!editing?.dirty) return true;
+  const mine = editing;
+  const ok = await h.confirm('放弃未保存的修改？', `“${mine.path}”的编辑尚未保存，离开后修改将丢失。`, '放弃', true);
+  return ok || editing !== mine;
+}
+
 export function closeFileEditor() {
   editing = null;
   const host = $('fp-editor');
@@ -109,8 +117,9 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
 
   saveBtn.addEventListener('click', doSave);
   cancelBtn.addEventListener('click', async () => {
-    if (editing?.dirty && !(await h.confirm('放弃未保存的修改？', '当前文件编辑尚未保存，关闭后修改将丢失。', '放弃', true))) return;
+    if (!(await leaveFileEditor())) return;
     closeFileEditor();
+    h.refreshCurrentFile?.(); // it was left alone while being edited
   });
 
   host.replaceChildren(bar, area);

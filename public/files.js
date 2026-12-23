@@ -11,7 +11,7 @@ import {
 import { el, iconButton } from './dom.js';
 import { asDownload } from './download.js';
 import {
-  closeFileEditor, deleteProjectItem, initFileEditor, openFileEditor, renameProjectItem,
+  closeFileEditor, deleteProjectItem, initFileEditor, isEditingFile, leaveFileEditor, openFileEditor, renameProjectItem,
 } from './file-editor.js';
 import { focusWidget, setWidgetState } from './widget-registry.js';
 
@@ -74,7 +74,8 @@ function resetTree() {
   st.open = new Set(['']);
   st.seq += 1;
   // A file from the tree belongs to the old root; files from replies and attachments stay open.
-  if (st.view && (st.view.src.type === 'project' || st.view.src.type === 'remote')) closeView();
+  // One being edited stays too: its editor saves to the folder it was opened from.
+  if (st.view && !isEditingFile() && (st.view.src.type === 'project' || st.view.src.type === 'remote')) closeView();
 }
 
 /** Switches the tree between this server and a remote folder (value of the source picker). */
@@ -150,7 +151,7 @@ async function load({ force = false } = {}) {
   await Promise.all([...st.open].map((p) => fetchDir(p, { force })));
   renderRoot();
   renderTree();
-  if (st.view && !st.view.loading) await loadView(st.view.src, { quiet: true, keepScroll: true });
+  if (st.view && !st.view.loading && !isEditingFile()) await loadView(st.view.src, { quiet: true, keepScroll: true });
 }
 
 let soon = null;
@@ -176,6 +177,7 @@ export async function openUpload(id, name) {
 
 export async function openSource(src) {
   if (!isFilesOpen()) openFiles();
+  if (!(await leaveFileEditor())) return;
   await loadView(src);
 }
 
@@ -429,9 +431,9 @@ export function initFiles(h) {
   ui.back.addEventListener('click', () => closeFiles());
   ui.refresh.addEventListener('click', () => load({ force: true }));
   ui.wide.addEventListener('click', () => setWide(!document.body.classList.contains('fp-wide')));
-  ui.up.addEventListener('click', () => closeView());
-  ui.source.addEventListener('click', () => {
-    if (!st.view) return;
+  ui.up.addEventListener('click', async () => { if (await leaveFileEditor()) closeView(); });
+  ui.source.addEventListener('click', async () => {
+    if (!st.view || !(await leaveFileEditor())) return;
     st.view.handle?.destroy();
     st.view.showSource = !st.view.showSource;
     renderView();
@@ -512,6 +514,7 @@ export function initFiles(h) {
     openFilePath: (p) => loadView(treeSource(p)),
     reloadTree: () => load({ force: true }),
     reloadCurrentFile: () => (st.view ? loadView(st.view.src) : Promise.resolve()),
+    refreshCurrentFile: () => (st.view ? loadView(st.view.src, { quiet: true, keepScroll: true }) : Promise.resolve()),
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !isFilesOpen() || document.querySelector('dialog[open]')) return;

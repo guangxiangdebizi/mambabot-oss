@@ -142,5 +142,7 @@ export function initQuote(h) {
     elRoot?.addEventListener('mousedown', (e) => { if (e.button === 0) { selecting = true; bar.hidden = true; } });
   }
   document.addEventListener('mouseup', () => { if (selecting) { selecting = false; schedule(); } });
-  ui.scroller.addEventListener('scroll', () => { if (!bar.hidden) schedule(); }, { passive: true });
+  const follow = () => { if (!bar.hidden) schedule(); };
+  ui.scroller.addEventListener('scroll', follow, { passive: true });
+  window.addEventListener('resize', follow);
 }

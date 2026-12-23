@@ -267,11 +267,15 @@ button { -webkit-tap-highlight-color: transparent; }
 .code-copy:hover { background: var(--hover); color: var(--text); }
 .code-block pre { margin: 0; padding: 12px 14px; overflow-x: auto; }
 .code-block code { background: none; padding: 0; font-size: 13.5px; line-height: 1.55; white-space: pre; }
-.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+/* A wide table scrolls. The `anywhere` it would inherit lets every column shrink to one letter instead. */
+.table-wrap { overflow-x: auto; overflow-wrap: break-word; border: 1px solid var(--border); border-radius: 10px; }
 .md table { border-collapse: collapse; font-size: 14px; min-width: 100%; }
 .md th, .md td { border-bottom: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; }
 .md tr:last-child td { border-bottom: 0; }
-.md th { background: var(--surface-2); font-weight: 600; }
+.md th { background: var(--surface-2); font-weight: 600; word-break: keep-all; }
+.md th, .md .cell-word { max-width: 18em; }
+.md .cell-long { min-width: 9em; }
+.md td:not(.cell-long) { word-break: keep-all; } /* a short Chinese name stays in one piece */
 
 /* tool activity */
 .activity { margin: 4px 0 14px; }
@@ -396,6 +400,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .popover {
   position: fixed; z-index: 40; background: var(--surface); color: var(--text); border-radius: 16px;
   box-shadow: var(--shadow); border: 1px solid var(--border); padding: 8px;
+  max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain;
 }
 .pop-scrim { position: fixed; inset: 0; z-index: 39; }
 .model-pop { width: 340px; max-height: min(80vh, 640px); overflow-y: auto; }
@@ -547,9 +552,7 @@ button { -webkit-tap-highlight-color: transparent; }
   .bp-back span { display: none; }
   .bp-close, .bp-heading, #bp-status { display: none; }
   .bp-head { padding-left: 6px; gap: 4px; }
-  .panel-tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; flex-shrink: 1; }
-  .panel-tabs::-webkit-scrollbar { display: none; }
-  .panel-tab { padding: 4px 9px; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
+  .panel-tab { padding: 4px 9px; font-size: 13px; }
   .bp-screen { margin: 0; border-radius: 0; border-left: 0; border-right: 0; }
 }
 
@@ -660,7 +663,7 @@ button { -webkit-tap-highlight-color: transparent; }
 /* ---------- "/" command palette ---------- */
 .slash-pop {
   position: absolute; left: 16px; right: 16px; bottom: calc(100% + 6px); z-index: 30; max-width: var(--col); margin: 0 auto;
-  max-height: min(46vh, 360px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
+  max-height: min(46vh, 360px, var(--room-above, 100vh) - 12px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
   border-radius: 14px; box-shadow: var(--shadow); padding: 6px;
 }
 .slash-opt { padding: 8px 10px; border-radius: 10px; cursor: pointer; }
@@ -683,11 +686,11 @@ button { -webkit-tap-highlight-color: transparent; }
 /* ---------- read-only share page ---------- */
 body.share-page { overflow: auto; height: auto; min-height: 100%; }
 .share-head {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
+  position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
   padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); background: var(--bg); border-bottom: 1px solid var(--border);
 }
 .share-brand { font-weight: 600; }
-.share-tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
+.share-tag { white-space: nowrap; font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
 .share-main { max-width: var(--col); margin: 0 auto; padding: 28px 16px max(40px, env(safe-area-inset-bottom)); }
 .share-title { margin: 0 0 6px; font-size: 26px; line-height: 1.3; overflow-wrap: anywhere; }
 .share-meta { margin: 0 0 28px; color: var(--text-2); font-size: 14px; }
@@ -809,8 +812,9 @@ a.account-link:hover { background: var(--hover); }
 .proj-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- right panel tabs ---------- */
-.panel-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--surface-2); }
-.panel-tab { margin: 0; padding: 4px 12px; border: 0; border-radius: 8px; background: transparent; font-size: 14px; font-weight: 500; color: var(--text-2); cursor: pointer; line-height: 1.5; }
+.panel-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--surface-2); min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.panel-tabs::-webkit-scrollbar { display: none; }
+.panel-tab { flex-shrink: 0; white-space: nowrap; margin: 0; padding: 4px 12px; border: 0; border-radius: 8px; background: transparent; font-size: 14px; font-weight: 500; color: var(--text-2); cursor: pointer; line-height: 1.5; }
 .panel-tab:hover { color: var(--text); }
 .panel-tab.current { background: var(--bg); color: var(--text); font-weight: 600; cursor: default; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 
@@ -1017,7 +1021,7 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .sheet-tab.hidden-sheet { font-style: italic; }
 .grid-wrap { overflow: visible; }
 .grid { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
-.grid td, .grid th { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 4px 8px; white-space: pre-wrap; vertical-align: top; max-width: 28em; overflow-wrap: anywhere; }
+.grid td, .grid th { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 4px 8px; white-space: pre-wrap; vertical-align: top; max-width: 28em; overflow-wrap: break-word; }
 .grid td.num { text-align: right; white-space: nowrap; }
 .grid thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); color: var(--text-3); font-weight: 500; text-align: center; }
 .sheet-tabs + .grid-wrap .grid thead th { top: 41px; }
@@ -1118,8 +1122,9 @@ a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .quote-btn .ico { width: 16px; height: 16px; }
 
 /* ---------- remote machines: file panel source, outline, project picker, settings ---------- */
-.fp-src { max-width: 100%; min-width: 0; padding: 2px 4px; margin: 0 0 2px -4px; border: 0; border-radius: 6px; background: transparent; font-size: 14px; font-weight: 600; color: var(--text); text-overflow: ellipsis; cursor: pointer; }
-.fp-src:hover { background: var(--hover); }
+/* The source picker; the bare class is the code column of the reader. */
+select.fp-src { max-width: 100%; min-width: 0; padding: 2px 4px; margin: 0 0 2px -4px; border: 0; border-radius: 6px; background: transparent; font-size: 14px; font-weight: 600; color: var(--text); text-overflow: ellipsis; cursor: pointer; }
+select.fp-src:hover { background: var(--hover); }
 .fp-toc { max-height: 45%; overflow-y: auto; margin: 0 8px 6px; padding: 4px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
 .fp-toc-items { list-style: none; margin: 0; padding: 0; }
 .fp-toc-item { display: block; width: 100%; padding: 6px 10px; border: 0; background: none; text-align: left; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }

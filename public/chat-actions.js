@@ -10,7 +10,7 @@
 import { longPasteLimit, pastedFile } from './long-paste.js';
 
 export function createChatActions({
-  state, ui, api, toast, confirmDialog, openMenu, deliver, afterStart,
+  state, ui, api, toast, confirmDialog, openMenu, startTurn,
   openConversation, reloadCurrent, refreshList, renderList, render,
   byId, isLive, addFiles, updateContextMeter,
 }) {
@@ -103,14 +103,7 @@ export function createChatActions({
   }
 
   async function regenerateWith(userMessageId, sel) {
-    if (isLive() || !state.conv?.id) return;
-    try {
-      const res = await deliver(`/api/conversations/${state.conv.id}/regenerate`, { userMessageId, ...sel });
-      state.conv.messages.push(res.assistantMessage);
-      afterStart(res);
-    } catch (err) {
-      if (err.status !== 401) toast(err.message);
-    }
+    if (state.conv?.id) await startTurn(`/api/conversations/${state.conv.id}/regenerate`, { userMessageId, ...sel });
   }
 
   /** Jumps to any message in the current chat, loading `?around=` from the server if deferred. */

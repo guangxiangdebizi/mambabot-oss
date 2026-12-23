@@ -315,6 +315,18 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
 - **Layout**: on wide screens the sidebar (200–420 px) and the browser panel (≥ 320 px) can
   be resized by dragging their edge or with ←/→ on the focused handle; the chat column
   always keeps ≥ 380 px, widths are remembered per device, double-click resets.
+- **Geometry** (`public/geometry.js`): sizes that depend on a box follow the box, not the event
+  that changed it: text fields refit when their width changes, the chat and 提问 stay at their
+  end when the keyboard or a growing draft shortens them, and lists above the composer get the
+  room there is (`--room-above`). `scripts/e2e-geometry.mjs` opens every main surface at seven
+  sizes in a real browser and fails on content outside its scroller, layers or controls off the
+  screen, squeezed text and lost scroll positions; `test/geometry.test.js` keeps the contracts
+  that need no browser.
+- **Nothing written is lost**: a redraw keeps what the reader opened or selected (`public/redraw.js`,
+  the edit box in `app.js`), a failed send puts its text in front of what was typed since
+  (`joinTexts` in `drafts.js`), and leaving a sheet or the file editor with unsaved text asks once
+  (`public/unsaved.js`, `leaveFileEditor`). A layer finds its button again after a redraw
+  (`liveAnchor` in `popover-ui.js`). `scripts/e2e-keep.mjs` checks all of it in a real browser.
 
 Web sessions run from their own directory (`AW_CLAUDE_CWD`, default `~/assistant-home`), so
 `claude --continue` in any other directory never picks up a web session as its most recent one.

@@ -18,6 +18,7 @@ let palOpen = false;
 let palItems = [];
 let palIdx = 0;
 let palTimer = null;
+let palTurn = 0;
 
 function staticCommands() {
   const convId = h.currentConvId?.();
@@ -98,6 +99,8 @@ function runPaletteItem(i) {
 }
 
 async function queryPalette(raw) {
+  clearTimeout(palTimer); // the hits still on their way belong to the text before
+  const turn = (palTurn += 1);
   const q = String(raw || '').trim().toLowerCase();
   const found = staticCommands().filter((c) => !q || c.label.toLowerCase().includes(q) || (c.hint || '').toLowerCase().includes(q));
   const tpl = paletteSnippetRows(q, () => { if (palOpen) queryPalette($('pal-input')?.value || ''); });
@@ -106,11 +109,10 @@ async function queryPalette(raw) {
   palIdx = 0;
   renderPaletteList();
   if (!q) return;
-  clearTimeout(palTimer);
   palTimer = setTimeout(async () => {
     try {
       const { conversations } = await h.api(`/api/conversations?q=${encodeURIComponent(q)}&limit=12`);
-      if (!palOpen) return;
+      if (!palOpen || turn !== palTurn) return;
       const convHits = (conversations || []).map((c) => ({
         id: `conv:${c.id}`,
         group: '历史对话命中',
@@ -148,10 +150,14 @@ export function closePalette() {
 
 let findHits = [];
 let findIdx = 0;
+let findTimer = null;
+let findTurn = 0;
 
 export function closeChatFind() {
   const bar = $('chat-find');
   if (bar) bar.hidden = true;
+  clearTimeout(findTimer);
+  findTurn += 1;
   findHits = [];
 }
 
@@ -185,6 +191,7 @@ let mentionIdx = 0;
 let mentionRange = null; // { start, end, sigil }
 
 export function closeMention() {
+  clearTimeout(mentionTimer);
   const pop = $('mention-pop');
   if (pop) pop.hidden = true;
   mentionOpen = false;
@@ -231,23 +238,28 @@ function checkMention(input) {
   const sigil = m[1];
   const q = m[2];
   const start = pos - m[2].length - 1;
-  mentionRange = { start, end: pos, sigil };
+  const range = { start, end: pos, sigil };
+  mentionRange = range;
+  // Not any more once the text was typed on, sent or left while the list was on its way.
+  const wanted = () => mentionRange === range && input.value.slice(start, pos) === sigil + q;
   clearTimeout(mentionTimer);
   mentionTimer = setTimeout(async () => {
     try {
       if (sigil === '@') {
         const key = h.currentProjectKey?.() || 'default';
         const res = await h.api(`/api/projects/${encodeURIComponent(key)}/search?mode=files&q=${encodeURIComponent(q)}&limit=10`);
+        if (!wanted()) return;
         mentionItems = (res.items || []).map((f) => ({ title: f.name, desc: f.path, insert: `\`${f.path}\`` }));
       } else {
         const res = await h.api(`/api/memory?q=${encodeURIComponent(q)}`);
+        if (!wanted()) return;
         mentionItems = (res.cards || []).slice(0, 10).map((c) => ({
           title: c.title, desc: c.id, insert: `[记忆:${c.id}]`,
         }));
       }
       mentionIdx = 0;
       renderMention();
-    } catch { closeMention(); }
+    } catch { if (mentionRange === range) closeMention(); }
   }, 130);
 }
 
@@ -291,9 +303,9 @@ export function initPalette(hooks) {
 
   // In-chat Cmd+F bar
   const findInp = $('chat-find-input');
-  let findTimer = null;
   findInp?.addEventListener('input', () => {
     clearTimeout(findTimer);
+    const turn = (findTurn += 1);
     const q = findInp.value.trim();
     const cnt = $('chat-find-count');
     if (!q) { findHits = []; if (cnt) cnt.textContent = ''; return; }
@@ -302,6 +314,7 @@ export function initPalette(hooks) {
       if (!id) return;
       try {
         const res = await h.api(`/api/conversations/${encodeURIComponent(id)}/search?q=${encodeURIComponent(q)}`);
+        if (turn !== findTurn) return; // closed, or another query, or another chat
         findHits = res.hits || [];
         if (cnt) cnt.textContent = findHits.length ? `1 / ${findHits.length}` : '0 命中';
         if (findHits.length) jumpFindHit(0);

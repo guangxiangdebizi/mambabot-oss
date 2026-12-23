@@ -181,7 +181,7 @@ function rootFrame() {
       const visible = tasks.list.filter((t) => scope === ALL_TASKS || (t.projectId || '') === scope);
       if (!visible.length) {
         const empty = el('div', 'tasks-empty');
-        empty.append(el('p', 'sheet-h', '还没有定时任务'), el('p', 'sheet-muted', '可点击右上角新建，或直接对助理说“每天早上 9 点帮我……”。'));
+        empty.append(el('p', 'sheet-h', '还没有定时任务'), el('p', 'sheet-muted', '点上面的「新建任务」，或直接对助理说“每天早上 9 点帮我……”。'));
         wrap.append(empty);
         return wrap;
       }

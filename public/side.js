@@ -6,8 +6,9 @@
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
-import { Drafts } from './drafts.js';
+import { Drafts, joinTexts } from './drafts.js';
 import { el } from './dom.js';
+import { fitText, keepEnd } from './geometry.js';
 import { focusWidget, setWidgetState } from './widget-registry.js';
 import { clock, fullTime } from './time.js';
 
@@ -88,11 +89,14 @@ export function syncSide() {
   if (isSideOpen()) { for (const b of list()) unread.delete(b.id); renderFeed(); } else renderChrome();
 }
 
+/** A question that was not asked: back in the field, above what is being written there. */
+function giveBack(question) { ui.input.value = joinTexts(question, ui.input.value); autosize(); }
+
 export async function askSide(question) {
   if (!isSideOpen()) openSide();
   const why = blocked();
   if (why || st.sending) {
-    if (!ui.input.value.trim()) { ui.input.value = question; autosize(); }
+    giveBack(question);
     setError(why || '正在提交上一个问题');
     return;
   }
@@ -106,7 +110,7 @@ export async function askSide(question) {
       st.convId = conv?.id || null;
     } catch (err) {
       st.sending = false;
-      if (!ui.input.value.trim()) { ui.input.value = question; autosize(); }
+      giveBack(question);
       if (err.status !== 401) setError(err.message);
       renderChrome();
       return;
@@ -139,13 +143,12 @@ export async function askSide(question) {
     const cur = hooks.conv();
     for (const c of [conv, cur]) if (c?.btw) c.btw = c.btw.filter((b) => b !== temp);
     if (cur?.id !== conv.id) {
-      if (!drafts.get(conv.id)) drafts.set(conv.id, question);
+      drafts.set(conv.id, joinTexts(question, drafts.get(conv.id)?.text));
       return;
     }
-    const restored = !ui.input.value.trim();
-    if (restored) { ui.input.value = question; autosize(); }
+    giveBack(question);
     renderFeed();
-    if (err.status !== 401) setError(`${err.message}${restored ? '（问题已放回输入框）' : ''}`);
+    if (err.status !== 401) setError(`${err.message}（问题已放回输入框）`);
   } finally {
     st.sending = false;
     renderChrome();
@@ -392,11 +395,8 @@ function renderChrome() {
   ui.send.disabled = !supported || st.sending || Boolean(why) || !ui.input.value.trim();
 }
 
-function autosize() {
-  ui.input.style.height = 'auto';
-  ui.input.style.height = `${Math.min(ui.input.scrollHeight, window.innerHeight * 0.3)}px`;
-  renderChrome();
-}
+const fitInput = fitText(ui.input);
+function autosize() { fitInput(); renderChrome(); }
 
 function submit() {
   const question = ui.input.value.trim();
@@ -463,6 +463,7 @@ export function initSide(h) {
   ui.feed.addEventListener('scroll', () => {
     st.stick = ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 40;
   }, { passive: true });
+  keepEnd(ui.feed, () => st.stick, () => { ui.feed.scrollTop = ui.feed.scrollHeight; });
   window.addEventListener('pagehide', () => { if (st.convId) drafts.set(st.convId, ui.input.value); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isSideOpen() && narrow.matches && !document.querySelector('dialog[open]')) closeSide();

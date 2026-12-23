@@ -4,6 +4,7 @@
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { setWidgetState } from './widget-registry.js';
+import { liveAnchor } from './popover-ui.js';
 import { whenInZone as when } from './tasks.js';
 import { segControl, toggleRow } from './settings-sections.js';
 import { devicePushRow } from './push-ui.js';
@@ -26,6 +27,7 @@ let h = null;
 let swReg = null;
 let unreadCount = 0;
 let inboxOpen = false;
+let inboxAnchor = null;
 
 export function registerServiceWorker(onOpenConv) {
   if (!('serviceWorker' in navigator)) return;
@@ -111,10 +113,19 @@ export function openNotifyInbox(anchorEl = null) {
   setWidgetState('notify', { active: true });
   const scrim = $('pop-scrim');
   if (scrim) scrim.hidden = false;
+  inboxAnchor = anchorEl;
+  placeInbox();
+  renderInbox();
+}
+
+/** Under its button on wide screens; a bottom sheet (stylesheet) on phones. */
+function placeInbox() {
+  const pop = $('notify-pop');
   if (window.innerWidth > 767) {
     const w = Math.min(360, window.innerWidth - 16);
     pop.style.width = `${w}px`;
-    const r = anchorEl?.isConnected ? anchorEl.getBoundingClientRect() : null;
+    inboxAnchor = liveAnchor(inboxAnchor); // the bar is redrawn as soon as the bell reads as open
+    const r = inboxAnchor?.isConnected ? inboxAnchor.getBoundingClientRect() : null;
     if (r && r.width > 0) {
       pop.style.left = `${Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))}px`;
       pop.style.top = `${r.bottom + 8}px`;
@@ -127,7 +138,6 @@ export function openNotifyInbox(anchorEl = null) {
     pop.style.left = '';
     pop.style.top = '';
   }
-  renderInbox();
 }
 
 let inboxRequest = 0;
@@ -201,6 +211,7 @@ export function initNotifyInbox(hooks) {
   document.addEventListener('click', (e) => {
     if (inboxOpen && !pop.contains(e.target) && !e.target.closest('[data-widget-id="notify"]')) closeNotifyInbox();
   });
+  window.addEventListener('resize', () => { if (inboxOpen) placeInbox(); });
 }
 
 /** Settings › 连接与通知: Server outbound push channels (Bark / ntfy / Telegram / IM / Webhook). */

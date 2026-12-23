@@ -6,6 +6,8 @@ import { el } from './dom.js';
 const $ = (id) => document.getElementById(id);
 
 let popAnchor = null;
+let popAnchorIs = ''; // how to find the anchor again after its list or bar was redrawn
+let shownPop = null;
 let menuStack = [];
 let menuAnchor = null;
 let onCloseExtra = null;
@@ -16,6 +18,14 @@ let toastStartedAt = 0;
 
 export function initPopoverUi({ onClose = null } = {}) {
   onCloseExtra = onClose;
+  // The anchor moves with the window and the keyboard. A hidden one has nothing left to open from.
+  window.addEventListener('resize', () => {
+    if (!shownPop) return;
+    popAnchor = liveAnchor(popAnchor, popAnchorIs);
+    if (!popAnchor?.isConnected) keepOnScreen(shownPop);
+    else if (popAnchor.getClientRects().length) positionPop(shownPop, popAnchor);
+    else closePops();
+  });
   const t = $('toast');
   if (t) {
     t.addEventListener('pointerenter', pauseToast);
@@ -92,6 +102,31 @@ export function toast(text, opts = {}) {
 
 /* ---------------- Popover positioning ---------------- */
 
+const ANCHOR_KEYS = ['widgetId', 'slot', 'action', 'id', 'project', 'itemPath'];
+
+/** A selector for the button itself or, once its list or bar has been redrawn, for its successor. */
+export function anchorSelector(node) {
+  if (!node) return '';
+  if (node.id) return `#${CSS.escape(node.id)}`;
+  const keys = ANCHOR_KEYS.filter((k) => node.dataset?.[k]);
+  if (!keys.length) return '';
+  const menu = node.getAttribute('aria-haspopup');
+  return node.tagName.toLowerCase() + (menu ? `[aria-haspopup="${menu}"]` : '')
+    + keys.map((k) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(node.dataset[k])}"]`).join('');
+}
+
+/** `node` while it is on the page, else the button drawn in its place (or `node` when there is none). */
+export function liveAnchor(node, selector = anchorSelector(node)) {
+  return node?.isConnected ? node : (selector && document.querySelector(selector)) || node;
+}
+
+/** The anchor is gone for good, the layer is still in use: it only has to stay inside the window. */
+function keepOnScreen(pop) {
+  const r = pop.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - r.width - 8))}px`;
+  pop.style.top = `${Math.max(8, Math.min(r.top, window.innerHeight - r.height - 8))}px`;
+}
+
 export function positionPop(pop, anchor) {
   if (!pop || !anchor) return;
   const r = anchor.getBoundingClientRect();
@@ -113,12 +148,14 @@ export function positionPop(pop, anchor) {
 
 export function openPop(pop, anchor) {
   closePops();
-  popAnchor = anchor;
+  popAnchorIs = anchorSelector(anchor);
+  popAnchor = liveAnchor(anchor, popAnchorIs);
+  shownPop = pop;
   pop.hidden = false;
   const scrim = $('pop-scrim');
   if (scrim) scrim.hidden = false;
-  anchor?.setAttribute('aria-expanded', 'true');
-  positionPop(pop, anchor);
+  popAnchor?.setAttribute('aria-expanded', 'true');
+  positionPop(pop, popAnchor);
 }
 
 export function closePops(restoreFocus = false) {
@@ -131,11 +168,13 @@ export function closePops(restoreFocus = false) {
   onCloseExtra?.();
   const scrim = $('pop-scrim');
   if (scrim) scrim.hidden = true;
+  popAnchor = liveAnchor(popAnchor, popAnchorIs);
   if (popAnchor) {
     popAnchor.setAttribute('aria-expanded', 'false');
     if (restoreFocus && popAnchor.isConnected) popAnchor.focus();
   }
   popAnchor = null;
+  shownPop = null;
 }
 
 /* ---------------- Rich Menu with native in-place Submenu ---------------- */
@@ -154,7 +193,7 @@ function renderMenuFrame(frame) {
         e.stopPropagation();
         menuStack.pop();
         renderMenuFrame(menuStack[menuStack.length - 1]);
-        positionPop(menuPop, menuAnchor);
+        positionPop(menuPop, liveAnchor(menuAnchor));
         menuPop.querySelector('.menu-item')?.focus();
       });
       head.append(back);
@@ -188,7 +227,7 @@ function renderMenuFrame(frame) {
         const sub = typeof item.submenu === 'function' ? item.submenu() : item.submenu;
         menuStack.push({ title: sub.title || item.label, backLabel: sub.backLabel || '返回', items: sub.items || [] });
         renderMenuFrame(menuStack[menuStack.length - 1]);
-        positionPop(menuPop, menuAnchor);
+        positionPop(menuPop, liveAnchor(menuAnchor));
         menuPop.querySelector('.menu-item')?.focus();
         return;
       }
@@ -217,7 +256,7 @@ export function handleMenuBackKey(e) {
     e.stopPropagation();
     menuStack.pop();
     renderMenuFrame(menuStack[menuStack.length - 1]);
-    positionPop(menuPop, menuAnchor);
+    positionPop(menuPop, liveAnchor(menuAnchor));
     menuPop.querySelector('.menu-item')?.focus();
     return true;
   }

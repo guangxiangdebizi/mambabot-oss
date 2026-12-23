@@ -440,7 +440,7 @@ function renderCardsTab(body) {
     const barBox = el('div', 'mem-budget-bar');
     const txt = inj.text
       ? `记忆注入：${inj.injectedCards.length} 张 · ${inj.charCount}/${inj.maxChars} 字（约 ${inj.estTokens} tok）${warn}`
-      : '记忆注入已关闭（仅按需检索）';
+      : autoInjOn ? '自动注入已开，还没有可注入的记忆' : '记忆注入已关闭（仅按需检索）';
     barBox.append(el('span', '', txt));
     body.append(barBox);
   }

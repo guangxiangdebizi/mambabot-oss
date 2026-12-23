@@ -22,6 +22,9 @@ import {
   exportMarkdown, initExtras, invalidateCommands, notify, openSettings, openShare, openStatus, openTasks, openUsage,
 } from './extras.js';
 import { initResizers } from './resize.js';
+import { fitText, keepEnd, measureRoomAbove } from './geometry.js';
+import { isHeld, keepBlock, setChildren } from './redraw.js';
+import { guardUnsaved } from './unsaved.js';
 import './viewport.js'; // starts itself: puts the page back after the on-screen keyboard closes
 import { LatestRequest, mergeWindow } from './conversation-load.js';
 import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
@@ -31,7 +34,7 @@ import { createAttachments } from './attachments.js';
 import { initDownloads } from './download.js';
 import { initQuote, quoteLines } from './quote.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
-import { Drafts } from './drafts.js';
+import { Drafts, joinTexts } from './drafts.js';
 import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, openCenter, refreshCenter } from './center.js';
@@ -143,7 +146,8 @@ const state = {
 };
 const MSG_PAGE = 30;
 // Each chat has its own composer: unsent text, uploaded attachments and 补充/提问 mode stay with it.
-const drafts = new Drafts('aw.drafts', { onExternalChange: () => { if (authed) { loadComposer(); updateChrome(); } } });
+// Another tab's typing concerns this composer only when it was in the same chat.
+const drafts = new Drafts('aw.drafts', { onExternalChange: (keys) => { if (authed && keys.has(composerKey())) loadComposer(); } });
 
 const store = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -736,6 +740,8 @@ function scheduleMessageRender(msg) {
   rafPending = requestAnimationFrame(() => {
     rafPending = null;
     lastStreamRender = performance.now();
+    const tail = liveText.parts.at(-1);
+    if (isHeld(tail?.node) && tail.text !== msg.parts[liveText.parts.length - 1]?.text) { scheduleMessageRender(msg); return; }
     const node = ui.messages.querySelector(`[data-id="${msg.id}"]`);
     if (node) fillMessage(node, msg);
     else renderMessages();
@@ -944,8 +950,9 @@ function loadComposer() {
 /** A failed send whose chat is no longer shown: its text goes back to that chat's draft. */
 function stashDraft(conv, text, attachments = []) {
   const key = draftKey(conv);
-  if (drafts.get(key)) { for (const a of attachments) if (a.url) URL.revokeObjectURL(a.url); return; }
-  drafts.set(key, text, attachments.length ? { attachments, askMode: 'add' } : null);
+  const d = drafts.get(key); // written since: both are kept
+  const files = [...attachments, ...(d?.attachments || [])];
+  drafts.set(key, joinTexts(text, d?.text), files.length ? { attachments: files, askMode: d?.askMode || 'add' } : null);
 }
 
 function renderMessages() {
@@ -1030,7 +1037,7 @@ function renderMessages() {
     fillMessage(node, msg);
     box.append(node);
   }
-  if (focusKey) box.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
+  if (focusKey) box.querySelector(`[data-focus-key="${focusKey}"]`)?.focus({ preventScroll: true });
 }
 
 /** Renders one more page above, keeping what the reader is looking at in place. */
@@ -1081,10 +1088,9 @@ function emptyState(title, hint) {
 
 function fillMessage(node, msg) {
   const focusKey = node.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-  node.replaceChildren();
-  node.append(el('h2', 'sr-only', msg.role === 'user' ? '你说' : '助理回复'));
-  if (msg.role === 'user') fillUser(node, msg);
-  else fillAssistant(node, msg);
+  const kids = [el('h2', 'sr-only', msg.role === 'user' ? '你说' : '助理回复')];
+  if (msg.role === 'user') { node.replaceChildren(...kids); fillUser(node, msg); }
+  else { fillAssistant({ append: (...n) => kids.push(...n) }, msg); setChildren(node, kids); }
   if (focusKey) node.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
 }
 
@@ -1215,7 +1221,9 @@ function fillUser(node, msg) {
     node.append(box);
   }
   if (state.editing === msg.id) {
-    node.append(editBox(msg));
+    // One box per edit: the chat is redrawn under it (older messages, a reload), the text stays.
+    if (editing.id !== msg.id || !editing.box) editing = { id: msg.id, box: editBox(msg) };
+    node.append(editing.box);
     return;
   }
   const text = textOf(msg);
@@ -1250,13 +1258,14 @@ function fillUser(node, msg) {
   node.append(actions);
 }
 
+let editing = { id: null, box: null };
 function editBox(msg) {
   const box = el('div', 'edit-box');
   const ta = el('textarea');
   ta.value = textOf(msg);
   ta.setAttribute('aria-label', '编辑消息');
   ta.dataset.focusKey = `${msg.id}-editing`;
-  const resize = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight, window.innerHeight * 0.5)}px`; };
+  const resize = fitText(ta);
   ta.addEventListener('input', resize);
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { state.editing = null; render(); }
@@ -1325,8 +1334,9 @@ function sendCommand(text) {
   send();
 }
 
-// The streaming reply's text parts as built last time: only the part still growing is rebuilt.
-const liveText = { msgId: null, media: null, parts: [] };
+// The streaming reply's parts as built last time: only the one still growing is rebuilt.
+const liveText = { msgId: null, media: null, parts: [], tools: new Map(), body: null };
+const resetLive = (msg) => Object.assign(liveText, { msgId: msg.id, media: msg.media, parts: [], tools: new Map(), body: el('div', 'msg-body') });
 
 /** One text part of a reply as Markdown (reused while a reply streams and the text is the same). */
 function textNode(msg, i, text, mdOpts, live) {
@@ -1340,7 +1350,6 @@ function textNode(msg, i, text, mdOpts, live) {
     if (liveText.msgId === msg.id) liveText.msgId = null;
     return build();
   }
-  if (liveText.msgId !== msg.id || liveText.media !== msg.media) Object.assign(liveText, { msgId: msg.id, media: msg.media, parts: [] });
   const hit = liveText.parts[i];
   if (hit?.text === text) return hit.node;
   const node = build();
@@ -1349,15 +1358,18 @@ function textNode(msg, i, text, mdOpts, live) {
 }
 
 function fillAssistant(node, msg) {
-  const body = el('div', 'msg-body');
+  const live = msg.status === 'running' || msg.status === 'stopping';
+  if (live && (liveText.msgId !== msg.id || liveText.media !== msg.media)) resetLive(msg);
+  const list = [];
+  const body = { append: (...n) => list.push(...n) };
   const mdOpts = replyMarkdownOptions(msg);
   let tools = [];
   const flushTools = (running) => {
     if (!tools.length) return;
-    body.append(activityBlock(tools, running, msg.id));
+    const [group, build] = [tools, () => activityBlock(group, running, msg.id)];
+    body.append(live ? keepBlock(liveText.tools, group, running, build) : build());
     tools = [];
   };
-  const live = msg.status === 'running' || msg.status === 'stopping';
   msg.parts.forEach((part, i) => {
     if (part.type === 'tool' && isQuietTool(part.name)) return;
     if (part.type === 'tool' && isHelpTool(part.name)) {
@@ -1400,7 +1412,9 @@ function fillAssistant(node, msg) {
   }
   const msgRt = runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime());
   for (const q of msg.queued || []) body.append(followupView(q, { queued: true, msg, rt: msgRt, attachmentView }));
-  node.append(body);
+  const box = live ? liveText.body : el('div', 'msg-body');
+  setChildren(box, list);
+  node.append(box);
 
   const status = renderStatus(msg);
   if (status) node.append(status);
@@ -1543,7 +1557,8 @@ function activityBlock(tools, running, messageId) {
         retry.type = 'button'; retry.addEventListener('click', populate); content.append(retry);
       } finally { loading = false; }
     };
-    details.addEventListener('toggle', populate);
+    if (openDetails.has(t.id)) { details.open = true; populate(); }
+    details.addEventListener('toggle', () => { openDetails[details.open ? 'add' : 'delete'](t.id); populate(); });
     li.append(details);
     if (isShellTool(t.name)) {
       const open = el('button', 'link-btn tool-open', '在终端面板查看');
@@ -1563,6 +1578,7 @@ function activityBlock(tools, running, messageId) {
   return det;
 }
 const openActivities = new Set();
+const openDetails = new Set(); // 查看详情, by tool id
 
 function renderApproval(part, msg) {
   const box = el('div', `approval approval-${part.state}`);
@@ -1672,14 +1688,10 @@ function afterStart(res) {
 
 const localId = () => `local-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-/** Puts the text back into an empty composer after a failed send (never over newer typing). */
+/** Puts the text and files of a failed send back into the composer. */
 function restoreComposer(text, attachments = []) {
-  if (ui.input.value.trim() || state.attachments.length) {
-    for (const a of attachments) if (a.url) URL.revokeObjectURL(a.url);
-    return false;
-  }
-  ui.input.value = text;
-  state.attachments = attachments;
+  ui.input.value = joinTexts(text, ui.input.value); // what was typed since stays, below it
+  state.attachments = [...attachments, ...state.attachments];
   renderAttachments();
   autosize();
   return true;
@@ -1854,29 +1866,33 @@ function bringBtw(b) {
 async function submitEdit(msg, value) {
   const text = value.trim();
   if (!text && !msg.attachments?.length) return;
-  if (isLive()) return;
+  await startTurn(`/api/conversations/${state.conv.id}/messages`, {
+    text, parentId: msg.parentId, attachments: (msg.attachments || []).map((a) => a.id), ...selBody(),
+  }, () => { state.editing = null; });
+}
+
+/** Starts a reply outside the composer: once however often it is tapped, and only in its own chat. */
+async function startTurn(path, body, before) {
+  const conv = state.conv;
+  if (isLive() || state.sending) return;
+  state.sending = true;
+  updateChrome();
   try {
-    const res = await deliver(`/api/conversations/${state.conv.id}/messages`, {
-      text, parentId: msg.parentId, attachments: (msg.attachments || []).map((a) => a.id), ...selBody(),
-    });
-    state.editing = null;
-    state.conv.messages.push(res.userMessage, res.assistantMessage);
+    const res = await deliver(path, body);
+    if (state.conv !== conv) { refreshList(); return; } // it runs there; that chat loads it when opened
+    before?.();
+    conv.messages.push(...[res.userMessage, res.assistantMessage].filter(Boolean));
     afterStart(res);
   } catch (err) {
     if (err.status !== 401) toast(err.message);
+  } finally {
+    state.sending = false;
+    updateChrome();
   }
 }
 
 async function regenerate(assistantId) {
-  if (isLive()) return;
-  const msg = byId().get(assistantId);
-  try {
-    const res = await deliver(`/api/conversations/${state.conv.id}/regenerate`, { userMessageId: msg.parentId, ...selBody() });
-    state.conv.messages.push(res.assistantMessage);
-    afterStart(res);
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
-  }
+  await startTurn(`/api/conversations/${state.conv.id}/regenerate`, { userMessageId: byId().get(assistantId).parentId, ...selBody() });
 }
 
 const steerCtrl = createSteerController({
@@ -1884,7 +1900,7 @@ const steerCtrl = createSteerController({
   closeStream, reloadCurrent, restoreComposer, renderAttachments, autosize, updateChrome, drafts, draftKey,
 });
 const chatActions = createChatActions({
-  state, ui, api, toast, confirmDialog, openMenu, deliver, afterStart,
+  state, ui, api, toast, confirmDialog, openMenu, startTurn,
   openConversation, reloadCurrent, refreshList, renderList, render,
   byId, isLive, addFiles: (f) => addFiles(f), updateContextMeter: setContextMeter,
 });
@@ -1918,7 +1934,7 @@ async function copyText(text, button) {
 /* ================= attachments ================= */
 
 const attachments = createAttachments({
-  state, list: ui.attachList, input: ui.input, api, toast, changed: () => updateChrome(), loggedOut: () => showLogin(),
+  state, list: ui.attachList, input: ui.input, api, toast, changed: () => { updateChrome(); saveComposer(); }, loggedOut: () => showLogin(),
   kept: (a) => state.attachments.includes(a) || drafts.allExtras().some((d) => d.attachments?.includes(a)),
 });
 function renderAttachments() { attachments.render(); }
@@ -1944,11 +1960,8 @@ function toggleSidebar() {
   (collapsed ? ui.menu : ui.sbCollapse).focus();
 }
 
-function autosize() {
-  ui.input.style.height = 'auto';
-  ui.input.style.height = `${Math.min(ui.input.scrollHeight, window.innerHeight * 0.4)}px`;
-  updateChrome();
-}
+const fitInput = fitText(ui.input);
+function autosize() { fitInput(); updateChrome(); }
 
 function newChat(projectId = null) {
   startDraft(projectId);
@@ -1959,6 +1972,7 @@ function newChat(projectId = null) {
 
 hydrateIcons();
 applyTheme(getTheme());
+guardUnsaved(document, confirmDialog);
 
 initLogin({ api, onSignedIn: showApp });
 
@@ -2276,7 +2290,7 @@ ui.messages.addEventListener('click', (e) => {
     loadFullText(byId().get(id)).then((msg) => copyText(textOf(msg), btn))
       .catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
   }
-  else if (action === 'edit') { state.editing = id; render(); }
+  else if (action === 'edit') { state.editing = id; editing = { id: null, box: null }; render(); }
   else if (action === 'regenerate') regenerate(id);
   else if (action === 'regen-menu') chatActions.openRegenerateMenu(btn, id, regenerate);
   else if (action === 'fork-msg') chatActions.forkConversation(state.conv?.id, id);
@@ -2336,6 +2350,8 @@ ui.scroller.addEventListener('scroll', () => {
   else if (d > 400) ui.jump.hidden = false;
 }, { passive: true });
 ui.jump.addEventListener('click', () => scrollToBottom(true));
+keepEnd(ui.scroller, () => state.stick && !state.editing, () => scrollToBottom());
+measureRoomAbove(ui.composer.parentElement, ui.scroller);
 
 bindModelPickerEvents({ openModelPop, closePops, positionPop, narrow, onModelsRefreshed: invalidateCommands });
 ui.popScrim.addEventListener('click', () => closePops());
@@ -2351,9 +2367,6 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); newChat(); }
 });
 narrow.addEventListener('change', () => { setDrawer(false); closePops(); });
-window.addEventListener('resize', () => {
-  if (!narrow.matches && !ui.modelPop.hidden) positionPop(ui.modelPop, ui.modelBtn);
-});
 window.addEventListener('hashchange', () => {
   const id = location.hash.slice(1);
   if (id && id !== state.conv?.id) openConversation(id);
