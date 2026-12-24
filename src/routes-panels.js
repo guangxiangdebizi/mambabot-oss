@@ -7,7 +7,7 @@ import { MAX_UPLOAD } from './uploads.js';
 import { RfbFilter } from './browser.js';
 import { acceptUpgrade, bridge, rejectUpgrade } from './ws.js';
 import { describeCron, nextRun, parseCron } from './schedule.js';
-import { DEFAULT_ROOT, FileError } from './projects.js';
+import { DEFAULT_ROOT, FileError, projectRef } from './projects.js';
 import { createProjectWithRemote } from './projects-mcp.js';
 import { buildPreview, previewPart, sendFile, typeOf } from './preview.js';
 import { displayPath } from './machines.js';
@@ -22,7 +22,7 @@ export function createPanelRoutes({
   uploads, hostFiles, remoteImages, cwdOf, events = null,
 }) {
   const tasksPayload = (projectId) => ({
-    tasks: scheduler.list(projectId), projects: projects.list().map(({ id, name }) => ({ id, name })),
+    tasks: scheduler.list(projectId), projects: projects.list().map(projectRef),
     timezone: serverZone, utcOffsetMinutes: -new Date().getTimezoneOffset(), now: new Date().toISOString(),
   });
 
@@ -119,7 +119,10 @@ export function createPanelRoutes({
   };
 
   const projectView = (p, stats = projectStats()) => {
-    const view = { ...p, conversations: 0, running: false, ...stats.get(p.id) };
+    const view = {
+      ...p, conversations: 0, running: false, ...stats.get(p.id),
+      activeTasks: scheduler.tasks.filter((t) => t.enabled && t.projectId === p.id).length,
+    };
     if (p.remote) {
       const m = machines.get(p.remote.machineId);
       const mv = m ? machines.view(m) : null;
@@ -177,9 +180,9 @@ export function createPanelRoutes({
     const [, key, action] = pm;
     if (!action && method === 'PATCH') {
       const body = await readBody(req);
-      const pinned = body.pinned === undefined ? undefined : Boolean(body.pinned);
+      const flag = (v) => (v === undefined ? undefined : Boolean(v));
       return wrap(async () => {
-        await projects.update(key, { name: body.name, pinned });
+        await projects.update(key, { name: body.name, pinned: flag(body.pinned), archived: flag(body.archived) });
         events?.emit('projects', { action: 'update', projectId: key });
         return sendJson(res, 200, projectsPayload());
       });

@@ -8,7 +8,7 @@ export const PROJECT_TOOLS = [
   REMOTE_JOB_TOOL,
   {
     name: 'list_projects',
-    description: '列出 MambaBot 左侧栏中已注册的工作空间（项目），包含 id、名称、目录、置顶状态、对话数量与远程机器信息，同时返回当前对话所属工作空间 currentProjectId 与可用远程机器列表。',
+    description: '列出 MambaBot 左侧栏中已注册的工作空间（项目），包含 id、名称、目录、置顶状态、是否已归档（archived，已从侧栏收起，不要主动往里面安排新工作）、对话数量与远程机器信息，同时返回当前对话所属工作空间 currentProjectId 与可用远程机器列表。',
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -34,13 +34,14 @@ export const PROJECT_TOOLS = [
   },
   {
     name: 'update_project',
-    description: '重命名或置顶/取消置顶已有工作空间（项目），并实时推送刷新侧栏。',
+    description: '重命名、置顶/取消置顶、归档/取消归档已有工作空间（项目），并实时推送刷新侧栏。归档后项目不再出现在侧栏，目录、对话都保留，里面开着的定时任务仍会运行（需要停就另用 update_scheduled_task）。',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', description: '工作空间 ID（来自 list_projects）' },
         name: { type: 'string', description: '可选：新的工作空间名称（1–60 个字）' },
         pinned: { type: 'boolean', description: '可选：true 置顶，false 取消置顶' },
+        archived: { type: 'boolean', description: '可选：true 归档（从侧栏收起），false 取消归档' },
       },
       required: ['id'],
       additionalProperties: false,
@@ -84,6 +85,7 @@ function buildView(project, { machines, stats }) {
     name: project.name,
     dir: project.dir,
     pinned: Boolean(project.pinned),
+    archived: Boolean(project.archived),
     createdAt: project.createdAt,
     conversations: stats?.get(project.id)?.conversations || 0,
     running: Boolean(stats?.get(project.id)?.running),
@@ -156,15 +158,16 @@ export async function projectToolCall(ctx, name, args = {}, runId = null) {
   if (name === 'update_project') {
     const id = String(args.id || '').trim();
     if (!id) throw new FileError(400, '缺少工作空间 id');
-    if (args.name === undefined && args.pinned === undefined) {
-      throw new FileError(400, '请至少提供 name 或 pinned');
+    if (args.name === undefined && args.pinned === undefined && args.archived === undefined) {
+      throw new FileError(400, '请至少提供 name、pinned 或 archived');
     }
-    if (args.pinned !== undefined && typeof args.pinned !== 'boolean') {
-      throw new FileError(400, 'pinned 必须是布尔值');
+    for (const key of ['pinned', 'archived']) {
+      if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new FileError(400, `${key} 必须是布尔值`);
     }
     const project = await projects.update(id, {
       ...(args.name !== undefined ? { name: args.name } : {}),
       ...(args.pinned !== undefined ? { pinned: args.pinned } : {}),
+      ...(args.archived !== undefined ? { archived: args.archived } : {}),
     });
     onChange?.('update', project);
     const stats = collectStats();

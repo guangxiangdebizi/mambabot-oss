@@ -29,6 +29,9 @@ export function projectName(raw) {
   return name;
 }
 
+/** What lists of projects to choose from need: the archived ones are marked. */
+export const projectRef = ({ id, name, archived }) => ({ id, name, ...(archived ? { archived: true } : {}) });
+
 function dirSlug(name) {
   const slug = name.replace(/[/\\:*?"<>|\0]/g, '-').replace(/^\.+/, '').trim();
   return slug || 'project';
@@ -133,14 +136,20 @@ export class ProjectStore {
     }
   }
 
-  /** Name and/or pinned state; fields left out stay as they are. */
-  async update(id, { name, pinned } = {}) {
+  /**
+   * Name, pinned and/or archived state; fields left out stay as they are. Archiving only takes the
+   * project out of the sidebar: its directory, chats, tasks and pinned state stay for its return.
+   */
+  async update(id, { name, pinned, archived } = {}) {
     return this.serialize(async () => {
       const project = this.get(id);
       if (!project) throw new FileError(404, '项目不存在');
       if (name !== undefined) project.name = projectName(name);
       if (pinned !== undefined) {
         if (pinned) project.pinned = true; else delete project.pinned;
+      }
+      if (archived !== undefined) {
+        if (archived) project.archived = true; else delete project.archived;
       }
       await this.save();
       return project;

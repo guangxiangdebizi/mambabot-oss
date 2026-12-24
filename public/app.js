@@ -11,7 +11,7 @@ import {
   findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
 } from './machines.js';
 import {
-  currentProject, findConv, initSidebar, refreshList, renderList, saveOpenProjects, setChatPinned,
+  currentProject, findConv, findProject, initSidebar, refreshList, renderList, saveOpenProjects, setChatPinned,
 } from './sidebar.js';
 import { isDataImage, mdImage, remoteImageUrl } from './reader.js';
 import { highlight } from './highlight.js';
@@ -516,7 +516,7 @@ function startDraft(projectId = null) {
   state.run = null;
   state.editing = null;
   state.draftSel = null;
-  state.draftProject = projectId;
+  state.draftProject = findProject(projectId)?.archived ? null : projectId; // a new chat there would not be listed
   state.renderCount = MSG_PAGE;
   loadComposer();
   history.replaceState(null, '', location.pathname);

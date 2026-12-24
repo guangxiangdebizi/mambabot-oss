@@ -1,5 +1,5 @@
 // Writable Project File Operations, Inline Text/Code Editor, Directory Search/Grep & Drag-Upload.
-// Plugs cleanly into public/files.js without bloating it past the 600-line architectural ratchet.
+// Plugs into public/files.js.
 // The same operations work on a folder of a remote machine once the owner allows writing there.
 import { icon } from './icons.js';
 import { el } from './dom.js';

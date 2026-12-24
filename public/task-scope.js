@@ -10,7 +10,10 @@ export function scopeSelect(projects, selected, { filter = false } = {}) {
   select.setAttribute('aria-label', filter ? '筛选工作空间' : '任务归属');
   if (filter) select.add(new Option('全部任务', ALL_TASKS));
   select.add(new Option(filter ? '仅全局' : '全局 · 默认工作目录', ''));
-  for (const { id, name } of projects) select.add(new Option(`工作空间 · ${name}`, id));
+  // An archived project is offered only while it is the one chosen.
+  for (const { id, name, archived } of projects) {
+    if (!archived || id === selected) select.add(new Option(`工作空间 · ${name}${archived ? '（已归档）' : ''}`, id));
+  }
   select.value = selected || '';
   if (select.selectedIndex < 0) {
     const stale = new Option('工作空间已失效，请重选', selected);

@@ -23,7 +23,7 @@ import { MediaMcp } from './media.js';
 import { fetchRunFile } from './remote-show-file.js';
 import { TaskMcp, TaskScheduler } from './schedule.js';
 import { ShareStore, TOKEN_RE } from './shares.js';
-import { ProjectStore } from './projects.js';
+import { ProjectStore, projectRef } from './projects.js';
 import { TerminalManager } from './terminal.js';
 import { HostFiles } from './hostfiles.js';
 import { RemoteImages } from './remote.js';
@@ -139,7 +139,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     info: (runId) => ({
       timezone: serverTimeZone(),
       currentProjectId: [...runs.active.values()].find((r) => r.id === runId)?.conv?.projectId || null,
-      projects: projects.list().map(({ id, name }) => ({ id, name })),
+      projects: projects.list().map(projectRef),
       defaults: rt.defaultSel(rt.provider()),
       models: catalog.modelsFor().map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       defaultRuntime: idOfRuntime(rt.defaultRuntime()),

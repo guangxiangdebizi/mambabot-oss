@@ -2,6 +2,7 @@ import { el } from './dom.js';
 import { getLifecycle, getUiConfig } from './ui-prefs.js';
 import { extensionCatalog } from './extensions-share.js';
 import { takeSource } from './extension-source.js';
+import { activeProjects } from './sidebar-archive.js';
 
 const kind = { mcp: 'MCP', skill: '技能', rule: '规则' };
 
@@ -42,7 +43,7 @@ export function extensionsSection(section, h) {
   const runtimes = h.runtimes?.() || [];
   const runtime = selector('运行服务与电脑', runtimes.map(rt => [rt.id, rt.name]), source?.runtime ||
     h.currentRuntime?.()?.id || h.defaultRuntime?.() || runtimes[0]?.id || '');
-  const project = selector('工作空间', [['', '无工作空间'], ...(h.projects?.() || []).map(p => [p.id, p.name])],
+  const project = selector('工作空间', [['', '无工作空间'], ...activeProjects(h.projects?.()).map(p => [p.id, p.name])],
     source ? source.projectId || '' : h.currentProject?.()?.id || '');
   const search = el('input');
   search.type = 'search';

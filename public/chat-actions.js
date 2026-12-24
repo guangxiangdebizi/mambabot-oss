@@ -8,6 +8,7 @@
 // - Live multi-tab / multi-device SSE conversation list & active state sync
 
 import { longPasteLimit, pastedFile } from './long-paste.js';
+import { activeProjects } from './sidebar-archive.js';
 
 export function createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, startTurn,
@@ -59,7 +60,7 @@ export function createChatActions({
         icon: 'x', label: '移出项目（放入普通对话）',
         run: () => patchProject(convId, null),
       }] : []),
-      ...(state.projects || []).filter((p) => p.id !== currentProjectId).map((p) => ({
+      ...activeProjects(state.projects).filter((p) => p.id !== currentProjectId).map((p) => ({
         icon: p.remote ? 'monitor' : 'folder',
         label: `移入「${p.name}」`,
         run: () => patchProject(convId, p.id),

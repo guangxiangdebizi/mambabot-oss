@@ -10,6 +10,8 @@ import { titleLine } from './sidebar-title.js';
 import { makeSortable } from './sortable.js';
 import { getUiConfig } from './ui-prefs.js';
 import { createProjectFoldStore, selectVisibleProjectChats, selectVisibleProjects } from './sidebar-collapse.js';
+import { activeProjects, archivedProjects, outsideArchive } from './sidebar-archive.js';
+import { createProjectMenu } from './sidebar-project-menu.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -35,6 +37,7 @@ let hooks = {};
 let sorter = null;
 let renderLater = false; // a re-render asked for during a drag, done when it ends
 let foldStore = null;
+let projectMenu = null;
 
 const LIST_PAGE = 40;
 // Without a search or filter the main list holds ungrouped active chats; projects list their own.
@@ -48,7 +51,8 @@ const listQuery = (extra) => {
   if (extra.before) p.set('before', extra.before);
   return `/api/conversations?${p}`;
 };
-const projectChats = (id) => api(`/api/conversations?project=${encodeURIComponent(id)}&pinned=0`).then((d) => d.conversations);
+// Pinned chats have their own section, except those of an archived project: they are listed in it.
+const projectChats = (p) => api(`/api/conversations?project=${encodeURIComponent(p.id)}${p.archived ? '' : '&pinned=0'}`).then((d) => d.conversations);
 
 export function findConv(id) {
   return state.conversations.find((c) => c.id === id) || (state.pinnedConvs || []).find((c) => c.id === id)
@@ -65,7 +69,7 @@ export async function refreshList() {
     const limit = Math.min(200, Math.max(LIST_PAGE, state.conversations.length));
     const [data, proj, pins] = await Promise.all([api(listQuery({ limit })), api('/api/projects'), api('/api/conversations?pinned=1')]);
     const open = state.query.trim() ? [] : proj.projects.filter((p) => state.openProjects.has(p.id));
-    const lists = await Promise.all(open.map(async (p) => [p.id, await projectChats(p.id)]));
+    const lists = await Promise.all(open.map(async (p) => [p.id, await projectChats(p)]));
     if (seq !== state.listSeq) return;
     state.conversations = data.conversations;
     state.pinnedConvs = pins.conversations;
@@ -134,7 +138,7 @@ function pinBadge() {
 /** Pinned chats above the others, in the owner's order (drag to reorder). */
 function pinnedSection() {
   // `pinned` is checked here too: a server without pinning ignores ?pinned=1 and lists every chat.
-  const chats = (state.pinnedConvs || []).filter((c) => c.pinned);
+  const chats = outsideArchive((state.pinnedConvs || []).filter((c) => c.pinned), state.projects);
   const box = el('div', `pin-section${chats.length ? '' : ' pin-section-empty'}`);
   const ul = el('ul', 'conv-list pin-list');
   ul.dataset.sortGroup = 'chats';
@@ -150,7 +154,7 @@ function pinnedSection() {
   return [box];
 }
 
-function convRow(c) {
+function convRow(c, { inProject = false } = {}) {
   const li = el('li', `conv-li${state.conv?.id === c.id ? ' current' : ''}`);
   if (batchMode) {
     const chk = el('input', 'conv-chk');
@@ -168,7 +172,7 @@ function convRow(c) {
   const label = el('span', 'conv-text');
   label.append(titleLine(c.title || '新对话'));
   // Searching, filtered, or in the pinned section, a chat names its project.
-  const project = (state.query.trim() || state.listFilter || c.pinned) && findProject(c.projectId);
+  const project = !inProject && (state.query.trim() || state.listFilter || c.pinned) && findProject(c.projectId);
   if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
   btn.append(label);
   if (c.pinned) btn.append(pinBadge());
@@ -197,19 +201,24 @@ function convRow(c) {
   return li;
 }
 
-function projectSection() {
+/** The projects in use, or (in the archive view) the archived ones: no new chats, no sorting. */
+function projectSection({ archived = false } = {}) {
+  const projects = archived ? archivedProjects(state.projects) : activeProjects(state.projects);
+  const heading = archived ? '已归档的项目' : '项目';
   const box = el('section', 'proj-section');
-  box.setAttribute('aria-label', '项目');
+  box.setAttribute('aria-label', heading);
   const head = el('div', 'proj-head');
-  head.append(el('h2', 'conv-group-title', '项目'));
-  const add = iconButton('folder-plus', '新建项目', 'icon-btn proj-add');
-  add.dataset.action = 'new-project';
-  head.append(add);
+  head.append(el('h2', 'conv-group-title', heading));
+  if (!archived) {
+    const add = iconButton('folder-plus', '新建项目', 'icon-btn proj-add');
+    add.dataset.action = 'new-project';
+    head.append(add);
+  }
   box.append(head);
   // Pinned projects first, each group in its own list: dragging reorders within a group.
   const pinned = el('ul', 'conv-list proj-list proj-pinned');
   const ul = el('ul', 'conv-list proj-list');
-  if (!state.projects.length) {
+  if (!projects.length) {
     const li = el('li', 'conv-li');
     const b = el('button', 'conv-item proj-empty');
     b.type = 'button';
@@ -218,15 +227,15 @@ function projectSection() {
     li.append(b);
     ul.append(li);
   }
-  const shown = selectVisibleProjects(state.projects, {
-    expanded: Boolean(foldStore?.isExpanded(PROJECT_LIST_KEY)),
+  const shown = selectVisibleProjects(projects, {
+    expanded: archived || Boolean(foldStore?.isExpanded(PROJECT_LIST_KEY)),
     openIds: state.openProjects,
     currentId: state.conv ? state.conv.projectId : state.draftProject,
   });
   for (const p of shown.visible) {
     const open = state.openProjects.has(p.id);
     const li = el('li', 'proj-li');
-    li.dataset.sortId = p.id;
+    if (!archived) li.dataset.sortId = p.id;
     const row = el('div', `conv-li${!state.conv && state.draftProject === p.id ? ' current' : ''}`);
     const btn = el('button', 'conv-item proj-item');
     btn.type = 'button';
@@ -248,16 +257,20 @@ function projectSection() {
     li.append(row);
     if (open) {
       const sub = el('ul', 'conv-list proj-chats');
-      const nb = el('button', 'conv-item proj-new');
-      nb.type = 'button';
-      nb.dataset.project = p.id;
-      nb.append(icon('compose', 16), el('span', 'conv-text', '新对话'));
-      const nli = el('li', 'conv-li');
-      nli.append(nb);
-      sub.append(nli);
+      if (!archived) {
+        const nb = el('button', 'conv-item proj-new');
+        nb.type = 'button';
+        nb.dataset.project = p.id;
+        nb.append(icon('compose', 16), el('span', 'conv-text', '新对话'));
+        const nli = el('li', 'conv-li');
+        nli.append(nb);
+        sub.append(nli);
+      }
       const chats = state.projectConvs.get(p.id);
       if (!chats) {
         sub.append(el('li', 'conv-empty', '加载中…'));
+      } else if (archived && !chats.length) {
+        sub.append(el('li', 'conv-empty', '没有对话'));
       } else {
         const limit = getUiConfig().sidebar?.projectChatLimit ?? 5;
         const { visible, hiddenCount, expandable, expanded } = selectVisibleProjectChats(chats, {
@@ -266,7 +279,7 @@ function projectSection() {
           activeConvId: state.conv?.id || null,
           selectedIds: batchMode ? selectedIds : null,
         });
-        for (const c of visible) sub.append(convRow(c));
+        for (const c of visible) sub.append(convRow(c, { inProject: true }));
         if (expandable) {
           const fli = el('li', 'proj-fold-li');
           const fb = el('button', 'proj-fold-toggle');
@@ -283,11 +296,11 @@ function projectSection() {
       }
       li.append(sub);
     }
-    (p.pinned ? pinned : ul).append(li);
+    (p.pinned && !archived ? pinned : ul).append(li);
   }
   if (pinned.children.length) box.append(pinned);
   box.append(ul);
-  if (shown.expandable) {
+  if (shown.expandable && !archived) {
     const all = el('button', 'proj-fold-toggle proj-list-fold');
     all.type = 'button';
     all.dataset.project = PROJECT_LIST_KEY;
@@ -305,7 +318,7 @@ function renderFilterBar() {
   if (!ui.filters) return;
   const f = state.listFilter || '';
   const all = [...state.conversations, ...(state.pinnedConvs || []), ...[...state.projectConvs.values()].flat()];
-  const hasAny = all.length > 0 || Boolean(f) || batchMode;
+  const hasAny = all.length > 0 || archivedProjects(state.projects).length > 0 || Boolean(f) || batchMode;
   ui.filters.hidden = !hasAny;
   if (!hasAny) return;
   ui.filters.replaceChildren();
@@ -381,8 +394,10 @@ export function renderList() {
   ui.groups.replaceChildren();
   ui.convEmpty.hidden = true;
   if (!flat) ui.groups.append(projectSection(), ...pinnedSection());
-  if (!list.length) {
-    const msg = q ? '没有匹配的对话' : f === 'archived' ? '没有已归档对话' : f ? '当前筛选下没有对话' : (state.projects.length ? '项目之外还没有对话' : '还没有对话');
+  const away = f === 'archived' && !q && archivedProjects(state.projects).length > 0;
+  if (away) ui.groups.append(projectSection({ archived: true }));
+  if (!list.length && !away) {
+    const msg = q ? '没有匹配的对话' : f === 'archived' ? '没有已归档对话' : f ? '当前筛选下没有对话' : (activeProjects(state.projects).length ? '项目之外还没有对话' : '还没有对话');
     ui.groups.append(el('p', 'conv-empty', msg));
   }
   let group = null;
@@ -424,66 +439,12 @@ async function toggleProject(id) {
   saveOpenProjects();
   renderList();
   try {
-    state.projectConvs.set(id, await projectChats(id));
+    state.projectConvs.set(id, await projectChats(findProject(id) || { id }));
   } catch (err) {
     if (err.status !== 401) toast(err.message);
   }
   renderList();
   ui.groups.querySelector(`.proj-item[data-project="${CSS.escape(id)}"]`)?.focus();
-}
-
-
-export function projectMenu(anchor, id) {
-  const p = findProject(id);
-  if (!p) return;
-  hooks.openMenu(anchor, [
-    { icon: 'compose', label: '新对话', run: () => hooks.newChat(id) },
-    { icon: 'clock', label: '工作空间定时任务', run: () => { hooks.closeDrawer(); hooks.openTasks({ projectId: id }); } },
-    { icon: 'folder', label: '浏览文件', run: () => { if (currentProject()?.id !== id) hooks.newChat(id); hooks.openFiles(); } },
-    { icon: 'sliders', label: '项目设置与指令', run: () => hooks.openProjectSettings?.(id) },
-    { icon: 'git-branch', label: 'Git 变更与提交', run: () => hooks.openGitPanel?.({ key: id, tab: 'git' }) },
-    { icon: 'pin', label: p.pinned ? '取消置顶' : '置顶', run: () => setPinned(p, !p.pinned) },
-    { icon: 'pencil', label: '重命名', run: () => renameProject(id, p.name) },
-    { icon: 'trash', label: '删除项目', danger: true, run: () => removeProject(p) },
-  ]);
-}
-
-function renameProject(id, current) {
-  hooks.askName('重命名项目', current, 60, async (name) => {
-    await api(`/api/projects/${id}`, { method: 'PATCH', body: { name } });
-    await refreshList();
-  });
-}
-
-async function removeProject(p) {
-  const n = p.conversations;
-  if (!(await hooks.confirmDialog('删除项目？', `将删除项目“${p.name}”。${n ? `其中 ${n} 个对话会移到项目之外，仍在原目录中运行。` : ''}服务器上的目录 ${p.dir} 和里面的文件不会被删除。`))) return;
-  try {
-    await api(`/api/projects/${p.id}`, { method: 'DELETE' });
-    state.openProjects.delete(p.id);
-    foldStore?.prune(p.id);
-    saveOpenProjects();
-    if (state.draftProject === p.id) state.draftProject = null;
-    if (state.conv?.projectId === p.id) state.conv.projectId = null;
-    await refreshList();
-    hooks.render();
-    toast('已删除项目');
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
-  }
-}
-
-
-/** Pin or unpin: pinned projects stay at the top of the list. */
-async function setPinned(p, pinned) {
-  try {
-    const res = await api(`/api/projects/${p.id}`, { method: 'PATCH', body: { pinned } });
-    state.projects = res.projects;
-    renderList();
-    toast(pinned ? '已置顶' : '已取消置顶');
-  } catch (err) {
-    if (err.status !== 401) toast(err.message);
-  }
 }
 
 /** A drag ended: store the new order (pinned group, then the rest). */
@@ -542,6 +503,7 @@ export function initSidebar(h) {
   ({ state, api, toast, showBanner, updateChrome, store } = h);
   hooks = h;
   foldStore = createProjectFoldStore(store);
+  projectMenu = createProjectMenu({ state, api, toast, hooks, foldStore, findProject, currentProject, refreshList, renderList, saveOpenProjects });
   sorter = makeSortable(ui.groups, {
     handle: '.proj-item, [data-sort-group] .conv-item',
     scroller: document.querySelector('.conv-nav'),

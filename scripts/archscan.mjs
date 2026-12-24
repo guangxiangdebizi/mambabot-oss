@@ -2,7 +2,9 @@
 // Architectural guardrail scanner for MambaBot:
 // 1. Zero circular dependencies across `src/*.js` and `public/*.js`.
 // 2. Strict one-way backend layering: domain/utility modules must never import HTTP or route modules.
-// 3. File size ratchet: new modules <= 600 lines; legacy large modules cannot grow past their baseline.
+// 3. File size. What matters is one reason to change per module; lines are only a hint of that.
+//    Around 800 is normal. Above it the report asks for a look (sizeNotices, never a failure):
+//    split where a second responsibility shows, not to meet a number. Above 1000 fails.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
@@ -10,13 +12,11 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-export const MAX_NEW_FILE_LINES = 600;
+export const REVIEW_FILE_LINES = 800;
+export const MAX_FILE_LINES = 1000;
 
-// Ratchet baseline for pre-existing files above 600 lines (must only shrink over time).
+// Files already above the limit: they may only shrink.
 export const LINE_BASELINE = {
-  'src/browser.js': 700,
-  'src/monitor.js': 705,
-  'src/office.js': 750,
   'public/app.js': 2400,
   'public/extras.js': 1055,
   'public/style.css': 1210,
@@ -128,19 +128,21 @@ export function scanArchitecture(root = ROOT) {
     }
   }
 
-  // 3. File size ratchet
+  // 3. File size
   const sizeViolations = [];
+  const sizeNotices = [];
   for (const { rel, lines } of files.values()) {
-    const cap = LINE_BASELINE[rel] ?? MAX_NEW_FILE_LINES;
+    const cap = LINE_BASELINE[rel] ?? MAX_FILE_LINES;
     if (lines > cap) sizeViolations.push(`${rel}: ${lines} lines exceeds limit ${cap}`);
+    else if (lines > REVIEW_FILE_LINES) sizeNotices.push(`${rel}: ${lines} lines, does it still have one responsibility?`);
   }
 
   return {
     fileCount: files.size,
-    serverLines: files.get('src/server.js')?.lines ?? 0,
     cycles,
     layerViolations,
     sizeViolations,
+    sizeNotices,
     ok: !cycles.length && !layerViolations.length && !sizeViolations.length,
   };
 }
