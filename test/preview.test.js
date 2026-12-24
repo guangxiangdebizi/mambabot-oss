@@ -33,7 +33,7 @@ test('xml: entities, CDATA, comments, no DTD expansion, early stop', () => {
   assert.equal(seen, 1);
 });
 
-test('docx: headings via styles, runs, safe links, lists, tables with merges, images', () => {
+test('docx: headings via styles, runs, safe links, lists, tables with merges, images', async () => {
   const d = officePreview(sampleDocx(), 'docx');
   const [h1, h2, para, li1, li2, li3, bullet, cn, empty, table, pics] = d.blocks;
   assert.deepEqual(h1, { t: 'p', runs: [{ text: '标题 <一>' }], h: 1 });
@@ -54,8 +54,8 @@ test('docx: headings via styles, runs, safe links, lists, tables with merges, im
   assert.equal(table.rows[1].length, 2);
   assert.deepEqual(pics.runs[0], { img: 'word/media/image1.png', alt: '示意图', w: 100, h: 50 });
   assert.equal(pics.runs[1].unsupported, 'EMF');
-  assert.equal(officePart(sampleDocx(), 'word/media/image1.png').type, 'image/png');
-  assert.throws(() => officePart(sampleDocx(), 'word/document.xml'), OfficeError);
+  assert.equal((await officePart(sampleDocx(), 'word/media/image1.png')).type, 'image/png');
+  await assert.rejects(officePart(sampleDocx(), 'word/document.xml'), OfficeError);
   assert.throws(() => officePreview(Buffer.from('PK nope'), 'docx'), OfficeError);
 });
 

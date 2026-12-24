@@ -19,7 +19,7 @@ const MAX_COMMAND = 20000;
 export function createPanelRoutes({
   cfg, log, sessions, store, runs, scheduler, serverZone, projects, machines,
   remoteHosts, remoteSvcs, runtimeList, clearRemoteDefault, terminal, browser,
-  uploads, hostFiles, remoteImages, cwdOf, events = null,
+  uploads, hostFiles, remoteImages, cwdOf, events = null, team = null,
 }) {
   const tasksPayload = (projectId) => ({
     tasks: scheduler.list(projectId), projects: projects.list().map(projectRef),
@@ -122,6 +122,7 @@ export function createPanelRoutes({
     const view = {
       ...p, conversations: 0, running: false, ...stats.get(p.id),
       activeTasks: scheduler.tasks.filter((t) => t.enabled && t.projectId === p.id).length,
+      members: team?.memberCount(p.id) || 0,
     };
     if (p.remote) {
       const m = machines.get(p.remote.machineId);
@@ -193,6 +194,7 @@ export function createPanelRoutes({
       if (bound) throw new HttpError(409, `这个工作空间仍有 ${bound} 个定时任务，请先在「工作空间定时任务」里更改归属或删除任务。`);
       // Remove from the registry before yielding so a concurrent create cannot bind a new task.
       await projects.remove(key);
+      await team?.dropProject(key);
       for (const conv of store.list().filter((c) => c.projectId === key)) {
         delete conv.projectId;
         await store.saveNow(conv);

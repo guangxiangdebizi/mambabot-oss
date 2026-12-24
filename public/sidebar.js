@@ -135,6 +135,13 @@ function pinBadge() {
   return pin;
 }
 
+function sharedBadge(n) {
+  const b = el('span', 'proj-shared');
+  b.title = `和 ${n} 位成员共享`;
+  b.append(icon('users', 15), el('span', 'sr-only', b.title));
+  return b;
+}
+
 /** Pinned chats above the others, in the owner's order (drag to reorder). */
 function pinnedSection() {
   // `pinned` is checked here too: a server without pinning ignores ?pinned=1 and lists every chat.
@@ -247,6 +254,7 @@ function projectSection({ archived = false } = {}) {
     // A project on one of the owner's computers names the machine, and says when it is offline.
     if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 暂时连不上' : ''}`));
     btn.append(icon(open ? 'chevron-down' : 'chevron-right', 14), icon(p.remote ? 'monitor' : 'folder', 18), label);
+    if (p.members) btn.append(sharedBadge(p.members));
     if (p.pinned) btn.append(pinBadge());
     if (p.running && !open) btn.append(el('span', 'conv-running'));
     const more = iconButton('more', `项目“${p.name}”的选项`, 'icon-btn conv-more proj-more');

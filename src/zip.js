@@ -1,4 +1,5 @@
-import { inflateRawSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { inflateRaw, inflateRawSync } from 'node:zlib';
 
 // Just enough of the ZIP format to read Office files (docx/xlsx/pptx) for previews: the
 // central directory, stored and deflated entries. No zip64, no encryption, no writing.
@@ -42,8 +43,10 @@ export function readZip(buf, { maxEntries = 10000 } = {}) {
   return entries;
 }
 
-/** The bytes of one entry, at most `maxBytes` once inflated. */
-export function entryData(buf, entry, maxBytes = 32 * 1024 * 1024) {
+const MAX_ENTRY = 32 * 1024 * 1024;
+
+/** The stored bytes of one entry, and whether they still have to be inflated. */
+function rawEntry(buf, entry, maxBytes) {
   if (!entry) throw new ZipError('压缩包里没有这个文件');
   if (entry.flags & 1) throw new ZipError('压缩包已加密');
   const p = entry.offset;
@@ -54,15 +57,29 @@ export function entryData(buf, entry, maxBytes = 32 * 1024 * 1024) {
   const raw = buf.subarray(start, end);
   if (entry.method === 0) {
     if (raw.length > maxBytes) throw new ZipError('文件内容过大，无法预览');
-    return raw;
+    return { raw, packed: false };
   }
   if (entry.method !== 8) throw new ZipError('不支持的压缩方式');
+  return { raw, packed: true };
+}
+
+const broken = (err) => new ZipError(err.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError ? '文件内容过大，无法预览' : '压缩包已损坏');
+
+/** The bytes of one entry, at most `maxBytes` once inflated. */
+export function entryData(buf, entry, maxBytes = MAX_ENTRY) {
+  const { raw, packed } = rawEntry(buf, entry, maxBytes);
   try {
-    return inflateRawSync(raw, { maxOutputLength: maxBytes });
+    return packed ? inflateRawSync(raw, { maxOutputLength: maxBytes }) : raw;
   } catch (err) {
-    if (err.code === 'ERR_BUFFER_TOO_LARGE' || err instanceof RangeError) throw new ZipError('文件内容过大，无法预览');
-    throw new ZipError('压缩包已损坏');
+    throw broken(err);
   }
+}
+
+const inflate = promisify(inflateRaw);
+/** The same without holding up the server. */
+export async function entryDataAsync(buf, entry, maxBytes = MAX_ENTRY) {
+  const { raw, packed } = rawEntry(buf, entry, maxBytes);
+  return packed ? inflate(raw, { maxOutputLength: maxBytes }).catch((err) => { throw broken(err); }) : raw;
 }
 
 /** Text of an entry (UTF-8, BOM stripped), or null when the archive has no such entry. */

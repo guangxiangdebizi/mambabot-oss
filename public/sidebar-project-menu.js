@@ -21,7 +21,7 @@ export function createProjectMenu({
 
   async function remove(p) {
     const n = p.conversations;
-    if (!(await hooks.confirmDialog('删除项目？', `将删除项目“${p.name}”。${n ? `其中 ${n} 个对话会移到项目之外，仍在原目录中运行。` : ''}服务器上的目录 ${p.dir} 和里面的文件不会被删除。`))) return;
+    if (!(await hooks.confirmDialog('删除项目？', `将删除项目“${p.name}”。${n ? `其中 ${n} 个对话会移到项目之外，仍在原目录中运行。` : ''}${p.members ? `${p.members} 位成员会失去访问，共享的任务和动态会一起删掉。` : ''}服务器上的目录 ${p.dir} 和里面的文件不会被删除。`))) return;
     try {
       await api(`/api/projects/${p.id}`, { method: 'DELETE' });
       leave(p);
@@ -69,6 +69,7 @@ export function createProjectMenu({
       { icon: 'compose', label: '新对话', run: () => hooks.newChat(id) },
       tasks,
       { icon: 'folder', label: '浏览文件', run: () => { if (currentProject()?.id !== id) hooks.newChat(id); hooks.openFiles(); } },
+      { icon: 'users', label: p.members ? `共享项目（${p.members} 位成员）` : '共享项目', run: () => { hooks.closeDrawer(); hooks.openTeam(id); } },
       { icon: 'sliders', label: '项目设置与指令', run: () => hooks.openProjectSettings?.(id) },
       { icon: 'git-branch', label: 'Git 变更与提交', run: () => hooks.openGitPanel?.({ key: id, tab: 'git' }) },
       { icon: 'pin', label: p.pinned ? '取消置顶' : '置顶', run: () => setPinned(p, !p.pinned) },

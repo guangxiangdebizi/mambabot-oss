@@ -32,6 +32,7 @@
   <link rel="stylesheet" href="/rich.css">
   <link rel="stylesheet" href="/handoff-doc.css">
   <link rel="stylesheet" href="/takeover.css">
+  <link rel="stylesheet" href="/team.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -544,6 +545,13 @@
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>
     <div id="project-config-body" class="sheet-body"></div>
+  </dialog>
+  <dialog id="team-dialog" class="dialog sheet" aria-labelledby="team-title">
+    <div class="sheet-head">
+      <h2 id="team-title" class="dialog-title">共享项目</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div id="team-body" class="sheet-body jt-sheet"></div>
   </dialog>
   <dialog id="git-dialog" class="dialog sheet" aria-labelledby="git-title">
     <div class="sheet-head">

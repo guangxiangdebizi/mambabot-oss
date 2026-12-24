@@ -16,9 +16,14 @@ export class GitError extends Error {
   }
 }
 
+// For every git the server starts by itself. A folder is a repository only through its .git: git would
+// otherwise take any folder with HEAD, objects and refs for one and obey the config beside them.
+// And no config may name a program to ask which files changed.
+export const GIT_SAFE = ['-c', 'safe.bareRepository=explicit', '-c', 'core.fsmonitor=false'];
+
 async function runGit(cwd, args, { allowFail = false, envExtra = {} } = {}) {
   try {
-    const res = await execFileAsync('git', args, {
+    const res = await execFileAsync('git', [...GIT_SAFE, ...args], {
       cwd,
       timeout: GIT_TIMEOUT,
       maxBuffer: 4 * 1024 * 1024,

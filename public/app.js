@@ -5,7 +5,7 @@ import {
 } from './browser.js';
 import { startTakeover, stopTakeover } from './takeover.js';
 import {
-  closeFiles, initFiles, openFiles, openPath, openRemote, openUpload, refreshFilesSoon, setFilesRoot,
+  closeFiles, initFiles, openFiles, openPath, openRemote, openSource, openUpload, refreshFilesSoon, setFilesRoot,
 } from './files.js';
 import {
   findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
@@ -13,7 +13,8 @@ import {
 import {
   currentProject, findConv, findProject, initSidebar, refreshList, renderList, saveOpenProjects, setChatPinned,
 } from './sidebar.js';
-import { isDataImage, mdImage, remoteImageUrl } from './reader.js';
+import { isDataImage, mdImage, projectSource, remoteImageUrl } from './reader.js';
+import { initTeam, onTeamEvent, openTeam } from './team-panel.js';
 import { highlight } from './highlight.js';
 import {
   closeTerminal, initTerminal, openTerminal, refreshTerminalClaude, setTerminalRoot, showClaudeCommand,
@@ -2066,6 +2067,7 @@ initGitPanel({
   currentProjectKey: () => currentProject()?.id || 'default',
   findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
 });
+initTeam({ api, toast, confirm: confirmDialog, findProject, refreshList, openFile: (id, path) => openSource(projectSource(id, path)) });
 initMemory({ api, toast, confirm: confirmDialog, askAi: askAiPrompt, refreshCenter });
 initResizers();
 initFiles({
@@ -2095,7 +2097,7 @@ initTerminal({ api, toast, claudeCommands, loadCommandIndex,
   }, closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeSide({ focus: false }); } });
 initSidebar({
   state, api, toast, showBanner, updateChrome, store, openMenu, askName, confirmDialog, newChat, openFiles, newProject,
-  openConversation, convMenu, render, openProjectSettings, openGitPanel, openTasks, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
+  openConversation, convMenu, render, openProjectSettings, openGitPanel, openTasks, openTeam, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
 });
 initSide({
   api, toast, announce, bring: bringBtw,
@@ -2118,7 +2120,7 @@ initUiPrefs({
   onTasksEvent: () => { onTasksEvent(); onDailyEvent(); },
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
   onModelsEvent: () => loadModels(),
-  onProjectsEvent: () => refreshList(),
+  onProjectsEvent: (e) => { refreshList(); onTeamEvent(e); },
 });
 setFactsProvider(() => {
   const m = getContextMeter();

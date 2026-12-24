@@ -24,6 +24,9 @@ import { fetchRunFile } from './remote-show-file.js';
 import { TaskMcp, TaskScheduler } from './schedule.js';
 import { ShareStore, TOKEN_RE } from './shares.js';
 import { ProjectStore, projectRef } from './projects.js';
+import { TeamStore } from './team-store.js';
+import { TeamFiles } from './team-files.js';
+import { TEAM_PATH, createTeamRoutes } from './routes-team.js';
 import { TerminalManager } from './terminal.js';
 import { HostFiles } from './hostfiles.js';
 import { RemoteImages } from './remote.js';
@@ -229,12 +232,18 @@ export async function createApp(cfg = loadConfig(), log = console) {
       events.emit('projects', { action, projectId: project.id });
     },
   };
+  const team = await new TeamStore(cfg.dataDir, { onChange: (projectId) => events.emit('projects', { action: 'team', projectId }) }).load();
+  const teamFiles = await new TeamFiles({ projects, dataDir: cfg.dataDir, pinnedOf: async (id) => (await projectConfig.get(id)).pinnedFiles }).init();
+  taskMcp.team = { team, projects, currentProjectIdOf: taskMcp.projects.currentProjectIdOf };
+  const teamRoutes = createTeamRoutes({ cfg, log, team, files: teamFiles, projects, audit, notifications });
   runs.systemKernel = (prov, proj) => memory.kernelPrompt(prov, proj?.id || null);
   runs.memoryBrief = (prov, proj) => [
     memory.handoffBrief(prov, proj?.id || null),
     projectConfig.getCachedContext(proj?.id || null),
+    team.brief(proj?.id || null),
   ].filter(Boolean).join('\n\n');
   runs.liveRules = memory.liveRules;
+  runs.liveRules.projectNews = (id, since) => team.news(id, since);
   const side = new SideQuestions({ cfg, log });
   side.onUpdate = (conv, entry, done) => {
     if (!done) return;
@@ -266,7 +275,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
         await writeJsonAtomic(prefsPath, prefs);
       }
     },
-    terminal, browser, uploads, hostFiles, remoteImages, cwdOf, events,
+    terminal, browser, uploads, hostFiles, remoteImages, cwdOf, events, team,
   });
 
   const meterOf = (conv, leafId = conv.leafId, optsOnly = false) => {
@@ -352,6 +361,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const hook = method === 'POST' && path.match(/^\/api\/task-hooks\/([a-f0-9-]{36})$/);
     if (hook) return panels.receiveTaskHook(req, res, hook[1]);
     if (MEMORY_EXTERNAL_PATH.test(path)) return memory.externalApi(req, res, url, method);
+    if (TEAM_PATH.test(path)) return teamRoutes.memberApi(req, res, url);
     if (method !== 'GET' && method !== 'HEAD' && !checkOrigin(req.headers)) throw new HttpError(403, '请求来源无效');
     if (path === '/api/login' && method === 'POST') return signIn.login(req, res);
     if (path === '/api/attachment-pull' && method === 'GET') {
@@ -439,6 +449,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (fop && (ID_RE.test(fop[1]) || fop[1] === 'default')) return fileOps.handle(req, res, url, method, fop[1], fop[2], fop[3]);
     const workspace = path.match(/^\/api\/projects\/([^/]+)\/remote-work$/);
     if (workspace && method === 'POST' && ID_RE.test(workspace[1])) return sendJson(res, 200, await work.invoke(workspace[1], await readBody(req), true));
+    const shared = path.match(/^\/api\/projects\/([^/]+)\/team(\/.*)?$/);
+    if (shared && ID_RE.test(shared[1])) return teamRoutes.ownerApi(req, res, method, shared[1], shared[2] || '');
     const gop = path.match(/^\/api\/projects\/([^/]+)\/(config|git)(?:\/([^/]+))?$/);
     if (gop && (ID_RE.test(gop[1]) || gop[1] === 'default')) return gitRoutes.handleProject(req, res, url, method, gop[1], gop[2], gop[3]);
     if (await projectBrowserRoutes(req, res, url, method)) return;
@@ -512,6 +524,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
         if (!TOKEN_RE.test(share[1])) throw new HttpError(404, '未找到');
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         return serveStatic(req, res, '/share.html');
+      }
+      if (url.pathname === '/team') {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        return serveStatic(req, res, '/team.html');
       }
       return serveStatic(req, res, url.pathname);
     };

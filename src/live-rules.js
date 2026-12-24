@@ -64,7 +64,8 @@ function nativeChanges(dir, since) {
 export class LiveRules {
   /** @param brief  (projectId) => the catalogue new conversations get in their system prompt */
   constructor({ hub, kernel, brief, enabled = () => true, profileDir = '', nativeDir = '', now = () => Date.now() }) {
-    Object.assign(this, { hub, kernel, brief, enabled, profileDir, nativeDir, now });
+    // projectNews: (projectId, since) => lines about the project itself, e.g. whom it is shared with now
+    Object.assign(this, { hub, kernel, brief, enabled, profileDir, nativeDir, now, projectNews: () => [] });
   }
 
   cardChanges(since, projectId) {
@@ -79,12 +80,12 @@ export class LiveRules {
     });
   }
 
-  otherChanges(since) {
+  otherChanges(since, projectId) {
     const kernel = this.kernel?.state;
     const blocks = kernel?.enabled ? kernel.blocks.filter((b) => b.enabled && Date.parse(b.updatedAt) > since) : [];
     return [
       ...blocks.map((b) => `- [思维内核] ${b.title}：${clip(flat(b.body), DETAIL_CHARS)}`),
-      ...profileChanges(this.profileDir, since), ...nativeChanges(this.nativeDir, since),
+      ...this.projectNews(projectId, since), ...profileChanges(this.profileDir, since), ...nativeChanges(this.nativeDir, since),
     ];
   }
 
@@ -131,13 +132,13 @@ export class LiveRules {
     const user = conv.messages.find((m) => m.id === msg.parentId);
     const told = fresh ? null : this.toldAt(conv, user?.parentId, provider);
     let lines = [];
-    if (told) lines = [...this.cardChanges(told, projectId), ...this.otherChanges(told)];
+    if (told) lines = [...this.cardChanges(told, projectId), ...this.otherChanges(told, projectId)];
     msg.rulesAt = at;
     const hint = !msg.scheduledTaskId && RULE_CUE.test(textOf(user?.parts || content)) ? CAPTURE : '';
     if (told === 0) {
       // Began before this existed, or was compacted: the whole catalogue, once.
       const began = Date.parse(conv.messages.find((m) => m.role === 'assistant')?.createdAt) || 0;
-      const rest = this.block(this.otherChanges(began), hint);
+      const rest = this.block(this.otherChanges(began, projectId), hint);
       const all = this.brief(projectId);
       const catalogue = [all && `<mambabot-rules>\n（MambaBot 自动附上当前全部规矩的目录，不是所有者打的字，不用复述。与对话里更早的说法冲突时以这里为准。）\n${all}\n</mambabot-rules>`, rest].filter(Boolean).join('\n\n');
       return catalogue ? append(content, catalogue) : content;
@@ -152,7 +153,7 @@ export class LiveRules {
     if (!this.enabled() || !run.msg.rulesAt) return content;
     const at = this.now();
     const told = Math.max(run.msg.rulesAt, ...(run.msg.parts || []).map((p) => (p.type === 'followup' && p.rulesAt) || 0));
-    const block = this.block([...this.cardChanges(told, run.conv.projectId || null), ...this.otherChanges(told)], RULE_CUE.test(textOf(content)) ? CAPTURE : '');
+    const block = this.block([...this.cardChanges(told, run.conv.projectId || null), ...this.otherChanges(told, run.conv.projectId || null)], RULE_CUE.test(textOf(content)) ? CAPTURE : '');
     entry.rulesAt = at;
     return block ? append(content, block) : content;
   }

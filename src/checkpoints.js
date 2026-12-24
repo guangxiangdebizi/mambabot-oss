@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { HIDDEN_DIRS, SECRET_FILE } from './hostfiles.js';
 import { sanitizeChildEnv } from './proc.js';
-import { isGitRepo } from './project-git.js';
+import { GIT_SAFE, isGitRepo } from './project-git.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_CHECKPOINTS_PER_CONV = 30;
@@ -22,7 +22,8 @@ const MAX_SNAPSHOT_FILE_BYTES = 2 * 1024 * 1024;
 const SKIP_DIRS = new Set([...HIDDEN_DIRS, 'node_modules', '.mambabot-trash', 'dist', 'build', '.next', '__pycache__']);
 
 async function git(cwd, args, extraEnv = {}) {
-  const res = await execFileAsync('git', args, {
+  // Snapshots are taken behind the owner's back, so they do not set off the project's hooks.
+  const res = await execFileAsync('git', [...GIT_SAFE, '-c', 'core.hooksPath=/dev/null', ...args], {
     cwd,
     timeout: 15000,
     maxBuffer: 4 * 1024 * 1024,

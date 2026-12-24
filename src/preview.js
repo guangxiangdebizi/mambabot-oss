@@ -2,7 +2,8 @@ import { createReadStream, statSync } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { pipeline } from 'node:stream';
-import { OFFICE_KINDS, OfficeError, officePart, officePreview } from './office.js';
+import { OFFICE_KINDS, OfficeError, officePart } from './office.js';
+import { officeJob } from './office-job.js';
 
 // What the in-page reader needs for one file on this host: its kind and, for text, tables
 // and Office documents, the content as plain data. Shared by project files, any host path a
@@ -138,9 +139,9 @@ function cacheSet(key, v) {
 }
 
 /** Converts OfficeError and friends into PreviewError. */
-function friendly(fn) {
+async function friendly(fn) {
   try {
-    return fn();
+    return await fn();
   } catch (err) {
     if (err instanceof OfficeError) throw new PreviewError(422, err.message);
     throw err;
@@ -167,10 +168,11 @@ export async function buildPreview(path, { display = basename(path), name = base
     const key = `${path}|${st.size}|${st.mtimeMs}|${kind}|${sheet}`;
     let data = cacheGet(key);
     if (!data) {
-      const buf = await readFile(path);
-      data = friendly(() => officePreview(buf, kind, { sheet }));
+      // A file that was refused stays refused: trying again would cost the same time.
+      data = await officeJob(path, kind, { sheet }).catch((err) => { if (err instanceof OfficeError) return { refused: err.message }; throw err; });
       cacheSet(key, data);
     }
+    if (data.refused) throw new PreviewError(422, data.refused);
     return { ...base, ...data };
   }
   // Everything else is text unless it looks binary.
@@ -309,10 +311,7 @@ export function sendFile(req, res, { path, name, size, type, download = false, c
   headers['Content-Length'] = size ? end - start + 1 : 0;
   res.writeHead(range ? 206 : 200, headers);
   if (req.method === 'HEAD' || !size) return res.end();
-  if (open) {
-    pipeline(open(start, end), res, () => {});
-    return undefined;
-  }
-  createReadStream(path, { start, end }).on('error', () => res.destroy()).pipe(res);
+  // pipeline, not pipe: a reader who leaves half-way must not leave the file open.
+  pipeline(open ? open(start, end) : createReadStream(path, { start, end }), res, () => {});
   return undefined;
 }

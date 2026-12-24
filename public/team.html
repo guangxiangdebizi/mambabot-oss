@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="robots" content="noindex, nofollow">
+  <title>共享项目</title>
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1c1c1c" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/ui.css">
+  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/wave2.css">
+  <link rel="stylesheet" href="/slots.css">
+  <link rel="stylesheet" href="/rich.css">
+  <link rel="stylesheet" href="/team.css">
+  <script type="module" src="/team.js"></script>
+</head>
+<body class="jt-page">
+  <main id="gate" class="login"><p class="jt-hint">加载中…</p></main>
+  <div id="space" class="jt-space" hidden>
+    <header class="jt-head">
+      <button id="project" type="button" class="jt-project" aria-haspopup="menu" aria-expanded="false"></button>
+      <span id="role" class="share-tag"></span>
+      <button id="more" type="button" class="icon-btn" aria-label="更多" aria-haspopup="menu" aria-expanded="false"></button>
+    </header>
+    <nav id="tabs" class="seg jt-tabs" role="radiogroup" aria-label="项目内容"></nav>
+    <div id="view" class="jt-view"></div>
+  </div>
+  <div id="menu-pop" class="popover menu-pop" role="menu" hidden></div>
+  <div id="pop-scrim" class="pop-scrim" hidden></div>
+  <input id="pick" type="file" multiple hidden>
+  <div id="toast" class="toast" role="status" popover="manual" hidden></div>
+</body>
+</html>

@@ -46,6 +46,7 @@ const HTTP_LAYER = new Set([
   'src/routes-snippets.js',
   'src/routes-steer.js',
   'src/routes-takeover.js',
+  'src/routes-team.js',
   'src/routes-terminal-ws.js',
 ]);
 

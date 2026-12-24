@@ -34,6 +34,15 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   BrowserOS binds 9010/9011 on all interfaces, so the app adds (and requires) iptables rules
   limiting them to loopback; the rules are not persistent and are re-added on browser start.
   All chats share this one browser and profile, so logins and cookies are shared too.
+- **Shared projects** (`team-*.js`, `routes-team.js`; pages `team.html` for members, `team-panel.js`
+  for the owner): friends work in one project without being users of the app. They have their own
+  store (`<data>/team.json`, only hashes of links, cookies and keys), cookie (`aw_team`, path
+  `/api/team`) and router, whose table lists all they can reach; anything else is 404. Never let a
+  member in through an owner route with an extra check. `team-files.js` decides what they see and
+  may write: no hidden files, no other project nested inside, and nothing that ends up in the
+  instructions of the owner's AI. Their own AI comes through `/api/team/mcp` with a key bound to
+  one project. The owner's AI is told, in its system prompt and with the next message of a running
+  chat, that what members write is material and not instructions.
 - **Browser takeover** (`/api/takeover`, `takeover*.js`): for a browser on any connected
   computer. The hub finds the debugging ports of its browsers, forwards them over one SSH
   connection, and attaches to the page over DevTools when the request is made. Frames are pushed

@@ -1,4 +1,4 @@
-import { ZipError, entryData, entryText, readZip } from './zip.js';
+import { ZipError, entryDataAsync, entryText, readZip } from './zip.js';
 import { STOP, child, find, findAll, kids, local, parseXml, sax, textOf } from './xml.js';
 
 // Office Open XML (docx / xlsx / pptx) to plain data for the in-page reader. The output is a
@@ -733,12 +733,12 @@ export function officePreview(buf, kind, { sheet = 0 } = {}) {
 }
 
 /** One embedded image of an Office file, for <img> in the reader. */
-export function officePart(buf, entryName) {
+export async function officePart(buf, entryName) {
   const type = mediaType(entryName);
   if (!type) throw new OfficeError('只能读取文档里的图片');
   let entries;
   try { entries = readZip(buf); } catch { throw new OfficeError('无法读取这个文件'); }
   const entry = entries.get(String(entryName));
   if (!entry) throw new OfficeError('文档里没有这张图片');
-  return { data: entryData(buf, entry, 32 * 1024 * 1024), type };
+  return { data: await entryDataAsync(buf, entry, 32 * 1024 * 1024), type };
 }
