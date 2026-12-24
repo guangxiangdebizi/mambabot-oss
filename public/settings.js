@@ -104,6 +104,18 @@ const TABS = [
         cliRecoverySection(sec, h),
         failoverRow(h, nav),
         concurrencySection(sec, h),
+        drillGroup('输入', [
+          drillRow({
+            iconName: 'languages',
+            title: '发送前翻译',
+            subtitle: '译为哪种语言、用哪个账号和模型',
+            value: h.translateSummary?.() || '',
+            onClick: (e) => {
+              const row = e.currentTarget.closest('.dd-row');
+              h.openTranslateSettings?.({ onClose: () => { const v = row?.querySelector('.dd-value'); if (v) v.textContent = h.translateSummary(); } });
+            },
+          }),
+        ]),
         drillGroup('扩展与记忆', [
           drillRow({
             iconName: 'sparkles',

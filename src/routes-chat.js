@@ -15,6 +15,7 @@ import { PING, STREAM_HEADERS } from './events.js';
 import { createSteerRoutes } from './routes-steer.js';
 import { createChatSelection } from './routes-chat-selection.js';
 import { Idempotency, clientIdOf } from './idempotency.js';
+import { readTranslation } from './translate-meta.js';
 import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 
 const MAX_MESSAGE = 20000;
@@ -161,7 +162,7 @@ export function createChatRoutes({
     const files = ids.map((id) => uploads.get(id));
     if (files.some((f) => !f)) throw new HttpError(400, '附件不存在，请重新上传');
     for (const f of files) if (!(await uploads.exists(f))) throw new HttpError(400, `附件 ${f.name} 已丢失，请重新上传`);
-    return { text, files };
+    return { text, files, translation: readTranslation(body, text, MAX_MESSAGE) };
   }
 
   async function startTurn(conv, {
@@ -246,7 +247,7 @@ export function createChatRoutes({
     return { assistantMessage, run };
   }
 
-  async function beginMessage(conv, body, { text, files }, offline = false, { bypassMaxRuns = false, clientId = null, chosen } = {}) {
+  async function beginMessage(conv, body, { text, files, translation = null }, offline = false, { bypassMaxRuns = false, clientId = null, chosen } = {}) {
     preflight(conv, { bypassMaxRuns });
     const parentId = parentFor(conv, body.parentId);
     const { sel, lead, cause } = chosen || await chatSelection(body, conv, !COMPACT_RE.test(text));
@@ -267,9 +268,9 @@ export function createChatRoutes({
 
     const userMessage = {
       id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
-      parts: [{ type: 'text', text }], attachments: files.map((f) => uploads.publicView(f)), ...(clientId ? { clientId } : {}),
+      parts: [{ type: 'text', text }], attachments: files.map((f) => uploads.publicView(f)), ...(clientId ? { clientId } : {}), ...(translation ? { translation } : {}),
     };
-    if (!conv.title) conv.title = makeTitle(text || files[0].name);
+    if (!conv.title) conv.title = makeTitle(translation?.original || text || files[0].name);
     const { assistantMessage, run } = await startTurn(conv, {
       appendUser: true,
       parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry,

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { pathTo } from './store.js';
+import { ownParts } from './translate-meta.js';
 
 // Read-only share links. A share is a snapshot of the conversation's current branch taken
 // when the owner shares (or refreshes) it, so later messages never leak into an old link.
@@ -38,7 +39,7 @@ export function buildSnapshot(conv) {
         if (att?.id) { media[ref] = att.id; mediaIds.add(att.id); }
       }
     }
-    for (const p of m.parts) {
+    for (const p of ownParts(m)) {
       if (p.type === 'text') texts.push(p.text || '');
       else if (p.type === 'tool') tools += 1;
       else if (p.type === 'file' && p.attachment?.id) {

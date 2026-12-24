@@ -285,10 +285,10 @@ test('the voice widget reaches layouts saved before it existed, once', async () 
     await writeFile(join(dir, 'ui-config.json'), JSON.stringify({ schemaVersion: 2, epoch: 'e', rev: 3, config }));
     const adapter = await createUiAdapter({ cfg: { dataDir: dir }, runtimeList: () => [], events: { emit() {} } });
     assert.equal(adapter.get().preset, 'standard');
-    assert.deepEqual(adapter.get().layout.touch.composer_bar.map((x) => x.id), ['voice']);
+    assert.deepEqual(adapter.get().layout.touch.composer_bar.map((x) => x.id), ['translate', 'voice']);
     const removed = await adapter.editLayout({ surface: 'both', ops: [{ op: 'remove', widget: 'voice', slot: 'composer_bar' }] });
-    assert.deepEqual(removed.uiConfig.layout.touch.composer_bar, []);
+    assert.deepEqual(removed.uiConfig.layout.touch.composer_bar.map((x) => x.id), ['translate']);
     const again = await createUiAdapter({ cfg: { dataDir: dir }, runtimeList: () => [], events: { emit() {} } });
-    assert.deepEqual(again.get().layout.desktop.composer_bar, []);
+    assert.deepEqual(again.get().layout.desktop.composer_bar.map((x) => x.id), ['translate']);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

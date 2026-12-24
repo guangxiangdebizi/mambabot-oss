@@ -48,6 +48,7 @@ const HTTP_LAYER = new Set([
   'src/routes-takeover.js',
   'src/routes-team.js',
   'src/routes-terminal-ws.js',
+  'src/routes-translate.js',
 ]);
 
 function stripComments(code) {

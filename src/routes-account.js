@@ -6,6 +6,7 @@ import { acpDiagnosticsFor } from './acp-diagnostics.js';
 import { PRESET_META } from './ui-config.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { resolveServiceTier } from './vendor-caps.js';
+import { translatePrefs } from './translate.js';
 
 export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis|failover)(\/|$)/;
 
@@ -123,6 +124,9 @@ export function createAccountRoutes({
     if (body.remoteImages !== undefined) {
       if (!remoteImageModes.includes(body.remoteImages)) throw new HttpError(400, '不支持的外链图片设置');
       next.remoteImages = body.remoteImages;
+    }
+    if (body.translate !== undefined) {
+      try { next.translate = translatePrefs(body.translate, prefs.translate, { resolveRuntime, catalog }); } catch (err) { throw new HttpError(400, err.message); }
     }
     if (body.claudeAccount !== undefined) {
       const target = accountById(body.claudeAccount);

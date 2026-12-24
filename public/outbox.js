@@ -16,14 +16,14 @@ export function createOutbox(api, { giveUpMs = GIVE_UP_MS } = {}) {
   // Given up on, and possibly received all the same: the owner's own retry keeps the id.
   let unsure = null; // { key, clientId, at }
 
-  return async function deliver(path, body) {
+  return async function deliver(path, body, { signal } = {}) {
     const key = JSON.stringify([path, body]);
     const known = unsure?.key === key && Date.now() - unsure.at < REMEMBER_MS ? unsure.clientId : null;
     const clientId = known || newId();
     const until = Date.now() + giveUpMs;
     for (let n = 0; ; n += 1) {
       try {
-        const res = await api(path, { method: 'POST', body: { ...body, clientId }, timeoutMs: TRY_MS });
+        const res = await api(path, { method: 'POST', body: { ...body, clientId }, timeoutMs: TRY_MS, signal });
         if (unsure?.clientId === clientId) unsure = null;
         return res;
       } catch (err) {

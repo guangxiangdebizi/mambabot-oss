@@ -5,6 +5,7 @@
 // stores zero references to raw conv/msg objects to stay within tight RAM budgets.
 import { normalizeModelId, resolveRunCost } from './analytics-pricing.js';
 import { extractUtteranceTerms } from './analytics-text.js';
+import { ownParts } from './translate-meta.js';
 
 export const RUN_DURATION_CAP_MS = 2 * 3600 * 1000; // 2h outlier cap per single run
 const LIVE_STATUSES = new Set(['running', 'stopping', 'switching']);
@@ -74,7 +75,7 @@ function parseMs(iso) {
 
 function msgTextOf(msg) {
   const out = [];
-  for (const p of msg?.parts || []) {
+  for (const p of ownParts(msg)) {
     if (p?.type === 'text' && p.text) out.push(String(p.text));
   }
   return out.join('\n').trim();
@@ -341,7 +342,7 @@ export function extractConvFacts(conv, { forkedFingerprints = null } = {}) {
       } else if (part.type === 'followup' && !scheduled) {
         runFollowups += 1;
         const fts = parseMs(part.createdAt) || createdMs || ts;
-        const fText = String(part.text || '').trim();
+        const fText = String(part.translation?.original || part.text || '').trim();
         utterances.push({
           ts: fts,
           kind: 'followup',

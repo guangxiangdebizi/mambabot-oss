@@ -78,6 +78,8 @@ import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
 import { SNIPPETS_PATH, createSnippetRoutes } from './routes-snippets.js';
 import { HANDOFF_DOC_PATH, createHandoffDocRoutes } from './routes-handoff.js';
 import { CLI_PATH, createCliRoutes } from './routes-cli.js';
+import { TRANSLATE_PATH, createTranslateRoutes } from './routes-translate.js';
+import { Translator } from './translate.js';
 import { sendFile, typeOf } from './preview.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
@@ -297,6 +299,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
     sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
     dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
   });
+  const translateRoutes = createTranslateRoutes({
+    translator: new Translator({ cfg, log }), catalog, resolveRuntime: rt.resolveRuntime, serviceOf: rt.serviceOf,
+    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf,
+  });
   const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events, notifications });
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
   const takeover = createTakeover({ cfg, log, remoteHosts: rt.remoteHosts, machines, notifications, runs });
@@ -427,6 +433,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       return sendJson(res, 200, modelsPayload());
     }
     if (path === '/api/prefs' && method === 'PUT') return accounts.updatePrefs(req, res);
+    if (TRANSLATE_PATH.test(path)) return translateRoutes.api(req, res, path, method);
     if (UI_API_PATH.test(path)) return accounts.uiApi(req, res, path, method);
     if (NOTIFY_PATH.test(path)) return notifyRoutes.api(req, res, url, method);
     if (MEMORY_API_PATH.test(path)) return memory.ownerApi(req, res, url, method);

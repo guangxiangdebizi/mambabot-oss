@@ -78,7 +78,8 @@ function renderComposerSlot(surface) {
     const disp = item.display || 'auto';
     const isIconOnly = disp === 'icon'
       || (disp === 'auto' && def.displayKind === 'action' && (isTouch || def.category !== 'composer'))
-      || (disp === 'auto' && item.id === 'context' && isTouch);
+      || (disp === 'auto' && item.id === 'context' && isTouch)
+      || (disp === 'auto' && def.displayKind === 'toggle' && !st.active);
 
     const btn = el('button', `w-slot-btn ${isIconOnly ? 'w-icon-btn' : 'w-pill'}${st.active ? ' is-active' : ''}${st.dot === 'danger' ? ' is-danger' : ''}`);
     btn.type = 'button';
@@ -86,7 +87,7 @@ function renderComposerSlot(surface) {
     btn.dataset.slot = 'composer_bar';
     btn.dataset.tip = st.tip || def.label;
     btn.setAttribute('aria-label', st.tip || def.label);
-    if (st.active !== undefined) btn.setAttribute('aria-expanded', String(Boolean(st.active)));
+    if (st.active !== undefined) btn.setAttribute(def.displayKind === 'toggle' ? 'aria-pressed' : 'aria-expanded', String(Boolean(st.active)));
     if (st.disabled) btn.disabled = true;
 
     btn.append(widgetIconEl(def, st, isIconOnly ? 17 : 15));
@@ -94,6 +95,8 @@ function renderComposerSlot(surface) {
       if (def.displayKind === 'metric') {
         const val = st.shortBadge || st.badge || def.short;
         if (val) btn.append(el('span', 'w-value', val));
+      } else if (def.displayKind === 'toggle') {
+        btn.append(el('span', 'w-value', st.shortBadge || def.short), icon('chevron-down', 12));
       } else if (def.displayKind === 'state') {
         btn.append(el('span', 'w-value', st.shortBadge || st.badge || def.short));
       } else {

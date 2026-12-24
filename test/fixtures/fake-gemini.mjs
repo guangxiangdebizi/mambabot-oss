@@ -269,6 +269,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const priorTurns = sessions[sessionId] || 0;
       if (blocked()) {
         answer(m.id, '⚠ Verification Required');
+      } else if (text.includes('<source-')) { // 发送前翻译 (translate.js)
+        if (text.includes('translate-quota')) answer(m.id, '\n⚠ Individual quota reached. Resets in 3h.\n');
+        else if (text.includes('translate-tool')) {
+          update({ sessionUpdate: 'tool_call', toolCallId: 'tc-tr', kind: 'execute', title: 'ls', rawInput: { command: 'ls' }, status: 'in_progress' });
+          answer(m.id, 'ran it');
+        } else answer(m.id, 'EN-AGY');
       } else if (text === 'tier?') {
         answer(m.id, `ACP_TIER:${serviceTier}`);
       } else if (text === 'steer-slow') {

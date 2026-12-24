@@ -36,6 +36,9 @@ import { initDownloads } from './download.js';
 import { initQuote, quoteLines } from './quote.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts, joinTexts } from './drafts.js';
+import { adoptChat, initTranslate, openTranslateSettings, resetChat, syncTranslate, translateSummary, translated, translating, wantsTranslation } from './translate.js';
+import { ownText } from './translate-view.js';
+import { createUserMessage } from './user-message.js';
 import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, openCenter, refreshCenter } from './center.js';
@@ -57,7 +60,7 @@ import {
 } from './model-picker.js';
 import { dayKey, dayLabel } from './time.js';
 import {
-  createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton, timeStamp,
+  createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton,
 } from './steer.js';
 import {
   CHANGE_TOOLS, PATH_TOOLS, buildDiffNode, buildToolOutputNode, extractDiff,
@@ -833,7 +836,8 @@ function updateChrome() {
   ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? (liveSteer ? '追加到当前任务的下一步' : '排队补充到当前任务') : '发送'));
   const stopping = runMessage()?.status === 'stopping';
   syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, queuedCount });
-  ui.send.disabled = state.sending || state.loading || uploading || !hasContent
+  syncTranslate();
+  ui.send.disabled = state.sending || translating() || state.loading || uploading || !hasContent
     || state.attachments.some((a) => a.status === 'error') || !modelsOf().length;
   ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
@@ -1095,7 +1099,8 @@ function fillMessage(node, msg) {
   if (focusKey) node.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
 }
 
-const textOf = (msg) => msg.parts.filter((p) => p.type === 'text').map((p) => p.text || '').join('\n\n');
+const sentText = (msg) => msg.parts.filter((p) => p.type === 'text').map((p) => p.text || '').join('\n\n');
+const textOf = (msg) => ownText(msg, sentText(msg)); // as written; differs when it was sent translated
 
 function formatSize(n) {
   if (n < 1024) return `${n} B`;
@@ -1213,82 +1218,6 @@ function branchNav(msg) {
   label.setAttribute('aria-label', `第 ${i + 1} 个版本，共 ${sibs.length} 个`);
   nav.append(prev, label, next);
   return nav;
-}
-
-function fillUser(node, msg) {
-  if (msg.attachments?.length) {
-    const box = el('div', 'user-attach');
-    for (const a of msg.attachments) box.append(attachmentView(a));
-    node.append(box);
-  }
-  if (state.editing === msg.id) {
-    // One box per edit: the chat is redrawn under it (older messages, a reload), the text stays.
-    if (editing.id !== msg.id || !editing.box) editing = { id: msg.id, box: editBox(msg) };
-    node.append(editing.box);
-    return;
-  }
-  const text = textOf(msg);
-  if (text) node.append(el('div', 'bubble', text));
-  if (msg.status === 'sending') {
-    node.classList.add('sending');
-    node.append(el('div', 'msg-sending', '发送中…'));
-    return;
-  }
-  const actions = el('div', 'msg-actions');
-  const copy = iconButton('copy', '复制');
-  copy.dataset.action = 'copy-msg';
-  copy.dataset.id = msg.id;
-  actions.append(copy);
-  if (!isLive() && canBranchFrom(msg.parentId)) {
-    const edit = iconButton('edit', '编辑消息');
-    edit.dataset.action = 'edit';
-    edit.dataset.id = msg.id;
-    edit.dataset.focusKey = `${msg.id}-edit`;
-    actions.append(edit);
-  }
-  if (!isLive()) {
-    const del = iconButton('trash', '删除消息及后续分支');
-    del.dataset.action = 'del-msg';
-    del.dataset.id = msg.id;
-    actions.append(del);
-  }
-  const nav = branchNav(msg);
-  if (nav) actions.append(nav);
-  const time = timeStamp(msg.createdAt);
-  if (time) actions.append(time);
-  node.append(actions);
-}
-
-let editing = { id: null, box: null };
-function editBox(msg) {
-  const box = el('div', 'edit-box');
-  const ta = el('textarea');
-  ta.value = textOf(msg);
-  ta.setAttribute('aria-label', '编辑消息');
-  ta.dataset.focusKey = `${msg.id}-editing`;
-  const resize = fitText(ta);
-  ta.addEventListener('input', resize);
-  ta.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { state.editing = null; render(); }
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !coarse.matches) {
-      e.preventDefault();
-      submitEdit(msg, ta.value);
-    }
-  });
-  const actions = el('div', 'edit-actions');
-  if (getLifecycle()?.effective?.showEditBranchNote) {
-    actions.append(el('span', 'edit-note', getLifecycle()?.effectiveStage === 'onboarding' ? '发送后会生成新的分支，原消息仍可切换查看' : '将创建新分支'));
-  }
-  const cancel = el('button', 'btn btn-ghost btn-sm', '取消');
-  cancel.type = 'button';
-  cancel.addEventListener('click', () => { state.editing = null; render(); });
-  const ok = el('button', 'btn btn-primary btn-sm', '发送');
-  ok.type = 'button';
-  ok.addEventListener('click', () => submitEdit(msg, ta.value));
-  actions.append(cancel, ok);
-  box.append(ta, actions);
-  requestAnimationFrame(() => { resize(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });
-  return box;
 }
 
 function modelBadge(msg) {
@@ -1733,10 +1662,15 @@ async function send(extra = {}) {
     askSide(question);
     return;
   }
-  if (isLive()) { sendFollowup(text, ready); return; }
+  const sent = fromComposer && wantsTranslation(text) ? await translated(text) : undefined; // 发送前翻译
+  if (sent === null || (sent && state.sending)) return;
+  const payload = sent ? sent.text : text;
+  const translation = sent?.translation || undefined;
+  if (isLive()) { sendFollowup(payload, ready, translation); return; }
   state.sending = true;
   const saved = { text: ui.input.value, attachments: state.attachments.slice() };
   const draft = !state.conv;
+  const fromKey = composerKey();
   if (draft) {
     state.conv = {
       id: null, title: '', messages: [], leafId: null, settings: null, projectId: state.draftProject, btw: [], pending: true,
@@ -1747,7 +1681,7 @@ async function send(extra = {}) {
   const parentId = path.length ? path[path.length - 1].id : null;
   const temp = {
     id: localId(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'sending',
-    parts: [{ type: 'text', text }], attachments: ready.map((a) => ({ id: a.id, name: a.name, type: a.type, size: a.size, image: a.image })),
+    parts: [{ type: 'text', text: payload }], translation, attachments: ready.map((a) => ({ id: a.id, name: a.name, type: a.type, size: a.size, image: a.image })),
   };
   const prevLeaf = conv.leafId;
   conv.messages.push(temp);
@@ -1765,11 +1699,12 @@ async function send(extra = {}) {
     const attachments = ready.map((a) => a.id);
     let res;
     if (draft) {
-      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text, attachments }, ...bodyExtra });
+      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, ...bodyExtra });
       Object.assign(conv, res.conversation, { pending: false });
+      adoptChat(fromKey, `c:${conv.id}`);
       if (state.conv === conv) history.replaceState(null, '', `#${conv.id}`);
     } else {
-      res = await deliver(`/api/conversations/${conv.id}/messages`, { text, parentId, attachments, ...selBody(), ...bodyExtra });
+      res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, ...selBody(), ...bodyExtra });
     }
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.messages.push(res.userMessage, res.assistantMessage);
@@ -1798,12 +1733,12 @@ async function send(extra = {}) {
 }
 
 /** Adds to the running reply; Claude Code picks it up after the step it is on. */
-async function sendFollowup(text, ready) {
+async function sendFollowup(text, ready, translation) {
   const conv = state.conv;
   const msgId = state.run.messageId;
   const saved = { text: ui.input.value, attachments: state.attachments.slice() };
   const temp = {
-    id: localId(), text, createdAt: new Date().toISOString(), sending: true,
+    id: localId(), text, translation, createdAt: new Date().toISOString(), sending: true,
     attachments: ready.map((a) => ({ id: a.id, name: a.name, type: a.type, size: a.size, image: a.image })),
   };
   const msg = byId().get(msgId);
@@ -1816,7 +1751,7 @@ async function sendFollowup(text, ready) {
   state.sending = true;
   updateChrome();
   try {
-    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { text, attachments: ready.map((a) => a.id) });
+    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { text, translation, attachments: ready.map((a) => a.id) });
     for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
     // The stream usually reports it too; whichever comes first shows it.
     const m = conv.messages.find((x) => x.id === msgId);
@@ -1866,9 +1801,13 @@ function bringBtw(b) {
 
 async function submitEdit(msg, value) {
   const text = value.trim();
-  if (!text && !msg.attachments?.length) return;
+  const attachments = (msg.attachments || []).map((a) => a.id);
+  if (!text && !attachments.length) return;
+  if (isLive() || state.sending) return;
+  const sent = wantsTranslation(text) ? await translated(text, { kind: 'edit', parentId: msg.parentId, live: false, attachments }) : undefined;
+  if (sent === null) return;
   await startTurn(`/api/conversations/${state.conv.id}/messages`, {
-    text, parentId: msg.parentId, attachments: (msg.attachments || []).map((a) => a.id), ...selBody(),
+    text: sent ? sent.text : text, translation: sent?.translation || undefined, parentId: msg.parentId, attachments, ...selBody(),
   }, () => { state.editing = null; });
 }
 
@@ -1939,7 +1878,7 @@ const attachments = createAttachments({
   kept: (a) => state.attachments.includes(a) || drafts.allExtras().some((d) => d.attachments?.includes(a)),
 });
 function renderAttachments() { attachments.render(); }
-function addFiles(files) { attachments.add(files); }
+function addFiles(files) { if (translating()) toast('翻译中，发出后再添加附件'); else attachments.add(files); }
 
 /* ================= layout ================= */
 
@@ -1965,6 +1904,7 @@ const fitInput = fitText(ui.input);
 function autosize() { fitInput(); updateChrome(); }
 
 function newChat(projectId = null) {
+  resetChat(`new:${projectId || ''}`);
   startDraft(projectId);
   if (narrow.matches) setDrawer(false);
 }
@@ -2031,7 +1971,7 @@ const settingsHooks = {
   confirmAction: confirmDialog,
   currentProject, currentRuntime: () => runtimeInfo(currentRuntime()), projects: () => state.projects,
   api, toast, getTheme, setTheme, logout: doLogout, confirmLogout: confirmDialog, askAi: askAiPrompt, openMemory, openUsage,
-  reloadModels: loadModels,
+  reloadModels: loadModels, translateSummary, openTranslateSettings,
   openModelPop: () => { document.getElementById('settings-dialog')?.close(); openModelPop(); },
   runtimes: () => state.runtimes,
   defaultRuntime: () => state.defaultRuntime,
@@ -2048,6 +1988,27 @@ initUsage({
   openStatus, openSettings,
 });
 initSettings(settingsHooks);
+const fillUser = createUserMessage({
+  state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render,
+});
+initTranslate({
+  api, deliver, toast, ui, input: ui.input,
+  prefs: () => state.prefs || {}, setPrefs: settingsHooks.setPrefs,
+  runtimes: () => state.runtimes, currentRuntime,
+  chatKey: composerKey, composerText: () => ui.input.value.trim(), saveDraft: () => saveComposer(),
+  pin: () => ({
+    convId: state.conv?.id || null, projectId: state.conv ? state.conv.projectId : state.draftProject, live: isLive(),
+    parentId: isLive() ? state.run.messageId : (visiblePath().at(-1)?.id ?? null), sel: selBody(),
+    attachments: state.attachments.filter((a) => a.status === 'ready').map((a) => a.id),
+  }),
+  dropDraft: (key, text) => {
+    const shown = composerKey() === key;
+    if ((shown ? ui.input.value : drafts.get(key)?.text || '').trim() !== text) return;
+    drafts.delete(key);
+    if (shown) { loadComposer(); reloadCurrent(); }
+  },
+  onChange: () => updateChrome(), refreshList,
+});
 initSidebarFooter({
   runtimes: () => state.runtimes, defaultRuntime: () => state.defaultRuntime, openSettings,
   closeDrawer: () => { if (narrow.matches) setDrawer(false); },
@@ -2292,7 +2253,7 @@ ui.messages.addEventListener('click', (e) => {
     loadFullText(byId().get(id)).then((msg) => copyText(textOf(msg), btn))
       .catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
   }
-  else if (action === 'edit') { state.editing = id; editing = { id: null, box: null }; render(); }
+  else if (action === 'edit') { state.editing = id; fillUser.reset(); render(); }
   else if (action === 'regenerate') regenerate(id);
   else if (action === 'regen-menu') chatActions.openRegenerateMenu(btn, id, regenerate);
   else if (action === 'fork-msg') chatActions.forkConversation(state.conv?.id, id);

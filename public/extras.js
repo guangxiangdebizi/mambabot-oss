@@ -14,6 +14,7 @@ import { setContextMeter } from './context-meter.js';
 import { initSnippets, slashSnippetRows } from './snippets.js';
 import { snippetQuery } from './snippet-fill.js';
 import './voice.js';
+import { ownText } from './translate-view.js';
 
 export { openSettings, openTasks, openUsage };
 
@@ -67,11 +68,11 @@ export async function exportMarkdown(id) {
     out.push(`## ${who}`, '');
     for (const a of m.attachments || []) out.push(`> 附件：${a.name}`);
     for (const p of m.parts) {
-      if (p.type === 'text' && p.text) out.push(p.text, '');
+      if (p.type === 'text' && p.text) out.push(ownText(m, p.text), '');
       else if (p.type === 'file' && p.attachment) out.push(`> 展示的文件：${p.attachment.name}${p.caption ? `（${p.caption}）` : ''}`, '');
       else if (p.type === 'compact' && p.state === 'done') out.push('*（上下文已压缩）*', '');
       else if (p.type === 'notice') out.push(`> ${p.text}`, '');
-      else if (p.type === 'followup') out.push(`**我（追加${p.undelivered ? '，未送达' : ''}）：** ${p.text || ''}`, '');
+      else if (p.type === 'followup') out.push(`**我（追加${p.undelivered ? '，未送达' : ''}）：** ${ownText(p, p.text) || ''}`, '');
     }
     if (m.error) out.push(`> ${m.error}`, '');
   }

@@ -5,6 +5,7 @@ import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { progressText, sideHistoryText } from './sidequestion.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { clientIdOf } from './idempotency.js';
+import { readTranslation } from './translate-meta.js';
 
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 const MAX_MESSAGE = 20000;
@@ -44,7 +45,7 @@ export function createSteerRoutes({
   async function addFollowup(conv, body, clientId) {
     const NOT_RUNNING = '这条回复已经结束，请直接发送';
     if (!runs.isRunning(conv.id)) throw new HttpError(409, NOT_RUNNING);
-    const { text, files } = await readInput(body);
+    const { text, files, translation } = await readInput(body);
     if (COMPACT_RE.test(text)) throw new HttpError(400, '压缩上下文要等当前回复结束');
     const entry = {
       id: crypto.randomUUID(),
@@ -53,6 +54,7 @@ export function createSteerRoutes({
       attachmentIds: files.map((f) => f.id),
       createdAt: new Date().toISOString(),
       ...(clientId ? { clientId } : {}),
+      ...(translation ? { translation } : {}),
     };
     const live = runs.active.get(conv.id);
     const content = await contentFor(text, files, live?.remote ? { machine: live.remote.host } : null);
@@ -90,7 +92,12 @@ export function createSteerRoutes({
     }
     const text = texts.join('\n\n');
     if (text.length > MAX_MESSAGE) throw new HttpError(400, `合并后的消息过长（最多 ${MAX_MESSAGE} 字）`);
-    return { text, files };
+    // Several messages sent as one: the originals join the same way, so what is shown still matches.
+    const said = [...pulled, inline].filter((p) => (p.text || '').trim());
+    const translated = said.find((p) => p.translation);
+    const original = translated && said.map((p) => p.translation?.original || p.text.trim()).join('\n\n');
+    const translation = translated ? readTranslation({ translation: { ...translated.translation, original } }, text, MAX_MESSAGE * 2) : null;
+    return { text, files, translation };
   }
 
   async function steerConversation(req, res, conv, preBody = null) {

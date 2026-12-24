@@ -1,5 +1,7 @@
 import { el } from './dom.js';
 import { icon } from './icons.js';
+import { translated, wantsTranslation } from './translate.js';
+import { ownText, sentNote } from './translate-view.js';
 import { clock, elapsed, fullTime } from './time.js';
 
 const TOOL_LABEL = {
@@ -66,7 +68,8 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
     for (const a of part.attachments) files.append(attachmentView(a));
     box.append(files);
   }
-  if (part.text) box.append(el('div', 'bubble', part.text));
+  if (part.text) box.append(el('div', 'bubble', ownText(part, part.text)));
+  if (part.translation) box.append(sentNote(part, part.text));
   if (!queued && !part.undelivered && !part.sending) {
     const time = timeStamp(part.createdAt, 'followup-note msg-time');
     if (time) box.append(time);
@@ -107,7 +110,7 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
       b.type = 'button';
       b.dataset.action = 'refill-followup';
       b.dataset.id = part.id || '';
-      b.dataset.text = part.text || '';
+      b.dataset.text = ownText(part, part.text) || '';
       note.append(b);
     }
     box.append(note);
@@ -142,10 +145,9 @@ export function syncStopButton(stopBtn, steerBtn, { live, stopping, steerMode, h
   steerBtn.hidden = !steerMode;
   if (!steerMode) return;
   steerBtn.disabled = !live || stopping;
-  steerBtn.replaceChildren(
-    icon('steer', 14),
-    el('span', '', stopping ? '打断中…' : (hasDraft ? '打断并发送' : `立即发送${queuedCount > 1 ? ` (${queuedCount})` : ''}`)),
-  );
+  const label = el('span', '', stopping ? '打断中…' : (hasDraft ? '打断' : `立即发送${queuedCount > 1 ? ` (${queuedCount})` : ''}`));
+  if (hasDraft && !stopping) label.append(el('span', 'steer-rest', '并发送')); // dropped on a crowded phone row
+  steerBtn.replaceChildren(icon('steer', 14), label);
   steerBtn.title = hasDraft
     ? '打断当前回复并立即发送输入内容（⌘/Ctrl+Enter）'
     : '打断当前回复，立即发送排队的补充消息';
@@ -159,7 +161,7 @@ export function createSteerController({
 
   function putInComposer(entry) {
     const cur = ui.input.value.trim();
-    ui.input.value = [cur, entry?.text || ''].filter(Boolean).join('\n\n');
+    ui.input.value = [cur, ownText(entry, entry?.text) || ''].filter(Boolean).join('\n\n');
     const restored = attachmentsToComposerItems(entry?.attachments || [], localId);
     if (restored.length) {
       const seen = new Set(state.attachments.map((a) => a.id).filter(Boolean));
@@ -178,7 +180,14 @@ export function createSteerController({
       return;
     }
     setError(ui.composerError, '');
-    const text = includeComposer ? ui.input.value.trim() : '';
+    let text = includeComposer ? ui.input.value.trim() : '';
+    let translation;
+    if (wantsTranslation(text)) { // 发送前翻译
+      const sent = await translated(text, { kind: 'steer' });
+      if (!sent || steering) return;
+      text = sent.text;
+      translation = sent.translation || undefined;
+    }
     const ready = includeComposer ? state.attachments.filter((a) => a.status === 'ready') : [];
     const saved = includeComposer ? { text: ui.input.value, attachments: state.attachments.slice() } : null;
     if (includeComposer && (text || ready.length)) {
@@ -198,7 +207,7 @@ export function createSteerController({
         method: 'POST',
         body: {
           idemKey: localId(),
-          ...(text ? { text } : {}),
+          ...(text ? { text, translation } : {}),
           ...(ready.length ? { attachments: ready.map((a) => a.id) } : {}),
           ...selBody(),
         },

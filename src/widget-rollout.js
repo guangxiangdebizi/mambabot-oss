@@ -4,7 +4,7 @@
 import { DEFAULT_LAYOUTS, SLOT_MAP, SURFACE_IDS, WIDGET_IDS } from './ui-layout-schema.js';
 
 /** Widgets added after saved layouts started recording the widgets they knew. */
-export const ROLLOUT_WIDGETS = ['voice', 'handoff'];
+export const ROLLOUT_WIDGETS = ['voice', 'handoff', 'translate'];
 
 /** The widget ids a saved layout already knew (null: saved before this was recorded). */
 export const knownWidgets = (recorded) => (Array.isArray(recorded) ? recorded : WIDGET_IDS.filter((id) => !ROLLOUT_WIDGETS.includes(id)));

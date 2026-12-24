@@ -1,5 +1,5 @@
 // Stand-in for `claude -p --input-format stream-json --output-format stream-json`.
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
 // Behaviour is chosen by the user prompt: slow | steps | background | tool | crash | args | echo | (default).
@@ -86,6 +86,18 @@ function askPermission(toolName, input) {
 async function onUser(content) {
   const text = textOf(content);
   out({ type: 'system', subtype: 'init', session_id: sessionId, model: runtimeModel });
+  if (has('--safe-mode')) { // 发送前翻译 (translate.js): "translates" by tagging what is between the tags
+    const source = text.replace(/^<source-[0-9a-f]+>\n|\n<\/source-[0-9a-f]+>$/g, '');
+    if (process.env.FAKE_TRANSLATE_LOG) appendFileSync(process.env.FAKE_TRANSLATE_LOG, `${JSON.stringify({ args, cwd: process.cwd(), source })}\n`);
+    if (source.includes('translate-slow')) return true; // until it is killed
+    if (source.includes('translate-quota')) {
+      out({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your limit · resets 3pm", session_id: sessionId, permission_denials: [] });
+      return;
+    }
+    if (source.includes('translate-delay')) await new Promise((r) => setTimeout(r, 1500));
+    result(`EN: ${source}`);
+    return;
+  }
   if (text.includes('crash')) process.exit(3);
   if (isMcpPrompt(text)) {
     // --mcp-config: a file (or JSON text), as the real CLI takes it.

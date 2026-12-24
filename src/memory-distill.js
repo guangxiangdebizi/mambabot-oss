@@ -5,6 +5,7 @@
 // and optional AI deep semantic consolidation on user request.
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { ownParts } from './translate-meta.js';
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const DEFAULT_WINDOW_DAYS = 14;
@@ -42,7 +43,7 @@ function cleanUserText(raw) {
 function extractTextOfMessage(msg) {
   if (typeof msg?.text === 'string' && msg.text.trim()) return msg.text;
   if (Array.isArray(msg?.parts)) {
-    return msg.parts.filter((p) => p?.type === 'text' && p.text).map((p) => p.text).join('\n');
+    return ownParts(msg).filter((p) => p?.type === 'text' && p.text).map((p) => p.text).join('\n');
   }
   return '';
 }

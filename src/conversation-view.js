@@ -6,6 +6,7 @@ import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { sessionCost } from './context.js';
 import { computeContextMeter, meterFromStatusContext } from './context-meter.js';
 import { matchConversation } from './search.js';
+import { ownParts } from './translate-meta.js';
 
 const compress = promisify(gzip);
 const PAGE_BYTES = 64 * 1024;
@@ -128,7 +129,7 @@ export function conversationSummary(conv, runs) {
 /** About 60 characters of message text around the first match of `q` (lowercase), or null. */
 export function messageExcerpt(conv, q) {
   for (const m of conv.messages) {
-    for (const p of m.parts || []) {
+    for (const p of [...ownParts(m), ...(m.parts || [])]) { // what was written first, then what was sent
       if ((p.type !== 'text' && p.type !== 'followup') || !p.text) continue;
       const text = p.text.replace(/\s+/g, ' ');
       const i = text.toLowerCase().indexOf(q);

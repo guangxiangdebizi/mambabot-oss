@@ -1,6 +1,7 @@
 // Full-text multi-term search across conversations (title, messages, tool outputs, attachments,
 // and /btw side questions), in-chat branch search, and zero-cost live context-window metering.
 import { pathTo } from './store.js';
+import { ownParts } from './translate-meta.js';
 
 export function tokenizeQuery(raw) {
   return String(raw || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
@@ -18,7 +19,10 @@ function makeExcerpt(raw, term) {
 
 function messageTexts(msg) {
   const chunks = [];
-  for (const p of msg.parts || []) {
+  // A translated message is found by what was written as well as by what was sent.
+  const sent = msg.parts || [];
+  ownParts(msg).forEach((p, i) => { if (p !== sent[i] && p.text) chunks.push({ field: 'text', text: p.text }); });
+  for (const p of sent) {
     if ((p.type === 'text' || p.type === 'followup') && p.text) chunks.push({ field: 'text', text: p.text });
     else if (p.type === 'tool') {
       const joined = [p.summary, p.detail, p.output].filter(Boolean).join('\n');

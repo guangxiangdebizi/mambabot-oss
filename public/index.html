@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="/drilldown.css">
   <link rel="stylesheet" href="/failover.css">
   <link rel="stylesheet" href="/composer-aids.css">
+  <link rel="stylesheet" href="/translate.css">
   <link rel="stylesheet" href="/project-browser.css">
   <link rel="stylesheet" href="/topbar.css">
   <link rel="stylesheet" href="/cli-settings.css">
@@ -43,6 +44,9 @@
   <link rel="modulepreload" href="/drilldown.js">
   <link rel="modulepreload" href="/time.js">
   <link rel="modulepreload" href="/steer.js">
+  <link rel="modulepreload" href="/translate.js">
+  <link rel="modulepreload" href="/translate-view.js">
+  <link rel="modulepreload" href="/user-message.js">
   <link rel="modulepreload" href="/markdown.js">
   <link rel="modulepreload" href="/highlight.js">
   <link rel="modulepreload" href="/reader.js">
@@ -199,6 +203,7 @@
         <button id="jump" type="button" class="jump" aria-label="跳到最新消息" data-icon="arrow-down" hidden></button>
         <div id="slash-pop" class="slash-pop" role="listbox" aria-label="指令" hidden></div>
         <div id="mention-pop" class="mention-pop" role="listbox" aria-label="文件与记忆引用" hidden></div>
+        <div id="translate-strip" class="tr-strip" role="status" hidden></div>
         <form id="composer" class="composer" novalidate>
           <div id="attach-list" class="attach-list" hidden></div>
           <label for="input" class="sr-only">消息</label>
