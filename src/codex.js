@@ -361,10 +361,11 @@ export class CodexRunner {
       ...codexPermissions(opts.permissionMode, { noSandbox: run.remote?.os === 'windows' }),
       developerInstructions: `${manager.handoff(opts.permissionMode || 'manual', run.cwd, opts.project, 'codex', run.remote)}\n你是 Codex。需要向所有者提问时，直接在回复里提出，不调用结构化 request_user_input。`,
     };
-    const config = manager.cliSettings?.codexConfig();
+    const own = manager.cliSettings?.codexConfig();
+    const config = opts.contextLimit ? { ...own, model_context_window: opts.contextLimit } : own;
     const call = (fn, p) => fn(config ? { ...p, config } : p).catch((error) => {
       if (!config || client.exited || !/configuration/i.test(error.message)) throw error;
-      run.translator.pushPart({ type: 'notice', text: `这一版 Codex 不接受 CLI 设置里的某一项，这条回复先不用：${error.message.split('\n')[0].slice(0, 200)}` });
+      run.translator.pushPart({ type: 'notice', text: `这一版 Codex 不接受 CLI 设置${opts.contextLimit ? '或上下文额度' : ''}里的某一项，这条回复先不用：${error.message.split('\n')[0].slice(0, 200)}` });
       return fn(p);
     });
     let thread = null;

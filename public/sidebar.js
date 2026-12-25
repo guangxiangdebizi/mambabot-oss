@@ -12,6 +12,7 @@ import { getUiConfig } from './ui-prefs.js';
 import { createProjectFoldStore, selectVisibleProjectChats, selectVisibleProjects } from './sidebar-collapse.js';
 import { activeProjects, archivedProjects, outsideArchive } from './sidebar-archive.js';
 import { createProjectMenu } from './sidebar-project-menu.js';
+import { createScheduledSection } from './sidebar-scheduled.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -38,25 +39,28 @@ let sorter = null;
 let renderLater = false; // a re-render asked for during a drag, done when it ends
 let foldStore = null;
 let projectMenu = null;
+let scheduled = null;
 
 const LIST_PAGE = 40;
-// Without a search or filter the main list holds ungrouped active chats; projects list their own.
+// Without a search or filter the main list holds ungrouped active chats; projects list their own,
+// and scheduled runs are rows of their own (`scheduled`, sidebar-scheduled.js).
 const listQuery = (extra) => {
   const p = new URLSearchParams({ limit: String(extra.limit || LIST_PAGE) });
   const f = state.listFilter || '';
   if (f === 'archived') p.set('archived', '1');
   else if (f) p.set('state', f);
   if (state.query.trim()) p.set('q', state.query.trim());
-  else if (!f) { p.set('project', 'none'); p.set('pinned', '0'); }
+  else if (!f) { p.set('project', 'none'); p.set('pinned', '0'); p.set('scheduled', 'tasks'); }
   if (extra.before) p.set('before', extra.before);
   return `/api/conversations?${p}`;
 };
-// Pinned chats have their own section, except those of an archived project: they are listed in it.
-const projectChats = (p) => api(`/api/conversations?project=${encodeURIComponent(p.id)}${p.archived ? '' : '&pinned=0'}`).then((d) => d.conversations);
+// Pinned chats and scheduled runs have their own sections, except those of an archived project:
+// they are listed in it.
+const projectChats = (p) => api(`/api/conversations?project=${encodeURIComponent(p.id)}${p.archived ? '' : '&pinned=0&scheduled=0'}`).then((d) => d.conversations);
 
 export function findConv(id) {
   return state.conversations.find((c) => c.id === id) || (state.pinnedConvs || []).find((c) => c.id === id)
-    || [...state.projectConvs.values()].flat().find((c) => c.id === id) || null;
+    || [...state.projectConvs.values()].flat().find((c) => c.id === id) || scheduled?.chats().find((c) => c.id === id) || null;
 }
 export const findProject = (id) => (id && state.projects.find((p) => p.id === id)) || null;
 /** Project of the open chat (or of the new chat being drafted). */
@@ -69,8 +73,10 @@ export async function refreshList() {
     const limit = Math.min(200, Math.max(LIST_PAGE, state.conversations.length));
     const [data, proj, pins] = await Promise.all([api(listQuery({ limit })), api('/api/projects'), api('/api/conversations?pinned=1')]);
     const open = state.query.trim() ? [] : proj.projects.filter((p) => state.openProjects.has(p.id));
-    const lists = await Promise.all(open.map(async (p) => [p.id, await projectChats(p)]));
+    const [showRuns, ...lists] = await Promise.all([scheduled.reload(), ...open.map(async (p) => [p.id, await projectChats(p)])]);
     if (seq !== state.listSeq) return;
+    showRuns();
+    if (data.scheduledTasks || !(state.query.trim() || state.listFilter)) state.scheduledTasks = data.scheduledTasks || [];
     state.conversations = data.conversations;
     state.pinnedConvs = pins.conversations;
     state.listCursor = data.nextCursor;
@@ -161,7 +167,8 @@ function pinnedSection() {
   return [box];
 }
 
-function convRow(c, { inProject = false } = {}) {
+/** `label` stands in for the title, `note` for the line under it. */
+function convRow(c, { inProject = false, label: name = '', note = '' } = {}) {
   const li = el('li', `conv-li${state.conv?.id === c.id ? ' current' : ''}`);
   if (batchMode) {
     const chk = el('input', 'conv-chk');
@@ -177,10 +184,10 @@ function convRow(c, { inProject = false } = {}) {
   if (c.matchedMessageId) btn.dataset.around = c.matchedMessageId;
   if (state.conv?.id === c.id) btn.setAttribute('aria-current', 'page');
   const label = el('span', 'conv-text');
-  label.append(titleLine(c.title || '新对话'));
+  label.append(name ? el('span', 'conv-title', name) : titleLine(c.title || '新对话'));
   // Searching, filtered, or in the pinned section, a chat names its project.
   const project = !inProject && (state.query.trim() || state.listFilter || c.pinned) && findProject(c.projectId);
-  if (c.snippet || project) label.append(el('span', 'conv-snippet', c.snippet || `项目：${project.name}`));
+  if (c.snippet || note || project) label.append(el('span', 'conv-snippet', c.snippet || note || `项目：${project.name}`));
   btn.append(label);
   if (c.pinned) btn.append(pinBadge());
   if (c.activityState === 'approval') {
@@ -325,7 +332,7 @@ function projectSection({ archived = false } = {}) {
 function renderFilterBar() {
   if (!ui.filters) return;
   const f = state.listFilter || '';
-  const all = [...state.conversations, ...(state.pinnedConvs || []), ...[...state.projectConvs.values()].flat()];
+  const all = [...state.conversations, ...(state.scheduledTasks || []), ...(state.pinnedConvs || []), ...[...state.projectConvs.values()].flat()];
   const hasAny = all.length > 0 || archivedProjects(state.projects).length > 0 || Boolean(f) || batchMode;
   ui.filters.hidden = !hasAny;
   if (!hasAny) return;
@@ -401,7 +408,7 @@ export function renderList() {
   listObserver.disconnect();
   ui.groups.replaceChildren();
   ui.convEmpty.hidden = true;
-  if (!flat) ui.groups.append(projectSection(), ...pinnedSection());
+  if (!flat) ui.groups.append(projectSection(), ...pinnedSection(), ...scheduled.section());
   const away = f === 'archived' && !q && archivedProjects(state.projects).length > 0;
   if (away) ui.groups.append(projectSection({ archived: true }));
   if (!list.length && !away) {
@@ -472,6 +479,9 @@ async function saveOrder(list, ids) {
   }
 }
 
+/** The scheduled tasks changed (tasks event). */
+export const onSidebarTasks = (tasks) => scheduled?.onTasks(tasks);
+
 /** Pin or unpin a chat (its menu); pinned chats sit in their own section at the top. */
 export async function setChatPinned(id, pinned) {
   try {
@@ -512,6 +522,7 @@ export function initSidebar(h) {
   hooks = h;
   foldStore = createProjectFoldStore(store);
   projectMenu = createProjectMenu({ state, api, toast, hooks, foldStore, findProject, currentProject, refreshList, renderList, saveOpenProjects });
+  scheduled = createScheduledSection({ state, api, toast, hooks, foldStore, convRow, refreshList, renderList, selecting: () => batchMode });
   sorter = makeSortable(ui.groups, {
     handle: '.proj-item, [data-sort-group] .conv-item',
     scroller: document.querySelector('.conv-nav'),
@@ -525,6 +536,7 @@ export function initSidebar(h) {
       renderBatchBar();
       return;
     }
+    if (scheduled.onClick(e)) return;
     if (e.target.closest('[data-action="new-project"]')) { hooks.newProject(); return; }
     const pmore = e.target.closest('.proj-more');
     if (pmore) { projectMenu(pmore, pmore.dataset.project); return; }
@@ -552,7 +564,8 @@ export function initSidebar(h) {
     }
     hooks.closeDrawer();
     const around = btn.dataset.around || null;
-    if (btn.dataset.id !== state.conv?.id || around) hooks.openConversation(btn.dataset.id, around ? { around } : {});
+    // One that could not be read is not open yet: choosing it is another try.
+    if (btn.dataset.id !== state.conv?.id || around || state.conv.failed) hooks.openConversation(btn.dataset.id, around ? { around } : {});
   });
   let searchTimer = null;
   ui.search.addEventListener('input', () => {

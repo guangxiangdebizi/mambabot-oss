@@ -4,6 +4,7 @@ import {
   filterConversations, makeTitle, messageView, sendConversationJson,
 } from './conversation-view.js';
 import { carryOver } from './handoff.js';
+import { linkNote } from './conversation-read.js';
 import { codexThreadPlan } from './codex.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { explainRemote } from './remote-runtimes.js';
@@ -25,7 +26,7 @@ export function createChatRoutes({
   switchingCli = () => false,
   failover = null,
   cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
-  contextProbe, side, shares, runTools, linkStats, events, projectConfig = null, memoryMeta = null,
+  contextProbe, limits = null, side, shares, runTools, linkStats, events, projectConfig = null, memoryMeta = null, foldRuns = () => true,
   getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
   dirOf, geminiDirOf = () => cfg.geminiDir, codexHomeOf = () => cfg.codexHome, cwdOf, geminiContextOf = null, geminiPlanOf = null, meterOf = null,
@@ -66,7 +67,7 @@ export function createChatRoutes({
   }
 
   const { selection, chatSelection, ensureRemote, validateSettingsPatch } = createChatSelection({
-    runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover,
+    runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover, limits,
   });
 
   function remoteRunFor(sel, conv, project) {
@@ -87,7 +88,11 @@ export function createChatRoutes({
     };
   }
 
-  async function contentFor(text, files, rt) {
+  /** For links to other chats, where the reply gets the tool that reads them. */
+  const chatNote = (text, rt) => (COMPACT_RE.test(text) || (rt?.machine && !cfg.durableRuns) ? '' : linkNote(text, (id) => store.get(id)));
+
+  async function contentFor(written, files, rt) {
+    const text = written + chatNote(written, rt);
     // Upload all attachments (including images) when running on a remote machine so remote scripts
     // can read the file path and >5MB images that cannot be inlined are never lost.
     const needsCopy = Boolean(rt?.machine && files.length);
@@ -207,7 +212,7 @@ export function createChatRoutes({
         if (appendUser) conv.messages.push(userMessage);
         conv.messages.push(assistantMessage);
         conv.leafId = assistantMessage.id;
-        conv.settings = { provider: sel.provider, account: sel.account ?? null, ...machineField(sel), model: sel.model, effort: sel.effort || null, ...(sel.serviceTier ? { serviceTier: sel.serviceTier } : {}) };
+        conv.settings = { provider: sel.provider, account: sel.account ?? null, ...machineField(sel), model: sel.model, effort: sel.effort || null, ...(sel.serviceTier ? { serviceTier: sel.serviceTier } : {}), ...(sel.contextLimit ? { contextLimit: sel.contextLimit } : {}) };
         store.touch(conv);
         return runs.start(conv, assistantMessage, content, options);
       } catch (err) {
@@ -233,7 +238,7 @@ export function createChatRoutes({
       name, type: s.type || 'http', url: s.url, headers: Object.entries(s.headers || {}).map(([name, value]) => ({ name, value })),
     })) : [];
     const run = launch({
-      model: sel.model, effort: sel.effort, serviceTier: sel.serviceTier || null, resume, runId, extraArgs, permissionMode: effPerm, timeoutSec, stallTimeoutSec,
+      model: sel.model, effort: sel.effort, serviceTier: sel.serviceTier || null, contextLimit: sel.contextLimit || null, resume, runId, extraArgs, permissionMode: effPerm, timeoutSec, stallTimeoutSec,
       cwd: cwdOf(conv), project: project && { id: project.id, name: project.name, remote: remoteInfo(project, offline) },
       mcpServers, provider: selectedProvider, account: sel.account ?? null,
       claudeDir: selectedProvider === 'claude' ? dirOf(sel.account ?? null) : undefined,
@@ -319,7 +324,7 @@ export function createChatRoutes({
     const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
     if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
     let settings = { provider: rt.provider, account: rt.account, ...machineField(rt), ...defaultSel(catalogKey(rt)) };
-    if ((body.model || body.serviceTier) && body.message == null) settings = validateSettingsPatch(body, rt);
+    if ((body.model || body.serviceTier) && body.message == null) settings = await validateSettingsPatch(body, rt);
     let project = null;
     if (body.projectId) {
       project = projects.get(String(body.projectId));
@@ -421,7 +426,7 @@ export function createChatRoutes({
     if (body.settings && typeof body.settings === 'object') {
       const rt = typeof body.settings.runtime === 'string' && body.settings.runtime ? resolveRuntime(body.settings.runtime) : runtimeOf(conv);
       if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
-      conv.settings = validateSettingsPatch(body.settings, rt);
+      conv.settings = await validateSettingsPatch(body.settings, rt, conv);
     }
     if (typeof body.leafId === 'string') {
       if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，暂时不能切换分支');
@@ -446,6 +451,7 @@ export function createChatRoutes({
         if (!p) throw new HttpError(400, '项目不存在');
         conv.projectId = p.id;
       }
+      conv.taken = true; // the owner chose where it goes, so a scheduled run is listed there
     }
     if (Object.keys(body).some((k) => !['pinned', 'archived', 'projectId'].includes(k))) store.touch(conv);
     await store.saveNow(conv);
@@ -454,7 +460,9 @@ export function createChatRoutes({
   }
 
   function listConversations(res, url) {
-    return sendJson(res, 200, filterConversations(store.list(), url.searchParams, runs));
+    return sendJson(res, 200, filterConversations(store.list(), url.searchParams, runs, {
+      foldRuns: foldRuns(), archivedProjects: new Set(projects.list().filter((p) => p.archived).map((p) => p.id)),
+    }));
   }
 
   async function handleConversation(req, res, url, method, conv, action, sub) {
@@ -578,7 +586,7 @@ export function createChatRoutes({
     if (!conv.title) conv.title = makeTitle(`定时：${task.name}`);
     const { run } = await startTurn(conv, {
       appendUser: true, expectedLeaf: parentId, expectedProjectId: task.projectId ?? null,
-      parentId, userMessage, content: task.prompt, sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
+      parentId, userMessage, content: task.prompt + chatNote(task.prompt, sel), sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
       permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: task.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC, scheduledTaskId: task.id, lead: task.failoverLead || null,
     });
     task.onStarted?.({ conversationId: conv.id, runId: run.id });

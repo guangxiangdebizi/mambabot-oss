@@ -19,13 +19,7 @@ let toastStartedAt = 0;
 export function initPopoverUi({ onClose = null } = {}) {
   onCloseExtra = onClose;
   // The anchor moves with the window and the keyboard. A hidden one has nothing left to open from.
-  window.addEventListener('resize', () => {
-    if (!shownPop) return;
-    popAnchor = liveAnchor(popAnchor, popAnchorIs);
-    if (!popAnchor?.isConnected) keepOnScreen(shownPop);
-    else if (popAnchor.getClientRects().length) positionPop(shownPop, popAnchor);
-    else closePops();
-  });
+  window.addEventListener('resize', () => { if (!repositionPop()) closePops(); });
   const t = $('toast');
   if (t) {
     t.addEventListener('pointerenter', pauseToast);
@@ -144,6 +138,16 @@ export function positionPop(pop, anchor) {
   }
   const below = r.bottom + 6;
   pop.style.top = `${below + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 6) : below}px`;
+}
+
+/** Places the open popover again, after the window or its own content changed size; false when its anchor is hidden. */
+export function repositionPop() {
+  if (!shownPop) return true;
+  popAnchor = liveAnchor(popAnchor, popAnchorIs);
+  if (!popAnchor?.isConnected) keepOnScreen(shownPop);
+  else if (popAnchor.getClientRects().length) positionPop(shownPop, popAnchor);
+  else return false;
+  return true;
 }
 
 export function openPop(pop, anchor) {

@@ -1,12 +1,13 @@
 // Unified Command & Navigation Kernel:
 // 1. Cmd+K / Ctrl+K global Command Palette (jump to chats + ?around= search hits + actions).
 // 2. Cmd+F in-chat full-branch search bar (even across deferred historical messages).
-// 3. Composer @file & #memory inline mention autocomplete.
+// 3. Composer @file, @chat & #memory inline mention autocomplete.
 // 4. Zero-cost Context Meter pill in the composer bar with 1-click /compact at >=75%.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { getContextMeter, formatContextLabels } from './context-meter.js';
 import { paletteSnippetRows } from './snippets.js';
+import { findChats } from './mention-chats.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -182,7 +183,7 @@ async function jumpFindHit(idx) {
 
 /* ---------------- 3. Context Meter moved to context-meter.js ---------------- */
 
-/* ---------------- 4. @file & #memory Mention Autocomplete ---------------- */
+/* ---------------- 4. @file, @chat & #memory Mention Autocomplete ---------------- */
 
 let mentionTimer = null;
 let mentionOpen = false;
@@ -207,13 +208,42 @@ function renderMention() {
   mentionOpen = true;
   mentionIdx = Math.max(0, Math.min(mentionIdx, mentionItems.length - 1));
   pop.replaceChildren();
+  let active = null;
   mentionItems.forEach((it, i) => {
-    const b = el('button', `cmd-item${i === mentionIdx ? ' active' : ''}`);
+    if (it.group && it.group !== mentionItems[i - 1]?.group) pop.append(mentionGroup(it.group, mentionItems.filter((x) => x.group === it.group).length));
+    const b = el('button', `cmd-item${it.group ? ' cmd-chat' : ''}${i === mentionIdx ? ' active' : ''}`);
     b.type = 'button';
+    if (i === mentionIdx) active = b;
     b.append(el('span', 'cmd-name', it.title), el('span', 'cmd-desc', it.desc || ''));
-    b.addEventListener('pointerdown', (e) => { e.preventDefault(); applyMention(i); });
+    b.addEventListener('pointerdown', (e) => e.preventDefault()); // the text field keeps the focus
+    b.addEventListener('click', () => applyMention(i)); // not on touch: that may be a scroll
     pop.append(b);
   });
+  if (mentionIdx) active.scrollIntoView({ block: 'nearest' });
+}
+
+/** A group's name stays in view at the list's edge while its rows are scrolled out; a tap goes to them. */
+function mentionGroup(name, count) {
+  const b = el('button', 'cmd-group', `${name}（${count}）`);
+  b.type = 'button';
+  b.tabIndex = -1;
+  b.addEventListener('pointerdown', (e) => e.preventDefault());
+  b.addEventListener('click', () => {
+    const pop = $('mention-pop');
+    pop.scrollTop += b.nextElementSibling.getBoundingClientRect().top - pop.getBoundingClientRect().top - b.offsetHeight;
+  });
+  return b;
+}
+
+/** Files, then chats. One of the two may fail (a project's computer is offline) without the other. */
+async function filesAndChats(q) {
+  const key = h.currentProjectKey?.() || 'default';
+  const found = await Promise.allSettled([
+    h.api(`/api/projects/${encodeURIComponent(key)}/search?mode=files&q=${encodeURIComponent(q)}&limit=10`)
+      .then((res) => (res.items || []).map((f) => ({ title: f.name, desc: f.path, insert: `\`${f.path}\`` }))),
+    findChats(h, q),
+  ]);
+  return found.flatMap((r) => r.value || []);
 }
 
 function applyMention(i) {
@@ -246,10 +276,9 @@ function checkMention(input) {
   mentionTimer = setTimeout(async () => {
     try {
       if (sigil === '@') {
-        const key = h.currentProjectKey?.() || 'default';
-        const res = await h.api(`/api/projects/${encodeURIComponent(key)}/search?mode=files&q=${encodeURIComponent(q)}&limit=10`);
+        const items = await filesAndChats(q);
         if (!wanted()) return;
-        mentionItems = (res.items || []).map((f) => ({ title: f.name, desc: f.path, insert: `\`${f.path}\`` }));
+        mentionItems = items;
       } else {
         const res = await h.api(`/api/memory?q=${encodeURIComponent(q)}`);
         if (!wanted()) return;
@@ -329,7 +358,7 @@ export function initPalette(hooks) {
   $('chat-find-next')?.addEventListener('click', () => jumpFindHit(findIdx + 1));
   $('chat-find-close')?.addEventListener('click', closeChatFind);
 
-  // Composer @file / #memory trigger
+  // Composer @file, @chat / #memory trigger
   const composerInput = h.input?.();
   composerInput?.addEventListener('input', () => checkMention(composerInput));
   composerInput?.addEventListener('blur', () => setTimeout(closeMention, 160));

@@ -60,6 +60,12 @@ export class Drafts {
     catch { return {}; }
   }
 
+  /** What is saved under `key`, by whichever tab was last, without what only this page knows. */
+  stored(key) {
+    const rec = this.saved[key];
+    return { text: rec?.text || '', files: hydrateAttachments(rec?.attachments) };
+  }
+
   /** The draft under `key`: `{ text, attachments?, askMode? }`, or null when empty. */
   get(key) {
     const rec = this.saved[key];
@@ -86,9 +92,29 @@ export class Drafts {
     if (!same) this.persist();
   }
 
+  /** Text and files that come back to a draft: in front of what was written there since. */
+  giveBack(key, text, files = []) {
+    const d = this.get(key);
+    const have = new Set(files.map((a) => a.id).filter(Boolean));
+    const attachments = [...files, ...(d?.attachments || []).filter((a) => !have.has(a.id))];
+    const askMode = d?.askMode || 'add';
+    this.set(key, joinTexts(text, d?.text), attachments.length || askMode !== 'add' ? { attachments, askMode } : null);
+  }
+
   delete(key) {
     this.extras.delete(key);
     if (this.saved[key]) { delete this.saved[key]; this.persist(); }
+  }
+
+  /**
+   * A file whose upload ended while its chat was not shown: the drafts still holding it are saved
+   * with it now. Until then only this page knew of the file, and a reload or a change to the same
+   * draft in another tab dropped it. One that was removed is in no draft and stays away.
+   */
+  uploadReady(item) {
+    for (const [key, extra] of [...this.extras]) {
+      if (extra.attachments?.includes(item)) this.set(key, this.saved[key]?.text || '', extra);
+    }
   }
 
   /** Every extra currently kept, e.g. to tell whether an upload still belongs to some draft. */

@@ -144,6 +144,26 @@ function lineView(text, lang = '') {
   return box;
 }
 
+/** Marks `line` in the line view inside `body` and scrolls to it; false when it is not there. */
+export function markLine(body, line) {
+  const box = body.querySelector('.fp-code');
+  const nums = box?.querySelector('.fp-ln');
+  const rows = nums?.textContent.split('\n') || [];
+  if (!(line >= 1 && line <= rows.length)) return false;
+  // Measured on the number itself: a line height times the count would drift in a long file.
+  const range = document.createRange();
+  const at = rows.slice(0, line - 1).reduce((n, r) => n + r.length + 1, 0);
+  range.setStart(nums.firstChild, at);
+  range.setEnd(nums.firstChild, at + rows[line - 1].length);
+  const row = range.getBoundingClientRect();
+  const band = el('div', 'fp-line-mark');
+  band.style.top = `${row.top - box.getBoundingClientRect().top}px`;
+  band.style.height = `${row.height}px`;
+  box.append(band);
+  body.scrollTop += row.top - body.getBoundingClientRect().top - body.clientHeight / 3;
+  return true;
+}
+
 function runsInto(parent, runs, ctx) {
   for (const r of runs || []) {
     if (r.img) { parent.append(officeImage(r, ctx)); continue; }

@@ -34,13 +34,16 @@ export class ContextProbe {
     this.inflight = new Map();
   }
 
-  /** @param resume { sessionId, at? } or null for a chat with no Claude session yet */
-  get({ resume = null, model = '', cwd = this.cfg.claudeCwd, dir = this.claudeDir() } = {}) {
-    const key = `${resume?.sessionId || '-'}|${resume?.at || ''}|${model}|${cwd}|${dir ?? ''}`;
+  /**
+   * @param resume { sessionId, at? } or null for a chat with no Claude session yet
+   * @param settings  what the reply would get with `--settings` and changes its window (context-limits.js)
+   */
+  get({ resume = null, model = '', cwd = this.cfg.claudeCwd, dir = this.claudeDir(), settings = null } = {}) {
+    const key = `${resume?.sessionId || '-'}|${resume?.at || ''}|${model}|${cwd}|${dir ?? ''}|${settings ? JSON.stringify(settings) : ''}`;
     const hit = this.cache.get(key);
     if (hit && Date.now() - hit.at < FRESH_MS) return Promise.resolve(hit.value);
     if (this.inflight.has(key)) return this.inflight.get(key);
-    const p = this.probe(resume, model, cwd, dir).then((value) => {
+    const p = this.probe(resume, model, cwd, dir, settings).then((value) => {
       this.cache.set(key, { at: Date.now(), value });
       if (this.cache.size > 50) this.cache.delete(this.cache.keys().next().value);
       return value;
@@ -49,7 +52,7 @@ export class ContextProbe {
     return p;
   }
 
-  probe(resume, model, cwd = this.cfg.claudeCwd, dir = this.claudeDir()) {
+  probe(resume, model, cwd = this.cfg.claudeCwd, dir = this.claudeDir(), settings = null) {
     return new Promise((resolve, reject) => {
       const args = [
         ...this.cfg.claudePrefixArgs,
@@ -61,6 +64,7 @@ export class ContextProbe {
         if (resume.at) args.push('--resume-session-at', resume.at);
       }
       if (model) args.push('--model', model);
+      if (settings) args.push('--settings', JSON.stringify(settings));
       const child = this.spawnImpl(this.cfg.claudeBin, args, {
         cwd, env: claudeEnv(dir), stdio: ['pipe', 'pipe', 'ignore'],
       });

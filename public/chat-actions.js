@@ -9,6 +9,7 @@
 
 import { longPasteLimit, pastedFile } from './long-paste.js';
 import { activeProjects } from './sidebar-archive.js';
+import { forgetChatTitle, noteChatTitle } from './chat-link.js';
 
 export function createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, startTurn,
@@ -174,6 +175,8 @@ export function createChatActions({
   function onConvEvent(ev) {
     if (!ev) return;
     if (ev.action === 'delete' && ev.id) {
+      forgetChatTitle(ev.id);
+      if (state.scheduledTasks?.length) scheduleListSync(); // it may have been a run of one of them
       state.conversations = state.conversations.filter((c) => c.id !== ev.id);
       state.pinnedConvs = (state.pinnedConvs || []).filter((c) => c.id !== ev.id);
       if (state.projectConvs) {
@@ -186,6 +189,7 @@ export function createChatActions({
     }
     const c = ev.conversation;
     if (!c?.id) return;
+    noteChatTitle(c.id, c.title);
     const patchIn = (arr) => {
       if (!Array.isArray(arr)) return false;
       const idx = arr.findIndex((x) => x.id === c.id);
@@ -194,10 +198,12 @@ export function createChatActions({
     };
     const hit = [state.conversations, state.pinnedConvs, ...(state.projectConvs?.values() || [])].map(patchIn).some(Boolean);
     if (hit) renderList();
-    else scheduleListSync();
+    // A scheduled run counts in its task's row, and changes lists when the owner writes in it.
+    if (!hit || c.scheduledTask) scheduleListSync();
 
     if (state.conv?.id === c.id) {
       if (c.title && c.title !== state.conv.title) state.conv.title = c.title;
+      state.conv.scheduledTask = c.scheduledTask;
       // Another tab started or settled a run on this open chat -> catch up seamlessly.
       if (c.running && !isLive()) reloadCurrent();
       else if (!c.running && isLive()) reloadCurrent();
@@ -232,7 +238,7 @@ export function createChatActions({
   if (shared.length && ui.input) {
     ui.input.value = shared.join('\n');
     ui.input.dispatchEvent(new Event('input', { bubbles: true }));
-    history.replaceState(null, '', `${location.pathname}${location.hash}`);
+    history.replaceState(history.state, '', `${location.pathname}${location.hash}`);
   }
 
   return {

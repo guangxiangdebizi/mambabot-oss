@@ -6,13 +6,14 @@
 import { acceptMachine, loadMachines } from './machines.js';
 import { icon } from './icons.js';
 import {
-  fmtSize, hasSourceToggle, hostSource, projectSource, remoteSource, renderPreview, uploadSource,
+  fmtSize, hasSourceToggle, hostSource, markLine, projectSource, remoteSource, renderPreview, uploadSource,
 } from './reader.js';
 import { el, iconButton } from './dom.js';
 import { asDownload } from './download.js';
 import {
   closeFileEditor, deleteProjectItem, initFileEditor, isEditingFile, leaveFileEditor, openFileEditor, renameProjectItem,
 } from './file-editor.js';
+import { initFileSearch } from './file-search.js';
 import { focusWidget, setWidgetState } from './widget-registry.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,12 +22,13 @@ const ui = {
   rootName: $('fp-root-name'), rootDir: $('fp-root-dir'), tree: $('fp-tree'), view: $('fp-view'), up: $('fp-up'),
   path: $('fp-path'), source: $('fp-source'), download: $('fp-download'), body: $('fp-body'), wide: $('fp-wide'),
   src: $('fp-src'), toc: $('fp-toc'), tocList: $('fp-toc-list'),
-  edit: $('fp-edit'), quote: $('fp-quote'), toolsRow: $('fp-tools-row'), searchResults: $('fp-search-results'),
+  edit: $('fp-edit'), quote: $('fp-quote'), toolsRow: $('fp-tools-row'),
   newFile: $('fp-new-file'), newDir: $('fp-new-dir'),
 };
 const narrow = window.matchMedia('(max-width: 767px)');
 
 let hooks = {};
+let search = null;
 const st = {
   key: null, // project id or 'default'
   name: '',
@@ -76,6 +78,7 @@ function resetTree() {
   // A file from the tree belongs to the old root; files from replies and attachments stay open.
   // One being edited stays too: its editor saves to the folder it was opened from.
   if (st.view && !isEditingFile() && (st.view.src.type === 'project' || st.view.src.type === 'remote')) closeView();
+  search?.reset();
 }
 
 /** Switches the tree between this server and a remote folder (value of the source picker). */
@@ -116,6 +119,7 @@ export function openFiles() {
   document.body.classList.add('bp-open');
   setWidgetState('files', { active: true });
   load();
+  search?.sync();
   if (narrow.matches) ui.back.focus();
 }
 
@@ -178,8 +182,11 @@ export async function openUpload(id, name) {
 export async function openSource(src) {
   if (!isFilesOpen()) openFiles();
   if (!(await leaveFileEditor())) return;
-  await loadView(src);
+  await loadView(src, { browsed: false });
 }
+
+/** The view's own back arrow. */
+export async function closeReadFile() { if (await leaveFileEditor()) closeView(); }
 
 function closeView() {
   closeFileEditor();
@@ -188,13 +195,14 @@ function closeView() {
   renderView();
 }
 
-/** Fetches reader data for `src` and shows it; `params` (e.g. sheet) persist for refreshes. */
-async function loadView(src, { quiet = false, keepScroll = false, params } = {}) {
+/** Fetches reader data for `src` and shows it, at `line` if given; `params` (e.g. sheet) persist for refreshes.
+ *  `browsed`: chosen in the panel's tree or search, which is where Back leads. */
+async function loadView(src, { quiet = false, keepScroll = false, params, line = 0, browsed = Boolean(st.view?.browsed) } = {}) {
   const same = st.view?.src.id === src.id;
   const scroll = keepScroll && same ? ui.body.scrollTop : 0;
   const view = {
     src, file: same ? st.view.file : null, params: params || (same ? st.view.params : {}) || {},
-    showSource: same ? st.view.showSource : false, loading: true, handle: null,
+    showSource: same ? st.view.showSource : false, loading: true, quiet: quiet && same, browsed, handle: null,
   };
   if (!same || !quiet) {
     st.view?.handle?.destroy();
@@ -210,6 +218,7 @@ async function loadView(src, { quiet = false, keepScroll = false, params } = {})
   } catch (err) {
     if (st.view !== view || err.status === 401) return;
     view.loading = false;
+    if (quiet && isEditingFile()) return;
     if (quiet) { if (err.status === 404) closeView(); return; }
     view.error = err.status === 404 ? `找不到文件：${src.path || src.name || ''}` : err.message;
     view.file = null;
@@ -218,6 +227,9 @@ async function loadView(src, { quiet = false, keepScroll = false, params } = {})
   }
   if (st.view !== view) return;
   view.loading = false;
+  // Editing began while a refresh was on its way: drawing it now would take the editor away. The
+  // text shown stays the one being edited, and saving checks it against the file on disk.
+  if (quiet && isEditingFile()) return;
   if (file.kind === 'dir' && fromTree(src)) {
     // Expand the folder and every parent in the tree.
     const parts = file.path ? file.path.split('/') : [];
@@ -235,8 +247,10 @@ async function loadView(src, { quiet = false, keepScroll = false, params } = {})
   view.handle?.destroy();
   view.handle = null;
   view.file = file;
+  if (line && hasSourceToggle(file)) view.showSource = true; // lines exist only in the source
   renderView();
   ui.body.scrollTop = scroll;
+  if (line && !markLine(ui.body, line)) hooks.toast(`没有定位到第 ${line} 行`);
 }
 
 /* ---------- rendering ---------- */
@@ -347,9 +361,9 @@ function renderView() {
   closeFileEditor();
   const v = st.view;
   if (ui.toolsRow) ui.toolsRow.hidden = Boolean(v);
-  if (ui.searchResults && v) ui.searchResults.hidden = true;
-  ui.tree.hidden = Boolean(v) || Boolean(ui.searchResults && !ui.searchResults.hidden);
+  search?.sync();
   ui.view.hidden = !v;
+  ui.view.toggleAttribute('data-browsed', Boolean(v?.browsed));
   ui.panel.classList.toggle('viewing', Boolean(v));
   // With a file open the view has its own back arrow; the panel's button closes, so show a cross.
   ui.back?.replaceChildren(icon(v ? 'x' : 'back', 20), el('span', '', '返回对话'));
@@ -431,7 +445,7 @@ export function initFiles(h) {
   ui.back.addEventListener('click', () => closeFiles());
   ui.refresh.addEventListener('click', () => load({ force: true }));
   ui.wide.addEventListener('click', () => setWide(!document.body.classList.contains('fp-wide')));
-  ui.up.addEventListener('click', async () => { if (await leaveFileEditor()) closeView(); });
+  ui.up.addEventListener('click', closeReadFile);
   ui.source.addEventListener('click', async () => {
     if (!st.view || !(await leaveFileEditor())) return;
     st.view.handle?.destroy();
@@ -465,7 +479,7 @@ export function initFiles(h) {
       }
       ui.tree.querySelector(`.fp-item[data-path="${CSS.escape(path)}"]`)?.focus();
     } else {
-      loadView(treeSource(path));
+      loadView(treeSource(path), { browsed: true });
     }
   });
   ui.src.addEventListener('change', () => setSource(ui.src.value));
@@ -490,9 +504,10 @@ export function initFiles(h) {
   });
   ui.edit?.addEventListener('click', () => {
     const v = st.view;
-    if (!v || !['project', 'remote'].includes(v.src.type) || typeof v.file?.text !== 'string') return;
+    // A full reload is about to replace this text (it was just saved, say); a quiet refresh is not.
+    if (!v || (v.loading && !v.quiet) || !['project', 'remote'].includes(v.src.type) || typeof v.file?.text !== 'string') return;
     const remote = v.src.type === 'remote' ? { machineId: v.src.machineId, root: v.src.root } : null;
-    openFileEditor({ key: st.key, remote, path: v.src.path, text: v.file.text, mtimeMs: v.file.mtimeMs ?? null, size: v.file.size ?? null });
+    openFileEditor({ key: v.src.key, remote, path: v.src.path, text: v.file.text, mtimeMs: v.file.mtimeMs ?? null, size: v.file.size ?? null });
   });
   ui.quote?.addEventListener('click', () => {
     const v = st.view;
@@ -511,10 +526,13 @@ export function initFiles(h) {
     }),
     getState: () => st,
     remoteWritable,
-    openFilePath: (p) => loadView(treeSource(p)),
+    openFilePath: (p) => loadView(treeSource(p), { browsed: true }),
     reloadTree: () => load({ force: true }),
     reloadCurrentFile: () => (st.view ? loadView(st.view.src) : Promise.resolve()),
     refreshCurrentFile: () => (st.view ? loadView(st.view.src, { quiet: true, keepScroll: true }) : Promise.resolve()),
+  });
+  search = initFileSearch({ input: $('fp-search'), modeBtn: $('fp-search-mode'), results: $('fp-search-results'), tree: ui.tree }, {
+    api: hooks.api, getState: () => st, isOpen: isFilesOpen, openHit: (path, line) => loadView(treeSource(path), { line, browsed: true }),
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || !isFilesOpen() || document.querySelector('dialog[open]')) return;

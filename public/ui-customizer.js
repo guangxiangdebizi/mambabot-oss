@@ -232,6 +232,7 @@ export function guidanceDetailsSubpage(section, h) {
     const details = [
       ['侧边栏：项目分组', '在对话列表上方显示本地与远程项目', cfg.sidebar.showProjects, (v) => ({ sidebar: { showProjects: v } })],
       ['侧边栏：搜索框', '在左侧顶部显示历史对话全文搜索', cfg.sidebar.showSearch, (v) => ({ sidebar: { showSearch: v } })],
+      ['侧边栏：定时任务按任务折叠', '历次运行收进「定时任务」，每个任务一行；关闭后和普通对话混排', cfg.sidebar.groupScheduled, (v) => ({ sidebar: { groupScheduled: v } })],
       ['输入栏：桌面快捷键提示', '在桌面端输入框下方显示发送快捷键', Boolean(hintOn), (v) => ({ composer: { showHint: v } })],
       ['空白页：新手引导胶囊', '在新对话空白页显示上手引导胶囊', Boolean(starterOn), (v) => ({ composer: { showStarters: v } })],
       ['消息区：时间戳', '每条消息下方显示发送与回复时间', cfg.chat.showTimestamps, (v) => ({ chat: { showTimestamps: v } })],

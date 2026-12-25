@@ -69,7 +69,7 @@ export function createAssetIndex(publicDir) {
  */
 export const BOOT_FETCHES = [
   '/api/session', '/api/models', '/api/machines', '/api/projects',
-  '/api/conversations?limit=40&project=none&pinned=0', '/api/conversations?pinned=1',
+  '/api/conversations?limit=40&project=none&pinned=0&scheduled=tasks', '/api/conversations?pinned=1',
 ];
 export const BOOT_SCRIPT = "(function(){var h=location.hash.slice(1);if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(h))return;var l=document.createElement('link');l.rel='preload';l.as='fetch';l.crossOrigin='anonymous';l.href='/api/conversations/'+h+'?view=window';document.head.appendChild(l)})()";
 export const BOOT_SCRIPT_HASH = createHash('sha256').update(BOOT_SCRIPT).digest('base64');

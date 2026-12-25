@@ -30,6 +30,7 @@ export { PERM_LABEL };
 
 let h = null;
 let prefsBound = false;
+let saves = 0; // selections sent: only the newest answer counts
 
 export function initModelPicker(hooks) {
   h = hooks;
@@ -158,7 +159,9 @@ export function currentSel() {
   let effort = base.effort || m?.inferredEffort || null;
   if (m && effort && !m.efforts.includes(effort)) effort = null;
   const tierInfo = m && base.serviceTier ? resolveTierFor(m, base.serviceTier) : null;
-  return { runtime, model: m?.value || null, effort, serviceTier: tierInfo?.id || null, tierInfo, info: m, rt };
+  // Chosen for this model only (context-limit.js); another one has its own sizes.
+  const contextLimit = (m && base.model === m.value && base.contextLimit) || null;
+  return { runtime, model: m?.value || null, effort, serviceTier: tierInfo?.id || null, contextLimit, tierInfo, info: m, rt };
 }
 
 export function effortText(sel) {
@@ -411,45 +414,70 @@ export function renderModelPop() {
 }
 
 /**
- * Updates the active chat's runtime/model/effort/serviceTier without mutating global defaults.
+ * Updates the active chat's runtime/model/effort/serviceTier/contextLimit without mutating global defaults.
  * Only when on a blank new draft (`!state.conv`) does the selection update global `/api/prefs`.
+ * Without a `contextLimit` the chat keeps its own where the model has it too. True once saved.
  */
-export async function setSelection(model, effort, runtime = currentRuntime(), serviceTier = undefined) {
+export async function setSelection(model, effort, runtime = currentRuntime(), serviceTier = undefined, contextLimit = undefined) {
   const { state } = h;
+  // Not read (yet): what it runs on is unknown, and all of it would be replaced by a guess.
+  if (state.conv?.id && !state.conv.settings) {
+    h.toast(state.conv.failed ? '对话还没打开，请先重试' : '对话还在加载，稍后再选');
+    return false;
+  }
   const m = findModel(model, runtime);
-  if (!m || !modelsOf(runtime).some((x) => x.value === m.value)) return;
+  if (!m || !modelsOf(runtime).some((x) => x.value === m.value)) return false;
   model = m.value;
   effort = nearestEffort(effort, m.efforts);
-  const rawTier = serviceTier === undefined ? currentSel().serviceTier : serviceTier;
+  const was = currentSel();
+  const rawTier = serviceTier === undefined ? was.serviceTier : serviceTier;
   const tierInfo = rawTier ? resolveTierFor(m, rawTier) : null;
   const rt = runtimeInfo(runtime);
   const prev = { conv: state.conv?.settings, draft: state.draftSel, prefs: state.prefs, def: state.defaultRuntime };
   const moved = runtime !== currentRuntime();
   const sel = { runtime, model, effort: effort || null, serviceTier: tierInfo?.id || null };
+  // Another model may have other sizes: the server checks a chat's limit, a draft asks itself.
+  const recheck = contextLimit === undefined && was.contextLimit && (moved || was.model !== model);
+  const limit = recheck ? null : contextLimit === undefined ? was.contextLimit : contextLimit;
 
   if (state.conv) {
-    state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort, serviceTier: sel.serviceTier };
+    state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort, serviceTier: sel.serviceTier, contextLimit: limit };
   } else {
-    state.draftSel = sel;
+    state.draftSel = { ...sel, contextLimit: limit };
     state.prefs = { ...state.prefs, model, effort: sel.effort, serviceTier: sel.serviceTier };
     state.defaultRuntime = runtime;
   }
   updateModelChrome();
+  let gone = false;
   try {
     if (state.conv) {
-      const res = await h.api(`/api/conversations/${state.conv.id}`, { method: 'PATCH', body: { settings: sel } });
-      if (res?.contextMeter !== undefined) {
+      const { id } = state.conv;
+      saves += 1;
+      const mine = saves;
+      const res = await h.api(`/api/conversations/${id}`, { method: 'PATCH', body: { settings: { ...sel, contextLimit } } });
+      const saved = res?.conversation?.settings;
+      // The chat may have been loaded again meanwhile, from before this was saved.
+      if (saved && mine === saves && state.conv?.id === id) state.conv.settings = saved;
+      gone = recheck && !saved?.contextLimit;
+      if (res?.contextMeter !== undefined && state.conv?.id === id) {
         state.conv.contextMeter = res.contextMeter;
         setContextMeter(res.contextMeter);
       }
-    } else {
+    } else if (contextLimit === undefined) {
       await h.api('/api/prefs', { method: 'PUT', body: sel });
       renderAccountTrigger();
+      if (recheck) {
+        const kept = await h.keepLimit(was.contextLimit, sel);
+        gone = !kept;
+        if (kept && state.draftSel?.model === model && state.draftSel.runtime === runtime) state.draftSel.contextLimit = kept;
+      }
     }
     const name = m.value === 'default' ? '默认模型' : m.displayName;
     h.announce(`已选择 ${moved ? `${rt?.name} · ` : ''}${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort] || sel.effort}强度` : ''}${tierInfo ? `，${tierInfo.name} 模式` : ''}`);
-    if (moved && state.conv) h.toast(`这个对话改用 ${rt?.name}，从下一条回复开始；其他对话与默认设置不变`);
+    if (gone) h.toast(`${m.displayName} 没有刚才那一档上下文额度，已恢复模型默认`);
+    else if (moved && state.conv) h.toast(`这个对话改用 ${rt?.name}，从下一条回复开始；其他对话与默认设置不变`);
     else if (h.isLive()) h.toast(`${name}${tierInfo ? ` ⚡ ${tierInfo.name}` : ''}将用于下一条回复`);
+    return true;
   } catch (err) {
     if (state.conv) state.conv.settings = prev.conv;
     else {
@@ -459,6 +487,7 @@ export async function setSelection(model, effort, runtime = currentRuntime(), se
     }
     updateModelChrome();
     if (err.status !== 401) h.toast(`保存失败：${err.message}`);
+    return false;
   }
 }
 

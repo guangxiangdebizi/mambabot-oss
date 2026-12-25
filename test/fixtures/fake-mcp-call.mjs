@@ -5,7 +5,8 @@
 import http from 'node:http';
 
 const SERVER_OF = { show_file: 'assistant-media' };
-const ARGS = { add_todo: (a) => ({ text: a }), show_file: (a) => ({ path: a }), memory_search: (a) => ({ query: a }) };
+const ARGS = { add_todo: (a) => ({ text: a }), show_file: (a) => ({ path: a }), memory_search: (a) => ({ query: a }),
+  read_conversation: (a) => ({ id: a.split(/\s/)[0] }) };
 
 export const isMcpPrompt = (text) => String(text).startsWith('mcp:');
 

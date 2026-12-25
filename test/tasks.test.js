@@ -179,6 +179,7 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
     'list_prompt_templates', 'save_prompt_template', 'delete_prompt_template',
     'get_cli_settings', 'set_cli_setting',
     'list_projects', 'create_project', 'update_project', 'project_team', 'update_project_team_task',
+    'read_conversation',
   ]);
 
   const call = (id, name, args) => mcp({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }, token);

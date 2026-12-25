@@ -7,6 +7,17 @@ import { newUploadId, uploadFile } from './upload.js';
 // The files of the message being written: chosen, pasted or dropped in, and uploaded at once.
 // Pictures are made smaller first (image-prep.js); a tap on 已压缩 uploads one as it was instead.
 
+const FAILED = '有附件上传失败，请重试或移除后发送';
+const BUSY = '附件还在上传，请稍候';
+
+/** Why the composer cannot be sent as it stands, or ''. Every way of sending it asks here. */
+export function attachmentBlock(files) {
+  if (files.some((a) => a.status === 'error')) return FAILED;
+  return files.some((a) => a.status === 'uploading') ? BUSY : '';
+}
+/** Is `text` such a reason? It goes once it no longer holds. */
+export const isAttachmentBlock = (text) => text === FAILED || text === BUSY;
+
 const MAX_FILES = 8;
 const MAX_SIZE = 50 * 1024 * 1024;
 
@@ -14,8 +25,9 @@ const MAX_SIZE = 50 * 1024 * 1024;
  * @param state.attachments  [{ key, file, status: uploading | ready | error, id, name, type, size,
  *   image, url, error, percent, smaller, full }] of the chat that is shown
  * @param kept  (a) → still wanted: here, or parked in another chat's draft while it uploads
+ * @param parked  (a) → it has arrived while another chat is shown
  */
-export function createAttachments({ state, list, input, api, toast, kept, changed, loggedOut }) {
+export function createAttachments({ state, list, input, api, toast, kept, changed, parked, loggedOut }) {
   let serial = 0;
   let prepared = Promise.resolve(); // one picture at a time: they take a lot of memory
 
@@ -61,6 +73,7 @@ export function createAttachments({ state, list, input, api, toast, kept, change
       if (!mine()) return;
       Object.assign(a, { status: 'ready', id, image, uploadId: null });
       if (image && !a.url) a.url = URL.createObjectURL(file);
+      if (!state.attachments.includes(a)) parked(a);
     } catch (err) {
       if (!mine()) return;
       if (err.status === 401) loggedOut();

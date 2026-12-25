@@ -34,7 +34,7 @@ async function call(path, { method = 'GET', body } = {}) {
 
 const openSettingsPage = (id) => document.dispatchEvent(new CustomEvent('mb-open-settings', { detail: id }));
 
-function seg(options, current, label, onPick) {
+export function seg(options, current, label, onPick) {
   const box = el('div', 'seg cli-seg');
   box.setAttribute('role', 'radiogroup');
   box.setAttribute('aria-label', label);

@@ -196,6 +196,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .empty { padding: 24px 8px 36px; text-align: center; }
 .empty-title { margin: 0 0 8px; font-size: 27px; font-weight: 600; letter-spacing: -.01em; }
 .empty-hint { margin: 0 auto; max-width: 30em; color: var(--text-2); font-size: 14.5px; }
+.load-failed .btn { margin-top: 16px; min-height: 40px; }
 
 /* ---------- messages ---------- */
 .msg { margin: 0 0 28px; }
@@ -204,6 +205,9 @@ button { -webkit-tap-highlight-color: transparent; }
   max-width: min(80%, 36rem); background: var(--surface-2); border-radius: 20px; padding: 10px 16px;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* The padding is there for the finger; on inline text it moves nothing. */
+.chat-link { color: var(--accent); text-underline-offset: 2px; }
+@media (pointer: coarse) { .chat-link { padding-block: 11px; } }
 .user-attach { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; gap: 8px; margin-bottom: 8px; max-width: 80%; }
 .user-attach img { width: 160px; height: 160px; object-fit: cover; border-radius: 14px; border: 1px solid var(--border); display: block; }
 .file-chip {
@@ -845,8 +849,9 @@ a.account-link:hover { background: var(--hover); }
 a.icon-btn { display: inline-grid; place-items: center; color: inherit; }
 .fp-body { flex: 1; min-height: 0; overflow: auto; margin: 0 12px 12px; border: 1px solid var(--border); border-radius: 12px; overscroll-behavior: contain; }
 .fp-md { padding: 16px 20px; }
-.fp-code { display: grid; grid-template-columns: auto 1fr; min-width: max-content; font-family: var(--mono); font-size: 13px; line-height: 1.55; }
+.fp-code { position: relative; display: grid; grid-template-columns: auto 1fr; min-width: max-content; font-family: var(--mono); font-size: 13px; line-height: 1.55; }
 .fp-ln { position: sticky; left: 0; margin: 0; padding: 10px 10px 10px 12px; text-align: right; color: var(--text-3); background: var(--code-bg); border-right: 1px solid var(--border); user-select: none; }
+.fp-line-mark { position: absolute; left: 0; right: 0; background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 3px 0 var(--accent); pointer-events: none; }
 .fp-src { margin: 0; padding: 10px 14px; white-space: pre; }
 .fp-src code { font: inherit; background: none; padding: 0; }
 .fp-img { display: block; max-width: 100%; margin: 12px auto; cursor: zoom-in; }

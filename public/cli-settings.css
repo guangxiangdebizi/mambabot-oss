@@ -59,7 +59,7 @@ select.cli-input { padding-right: 6px; }
 }
 .cli-copy { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 
-/* 「自动压缩」 row of the context ring popover */
+/* 「上下文额度」 and 「自动压缩」 rows of the context ring popover */
 .ctx-pop-cli {
   display: flex; flex-direction: column; gap: 7px; padding-top: 9px;
   border-top: 1px solid var(--border-subtle, var(--border));
@@ -69,6 +69,7 @@ select.cli-input { padding-right: 6px; }
 .ctx-pop-cli-label { font-size: 13px; font-weight: 500; color: var(--text); }
 .ctx-pop-cli .link-btn.cli-link { margin-right: -8px; font-size: 12.5px; }
 .ctx-pop-cli .seg button { min-height: 32px; font-size: 12.5px; }
+#status-body .ctx-pop-cli { margin: 12px 0; }
 
 @media (max-width: 560px) {
   .cli-row:not(.is-inline) { flex-direction: column; align-items: stretch; }
@@ -77,4 +78,7 @@ select.cli-input { padding-right: 6px; }
 }
 @media (pointer: coarse) {
   .cli-input { min-height: 40px; font-size: 16px; }
+  .ctx-pop-cli .seg button { min-height: 40px; }
+  .ctx-pop-cli .link-btn.cli-link { min-height: 40px; }
+  .ctx-pop-cli-head { min-height: 40px; }
 }

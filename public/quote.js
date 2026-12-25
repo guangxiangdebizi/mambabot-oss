@@ -1,5 +1,6 @@
 import { el } from './dom.js';
 import { icon } from './icons.js';
+import { selectedSource } from './copy-source.js';
 
 // Generalized selection floating bar across Messages, File Reader (#fp-body), and Terminal (#tm-feed):
 // offers both [引用] (quote into composer, keeping code/filename fence) and [旁路提问] (/btw).
@@ -53,7 +54,7 @@ function selectionQuote() {
   const inTerminal = tmFeed && tmFeed.contains(anc);
   if (!inMessages && !inReader && !inTerminal) return null;
 
-  const raw = sel.toString().replace(/[\u200b\u200e\u200f]/g, '');
+  const raw = ((inMessages && selectedSource(sel, '.chat-link')) || sel.toString()).replace(/[\u200b\u200e\u200f]/g, '');
   if (!raw.trim()) return null;
 
   let text;

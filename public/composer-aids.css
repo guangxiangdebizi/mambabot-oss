@@ -1,5 +1,5 @@
-/* The handoff line in replies (carry-note.js), prompt templates (snippets*.js) and voice input
-   (voice.js). */
+/* The handoff line in replies (carry-note.js), prompt templates (snippets*.js), the other tab's
+   version of a draft (draft-tabs.js) and voice input (voice.js). */
 
 /* --- 已交接给 X: one quiet line, details on tap --- */
 .carry-note { margin: 2px 0 10px; font-size: 13px; color: var(--text-3); }
@@ -51,6 +51,20 @@
 .snip-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .snip-empty { margin: 0; }
 @media (hover: none) and (pointer: coarse) { .snip-name, .snip-text { font-size: 16px; } }
+
+/* --- The other tab's version of this draft (draft-tabs.js), as wide as the composer --- */
+.draft-aside { max-width: var(--col); margin: 0 auto 6px; padding: 0 12px; border-radius: 12px; background: var(--surface-2); color: var(--text-2); font-size: 13px; }
+.draft-aside > summary { min-height: 40px; padding: 10px 0; line-height: 20px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.draft-aside[open] { max-height: min(45vh, var(--room-above, 100vh)); overflow-y: auto; }
+.draft-aside-one { padding: 8px 0 4px; border-top: 1px solid var(--border); }
+.draft-aside-text {
+  display: block; width: 100%; max-height: 30vh; resize: none; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 1.5;
+}
+.draft-aside-files { margin: 6px 0 0; overflow-wrap: anywhere; }
+.draft-aside-actions { display: flex; gap: 8px; }
+.draft-aside-actions .link-btn { min-height: 40px; padding: 0 10px; font-size: 14px; }
+.draft-aside-actions .link-btn:first-child { margin-left: -10px; color: var(--accent); }
 
 /* --- Voice input: the mic breathes while it listens --- */
 .w-slot-btn[data-widget-id="voice"].is-active,

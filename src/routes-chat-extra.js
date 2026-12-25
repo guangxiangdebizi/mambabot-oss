@@ -53,6 +53,7 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
       else if (action === 'moveProject') {
         if (targetProj) conv.projectId = targetProj.id;
         else delete conv.projectId;
+        conv.taken = true; // as in patchConversation: listed where the owner put it
       }
       await store.saveNow(conv);
       emitConv('upsert', conv);

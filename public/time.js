@@ -38,6 +38,15 @@ export function dayLabel(iso, now = new Date()) {
   return d.getFullYear() === now.getFullYear() ? date : `${d.getFullYear()}年${date}`;
 }
 
+/** For a narrow row: "14:05" today, then 昨天 / 12月3日 / 2025/12/3. */
+export function shortTime(iso, now = new Date()) {
+  const d = toDate(iso);
+  if (!d) return '';
+  if (dayKey(iso) === dayKey(now)) return clock(iso);
+  if (d.getFullYear() !== now.getFullYear()) return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  return dayLabel(iso, now).split(' ')[0];
+}
+
 /** How long a reply took: "8 秒", "2 分 13 秒", "1 小时 5 分"; empty when unknown. */
 export function elapsed(fromIso, toIso) {
   const a = toDate(fromIso);

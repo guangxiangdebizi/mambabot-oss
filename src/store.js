@@ -76,6 +76,7 @@ export class ConversationStore {
         ...(settings.machine ? { machine: settings.machine } : {}),
         model: settings.model || null, effort: settings.effort || null,
         ...(settings.serviceTier ? { serviceTier: settings.serviceTier } : {}),
+        ...(settings.contextLimit ? { contextLimit: settings.contextLimit } : {}),
       },
       leafId: null, tips: {}, messages: [],
     };

@@ -18,6 +18,7 @@ import { CLI_SETTINGS_TOOLS, CLI_SETTINGS_TOOL_NAMES, cliSettingsToolCall } from
 import { MISSING_TOOL } from './missing-tool.js';
 import { projectToolsFor, PROJECT_TOOL_NAMES, projectToolCall } from './projects-mcp.js';
 import { TEAM_TOOLS, TEAM_TOOL_NAMES, teamToolCall } from './team-mcp.js';
+import { CONVERSATION_TOOL, CONVERSATION_TOOLS, conversationToolCall } from './conversation-read.js';
 import {
   DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC,
   MAX_STALL_TIMEOUT_SEC, MAX_TASK_TIMEOUT_SEC,
@@ -521,6 +522,7 @@ export class TaskMcp {
         if (this.cliSettings && CLI_SETTINGS_TOOL_NAMES.has(name)) return cliSettingsToolCall(this.cliSettings, name, args);
         if (this.projects && PROJECT_TOOL_NAMES.has(name)) return projectToolCall(this.projects, name, args, runId);
         if (this.team && TEAM_TOOL_NAMES.has(name)) return teamToolCall(this.team, name, args, runId);
+        if (this.conversations && name === CONVERSATION_TOOL) return conversationToolCall(this.conversations, args);
         if (this.memory && this.memory.mcpToolNames().has(name)) {
           return this.memory.mcpCall(name, args, this.runtimeOf(runId));
         }
@@ -539,7 +541,7 @@ export class TaskMcp {
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: TASK_SERVER, version: APP_VERSION },
-          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、工作空间管理、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；工作空间（项目）用 list_projects / create_project / update_project；共享项目里给成员认领的任务用 project_team / update_project_team_task；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）用 get_cli_settings / set_cli_setting。',
+          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、工作空间管理、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；工作空间（项目）用 list_projects / create_project / update_project；共享项目里给成员认领的任务用 project_team / update_project_team_task；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）用 get_cli_settings / set_cli_setting；所有者给出对话链接（…/#<id>）或要参考另一个对话时用 read_conversation。',
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [
@@ -548,6 +550,7 @@ export class TaskMcp {
         ...(this.ui?.behavior ? BEHAVIOR_TOOLS : []), ...(this.memory ? this.memory.mcpTools() : []), ...(this.snippets ? SNIPPET_TOOLS : []),
         ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
         ...projectToolsFor(this.projects, runId), ...(this.team ? TEAM_TOOLS : []),
+        ...(this.conversations ? CONVERSATION_TOOLS : []),
         ...(this.extensions?.skillTools?.(runId) || []), ...(await this.missing?.toolsFor(runId) || []),
       ] })];
       case 'tools/call':

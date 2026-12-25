@@ -35,6 +35,9 @@ function messageTexts(msg) {
   return chunks;
 }
 
+const titleText = (conv) => (conv.title || '新对话').toLowerCase();
+export const titleMatches = (conv, rawQuery) => tokenizeQuery(rawQuery).every((t) => titleText(conv).includes(t));
+
 /**
  * Evaluates a conversation against multi-term AND query `terms`.
  * Unlike the old title-short-circuit search, always inspects messages/tools/attachments/btw
@@ -43,7 +46,7 @@ function messageTexts(msg) {
 export function matchConversation(conv, rawQuery) {
   const terms = tokenizeQuery(rawQuery);
   if (!terms.length) return null;
-  const title = (conv.title || '新对话').toLowerCase();
+  const title = titleText(conv);
   const titleMatchesAll = terms.every((t) => title.includes(t));
 
   let topMatch = null;

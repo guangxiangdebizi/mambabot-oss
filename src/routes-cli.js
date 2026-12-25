@@ -1,15 +1,17 @@
 // HTTP routes for each AI CLI's own settings (cli-settings.js) and one-tap install of the CLIs
-// that are missing here or on a connected computer (cli-install.js). Also hands the settings to
-// the replies (runner, Codex threads) and to the AI's assistant-tasks tools.
+// that are missing here or on a connected computer (cli-install.js), and the context sizes a model
+// can be given (context-limits.js). Also hands the settings to the replies (runner, Codex threads)
+// and to the AI's assistant-tasks tools.
 import { CliInstaller } from './cli-install.js';
 import { CliSettings } from './cli-settings.js';
 import { HttpError, readBody, sendJson } from './http.js';
+import { catalogKey, idOfRuntime } from './runtimes.js';
 
 export const CLI_PATH = /^\/api\/cli(\/|$)/;
 
 const TOOL_RE = /^\/api\/cli\/settings\/(claude|codex|agy)$/;
 
-export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, events = null }) {
+export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, limits, events = null }) {
   // Codex's reasoning levels are per model: the picker's list is the choice.
   const codexEfforts = () => {
     const e = [...new Set(catalog.modelsFor('codex').flatMap((m) => m.efforts || []))];
@@ -28,6 +30,7 @@ export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskM
   const installer = new CliInstaller({ cfg, log, clis, rt });
   runs.cliSettings = settings;
   taskMcp.cliSettings = settings;
+  limits.cliSettings = settings;
   const fail = (err) => { throw err instanceof HttpError ? err : new HttpError(err.status || 502, err.message); };
 
   async function api(req, res, url, method) {
@@ -40,6 +43,15 @@ export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskM
     if (path === '/api/cli/settings' && method === 'GET') {
       // For the context ring and the service rows: which CLIs have settings, and 「压缩时机」.
       return sendJson(res, 200, { compact: await settings.compactSummary() });
+    }
+    if (path === '/api/cli/context-limits' && method === 'GET') {
+      const id = url.searchParams.get('runtime');
+      const on = id ? rt.resolveRuntime(id) : rt.defaultRuntime();
+      const model = on && catalog.find(url.searchParams.get('model') || '', catalogKey(on))?.value;
+      if (!model) throw new HttpError(400, '没有这个 AI 服务或模型');
+      try {
+        return sendJson(res, 200, { runtime: idOfRuntime(on), model, ...await limits.of(on, model), autoCompactOff: limits.autoCompactOff(on) });
+      } catch (err) { return fail(err); }
     }
     const m = path.match(TOOL_RE);
     if (m && method === 'GET') {

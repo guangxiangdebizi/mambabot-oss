@@ -39,6 +39,7 @@
   <link rel="modulepreload" href="/dom.js">
   <link rel="modulepreload" href="/widget-registry.js">
   <link rel="modulepreload" href="/popover-ui.js">
+  <link rel="modulepreload" href="/context-limit.js">
   <link rel="modulepreload" href="/context-meter.js">
   <link rel="modulepreload" href="/slot-renderer.js">
   <link rel="modulepreload" href="/drilldown.js">
@@ -47,6 +48,8 @@
   <link rel="modulepreload" href="/translate.js">
   <link rel="modulepreload" href="/translate-view.js">
   <link rel="modulepreload" href="/user-message.js">
+  <link rel="modulepreload" href="/chat-link.js">
+  <link rel="modulepreload" href="/copy-source.js">
   <link rel="modulepreload" href="/markdown.js">
   <link rel="modulepreload" href="/highlight.js">
   <link rel="modulepreload" href="/reader.js">
@@ -64,6 +67,8 @@
   <link rel="modulepreload" href="/extras.js">
   <link rel="modulepreload" href="/resize.js">
   <link rel="modulepreload" href="/viewport.js">
+  <link rel="modulepreload" href="/panel-history.js">
+  <link rel="modulepreload" href="/layers.js">
   <link rel="modulepreload" href="/geometry.js">
   <link rel="modulepreload" href="/redraw.js">
   <link rel="modulepreload" href="/unsaved.js">
@@ -73,6 +78,7 @@
   <link rel="modulepreload" href="/sortable.js">
   <link rel="modulepreload" href="/sidebar.js">
   <link rel="modulepreload" href="/sidebar-title.js">
+  <link rel="modulepreload" href="/sidebar-scheduled.js">
   <link rel="modulepreload" href="/center.js">
   <link rel="modulepreload" href="/center-modules.js">
   <link rel="modulepreload" href="/dialog-nav.js">
@@ -97,7 +103,9 @@
   <link rel="modulepreload" href="/reader-table.js">
   <link rel="modulepreload" href="/notify-ui.js">
   <link rel="modulepreload" href="/palette.js">
+  <link rel="modulepreload" href="/mention-chats.js">
   <link rel="modulepreload" href="/file-editor.js">
+  <link rel="modulepreload" href="/file-search.js">
   <link rel="modulepreload" href="/chat-actions.js">
   <link rel="modulepreload" href="/reader-lightbox.js">
   <link rel="modulepreload" href="/term-pty.js">
@@ -202,7 +210,7 @@
       <div class="composer-wrap">
         <button id="jump" type="button" class="jump" aria-label="跳到最新消息" data-icon="arrow-down" hidden></button>
         <div id="slash-pop" class="slash-pop" role="listbox" aria-label="指令" hidden></div>
-        <div id="mention-pop" class="mention-pop" role="listbox" aria-label="文件与记忆引用" hidden></div>
+        <div id="mention-pop" class="mention-pop" role="listbox" aria-label="文件、对话与记忆引用" hidden></div>
         <div id="translate-strip" class="tr-strip" role="status" hidden></div>
         <form id="composer" class="composer" novalidate>
           <div id="attach-list" class="attach-list" hidden></div>

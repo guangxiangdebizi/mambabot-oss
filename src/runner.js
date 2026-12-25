@@ -61,7 +61,7 @@ export class RunManager {
   }
 
   start(conv, message, content, {
-    model = '', effort = '', serviceTier = null, resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
+    model = '', effort = '', serviceTier = null, contextLimit = null, resume = null, runId = randomUUID(), extraArgs = [], permissionMode = 'manual',
     cwd = this.cfg.claudeCwd, project = null, mcpServers = [], provider = this.provider(),
     account = null, claudeDir = this.claudeDir(), geminiDir = undefined, geminiService = undefined, geminiAccount = undefined,
     codexHome = undefined, codexService = undefined,
@@ -74,7 +74,7 @@ export class RunManager {
       content = this.liveRules.attach(conv, message, content, { provider, fresh: backend === 'claude' && !resume, projectId: conv.projectId || null });
     }
     if (backend !== 'claude') return armTimeout(this[backend].start(conv, message, content, {
-      model, effort, serviceTier, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService, codexHome, codexService,
+      model, effort, serviceTier, contextLimit, runId, permissionMode, cwd, project, mcpServers, compact, remote, thread: codexThread, account, geminiDir, geminiService, codexHome, codexService,
     }));
     message.provider = 'claude';
     if (account && !remote) message.account = account;
@@ -86,7 +86,7 @@ export class RunManager {
     const args = buildClaudeArgs({
       remote, prefixArgs: this.cfg.claudePrefixArgs, mode,
       handoff: this.handoff(mode, cwd, project, 'claude', remote),
-      resume, model, effort, serviceTier, extraArgs,
+      resume, model, effort, serviceTier, contextLimit, extraArgs,
       cliSettings: this.cliSettings, contextWindow: run.translator.contextWindow || 0,
     });
 
@@ -111,8 +111,11 @@ export class RunManager {
       idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, watchdog: null, remote,
     };
     run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
-    const priorWin = [...(conv.messages || [])].reverse().find((m) => m.role === 'assistant' && m.claudeContext?.maxTokens)?.claudeContext.maxTokens || this.catalog?.contextWindowOf(msg.requested?.model, 'claude');
-    run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev), { initialContextWindow: priorWin, onContextWindow: (mod, win) => this.catalog?.noteContextWindow(mod, win) });
+    // A limit chosen for the chat says nothing about the model's own window, nor the other way round.
+    const limit = msg.requested?.contextLimit || null;
+    const known = [...(conv.messages || [])].reverse().find((m) => m.role === 'assistant' && m.claudeContext?.maxTokens && (m.requested?.contextLimit || null) === limit);
+    const priorWin = limit || known?.claudeContext.maxTokens || this.catalog?.contextWindowOf(msg.requested?.model, 'claude');
+    run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev), { initialContextWindow: priorWin, onContextWindow: (mod, win) => { if (!limit) this.catalog?.noteContextWindow(mod, win); } });
     this.active.set(conv.id, run);
     this.recent.delete(conv.id);
     this.onRunStart?.(run);

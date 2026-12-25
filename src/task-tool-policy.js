@@ -9,6 +9,7 @@ export const SAFE_UI_MCP_TOOLS = [
   'report_missing_service', // only shows an entry in the reply (missing-tool.js)
 ];
 export const SAFE_SNIPPET_TOOLS = ['list_prompt_templates', 'save_prompt_template'];
+export const SAFE_CONVERSATION_TOOLS = ['read_conversation'];
 export const SAFE_PROJECT_TOOLS = ['list_projects', 'project_team'];
 
 // Keep the namespace: the same tool name on any other MCP server still requires approval.
@@ -20,4 +21,5 @@ function taskName(value) {
 export const isSafeUiMcpTool = (value) => SAFE_UI_MCP_TOOLS.includes(taskName(value));
 export const isSafeSnippetTool = (value) => SAFE_SNIPPET_TOOLS.includes(taskName(value));
 export const isSafeProjectTool = (value) => SAFE_PROJECT_TOOLS.includes(taskName(value));
-export const isSafeTaskTool = (value) => isSafeUiMcpTool(value) || isSafeSnippetTool(value) || isSafeProjectTool(value);
+export const isSafeTaskTool = (value) => isSafeUiMcpTool(value) || isSafeSnippetTool(value) || isSafeProjectTool(value)
+  || SAFE_CONVERSATION_TOOLS.includes(taskName(value));

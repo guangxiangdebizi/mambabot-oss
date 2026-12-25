@@ -4,6 +4,7 @@
 // for formulas it cannot parse, the source text stays as written. Drawn formulas are cached by
 // source, so a streaming reply that is rebuilt every few hundred milliseconds reuses them.
 // Diagrams go to md-mermaid.js, loaded on the first one.
+import { installCopy } from './copy-source.js';
 
 const KATEX = '/vendor/katex/0.19.1/';
 const OPTIONS = { throwOnError: true, trust: false, strict: 'ignore', output: 'htmlAndMathml', maxSize: 30, maxExpand: 500 };
@@ -74,30 +75,6 @@ function renderMath(nodes) {
     waiting.clear();
     list.forEach(draw);
   }).catch(() => {});
-}
-
-// Copying text with drawn formulas gives their source, as written, instead of KaTeX's
-// MathML and HTML text run together.
-let copyInstalled = false;
-function installCopy() {
-  if (copyInstalled) return;
-  copyInstalled = true;
-  document.addEventListener('copy', (e) => {
-    const sel = document.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount || !e.clipboardData) return;
-    const frag = sel.getRangeAt(0).cloneContents();
-    const maths = frag.querySelectorAll('.md-math-ok');
-    if (!maths.length) return;
-    for (const m of maths) m.replaceWith(m.dataset.display === '1' ? `$$${m.dataset.tex}$$` : `$${m.dataset.tex}$`);
-    const box = document.createElement('div');
-    box.className = 'md-copy-box';
-    box.append(frag);
-    document.body.append(box);
-    const text = box.innerText;
-    box.remove();
-    e.clipboardData.setData('text/plain', text);
-    e.preventDefault();
-  });
 }
 
 let mermaidModule = null;

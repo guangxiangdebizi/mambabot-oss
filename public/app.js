@@ -11,8 +11,9 @@ import {
   findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
 } from './machines.js';
 import {
-  currentProject, findConv, findProject, initSidebar, refreshList, renderList, saveOpenProjects, setChatPinned,
+  currentProject, findConv, findProject, initSidebar, onSidebarTasks, refreshList, renderList, saveOpenProjects, setChatPinned,
 } from './sidebar.js';
+import { isFoldedRun } from './sidebar-scheduled.js';
 import { isDataImage, mdImage, projectSource, remoteImageUrl } from './reader.js';
 import { initTeam, onTeamEvent, openTeam } from './team-panel.js';
 import { highlight } from './highlight.js';
@@ -24,21 +25,28 @@ import {
 } from './extras.js';
 import { initResizers } from './resize.js';
 import { fitText, keepEnd, measureRoomAbove } from './geometry.js';
+import { watchBar } from './composer-bar.js';
 import { isHeld, keepBlock, setChildren } from './redraw.js';
 import { guardUnsaved } from './unsaved.js';
+import { installPanelHistory } from './panel-history.js';
+import { temporaryLayers } from './layers.js';
 import './viewport.js'; // starts itself: puts the page back after the on-screen keyboard closes
-import { LatestRequest, mergeWindow } from './conversation-load.js';
+import { LatestRequest, failedConversation, loadFailure, mergeWindow } from './conversation-load.js';
+import { createApi } from './request.js';
 import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
 import { offlineText, openOffline, rememberConversation, showCached } from './offline-cache.js';
 import { createOutbox } from './outbox.js';
-import { createAttachments } from './attachments.js';
+import { attachmentBlock, createAttachments, isAttachmentBlock } from './attachments.js';
 import { initDownloads } from './download.js';
 import { initQuote, quoteLines } from './quote.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
 import { Drafts, joinTexts } from './drafts.js';
+import { createDraftTabs } from './draft-tabs.js';
 import { adoptChat, initTranslate, openTranslateSettings, resetChat, syncTranslate, translateSummary, translated, translating, wantsTranslation } from './translate.js';
 import { ownText } from './translate-view.js';
+import { stopVoice } from './voice.js';
 import { createUserMessage } from './user-message.js';
+import { initChatLinks } from './chat-link.js';
 import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, openCenter, refreshCenter } from './center.js';
@@ -70,8 +78,9 @@ import { appendExtensionEvents } from './extension-source.js';
 import { appendRecovery } from './tool-recovery.js';
 import { initLogin, resetLogin } from './login.js';
 import { closeNotifyInbox, initNotifyInbox, onNotifyEvent, openNotifyInbox } from './notify-ui.js';
-import { closeChatFind, handleMentionKey, initPalette, openChatFind } from './palette.js';
+import { closeChatFind, closeMention, handleMentionKey, initPalette, openChatFind } from './palette.js';
 import { closePops, handleMenuBackKey, initPopoverUi, openMenu, openPop, positionPop, toast } from './popover-ui.js';
+import { initContextLimit } from './context-limit.js';
 import { createContextRing, formatContextLabels, getContextMeter, openContextPopover, setContextMeter } from './context-meter.js';
 import { initSlotRenderer, openPlusMenu, scheduleSlotsRender } from './slot-renderer.js';
 import { registerWidgetRunners, setFactsProvider } from './widget-registry.js';
@@ -150,60 +159,18 @@ const state = {
 };
 const MSG_PAGE = 30;
 // Each chat has its own composer: unsent text, uploaded attachments and 补充/提问 mode stay with it.
-// Another tab's typing concerns this composer only when it was in the same chat.
-const drafts = new Drafts('aw.drafts', { onExternalChange: (keys) => { if (authed && keys.has(composerKey())) loadComposer(); } });
+const drafts = new Drafts('aw.drafts', { onExternalChange: (keys) => { if (authed) draftTabs.changed(keys); } });
+const draftTabs = createDraftTabs({
+  input: ui.input, composer: ui.composer, key: () => composerKey(), files: () => state.attachments,
+  stored: (key) => drafts.stored(key), load: () => loadComposer(), attach: (file) => attachments.attachReady(file),
+});
 
 const store = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } },
 };
 
-class ApiError extends Error {
-  constructor(message, status, data) { super(message); this.status = status; this.data = data; }
-}
-
-async function api(path, { method = 'GET', body, raw, headers = {}, signal, timeoutMs = 0 } = {}) {
-  const limit = timeoutMs || (method === 'GET' && path.startsWith('/api/conversations/') ? 30000 : 0);
-  const timeout = limit ? AbortSignal.timeout(limit) : null;
-  const fetchSignal = timeout ? (signal ? AbortSignal.any([signal, timeout]) : timeout) : signal;
-  let res;
-  try {
-    res = await fetch(path, {
-      method,
-      signal: fetchSignal,
-      credentials: 'same-origin',
-      headers: raw ? headers : (body === undefined ? headers : { 'Content-Type': 'application/json', ...headers }),
-      body: raw || (body === undefined ? undefined : JSON.stringify(body)),
-    });
-  } catch (err) {
-    if (timeout?.aborted && !signal?.aborted) throw new ApiError('加载超时，请重试', 0);
-    if (signal?.aborted || err.name === 'AbortError') throw err;
-    throw new ApiError('无法连接服务器，请检查网络', 0);
-  }
-  let data = null;
-  try { data = await res.json(); } catch (err) {
-    if (timeout?.aborted && !signal?.aborted) throw new ApiError('加载超时，请重试', 0);
-    if (signal?.aborted || err.name === 'AbortError') throw err;
-    if (res.ok) throw new ApiError('响应未完整接收，请重试', 0);
-  }
-  if (res.status === 401 && path !== '/api/login') {
-    showLogin();
-    throw new ApiError('登录已失效，请重新登录', 401, data);
-  }
-  if (!res.ok) throw new ApiError(data?.error || `请求失败（${res.status}）`, res.status, data);
-  if (path.includes('view=window')) {
-    const timing = performance.getEntriesByName(new URL(path, location.href).href).at(-1);
-    if (timing) console.debug('conversation-network', {
-      queueAndConnectMs: Math.round(timing.requestStart - timing.fetchStart),
-      ttfbMs: Math.round(timing.responseStart - timing.requestStart),
-      downloadMs: Math.round(timing.responseEnd - timing.responseStart),
-      bytes: timing.encodedBodySize, serverTiming: res.headers.get('Server-Timing'),
-    });
-  }
-  return data;
-}
-
-
+const api = createApi({ loggedOut: () => showLogin() });
 
 function announce(text) { ui.live.textContent = text; }
 
@@ -273,6 +240,7 @@ function setTheme(t) {
 /* ================= views ================= */
 
 function showLogin() {
+  draftTabs.forget();
   conversationReads.cancel();
   historyReads.cancel();
   closeStream();
@@ -309,7 +277,11 @@ async function showApp() {
 
 /* ================= models (delegated to model-picker.js) ================= */
 
-initModelPicker({ state, ui, api, toast, announce, showBanner, isLive });
+initModelPicker({ state, ui, api, toast, announce, showBanner, isLive, keepLimit: (...a) => contextLimit.keep(...a) });
+const contextLimit = initContextLimit({
+  api, toast, isLive, confirm: (title, text, ok) => confirmDialog(title, text, ok, false),
+  lastReply: () => visiblePath().findLast((m) => m.role === 'assistant'),
+});
 
 /* ================= popovers (delegated to popover-ui.js) ================= */
 
@@ -523,7 +495,7 @@ function startDraft(projectId = null) {
   state.draftProject = findProject(projectId)?.archived ? null : projectId; // a new chat there would not be listed
   state.renderCount = MSG_PAGE;
   loadComposer();
-  history.replaceState(null, '', location.pathname);
+  setChatUrl(location.pathname);
   render(true);
   renderList();
   updateModelChrome();
@@ -556,10 +528,10 @@ async function openConversation(id, { around = null } = {}) {
     state.renderCount = conversation.window?.count || MSG_PAGE;
     console.debug('conversation-load', { downloadAndParseMs: Math.round(performance.now() - started) });
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
-    history.replaceState(null, '', `#${id}`);
+    setChatUrl(`#${id}`);
     rememberConversation(() => state.conv);
     if (!$('term-panel').hidden) loadCommandIndex().catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
-    if (conversation.projectId && !state.openProjects.has(conversation.projectId)) {
+    if (conversation.projectId && !isFoldedRun(conversation) && !state.openProjects.has(conversation.projectId)) {
       state.openProjects.add(conversation.projectId);
       saveOpenProjects();
       refreshList();
@@ -568,17 +540,26 @@ async function openConversation(id, { around = null } = {}) {
   } catch (err) {
     if (!request.current()) return;
     if (err.status === 401) return;
-    if (isConnectionError(err)) {
+    const lost = isConnectionError(err);
+    if (err.status !== 404) {
+      // Its place in the list, its address and its draft stay; the page says what went wrong and
+      // offers another try. The welcome page would look as if the chat were gone.
+      state.conv = failedConversation({ id, title: findConv(id)?.title, projectId: findConv(id)?.projectId, around, message: err.message, lost });
+      state.run = null;
+      setChatUrl(`#${id}`);
+    }
+    if (lost) {
       reportLost();
       whenOnline().then(() => { if (request.current()) openConversation(id, { around }); });
       showCached(id, (c) => { if (request.current() && state.conv?.id === id) { state.conv = c; render(true); } });
       return;
     }
+    if (err.status !== 404) return;
     saveComposer();
     state.conv = null;
     loadComposer();
-    history.replaceState(null, '', location.pathname);
-    showBanner(err.status === 404 ? '这个对话不存在或已被删除' : err.message, 'error');
+    setChatUrl(location.pathname);
+    showBanner('这个对话不存在或已被删除', 'error');
   } finally {
     if (!request.current()) return;
     state.loading = false;
@@ -791,7 +772,8 @@ function updateChrome() {
   if (conv?.codexCopy) ui.title.textContent = '独立副本 · ' + ui.title.textContent;
   document.title = conv?.title ? `${conv.title} · MambaBot` : 'MambaBot';
   const live = isLive();
-  const uploading = state.attachments.some((a) => a.status === 'uploading');
+  const blocked = attachmentBlock(state.attachments);
+  if (!blocked && isAttachmentBlock(ui.composerError.textContent)) setError(ui.composerError, '');
   const hasContent = Boolean(ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready'));
   const rt = runtimeInfo(currentRuntime());
   const who = runtimeDisplayName(rt);
@@ -835,11 +817,11 @@ function updateChrome() {
   }
   ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? (liveSteer ? '追加到当前任务的下一步' : '排队补充到当前任务') : '发送'));
   const stopping = runMessage()?.status === 'stopping';
-  syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, queuedCount });
+  syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, blocked, queuedCount });
   syncTranslate();
-  ui.send.disabled = state.sending || translating() || state.loading || uploading || !hasContent
-    || state.attachments.some((a) => a.status === 'error') || !modelsOf().length;
-  ui.send.title = uploading ? '附件上传中…' : (asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
+  ui.send.disabled = state.sending || translating() || state.loading || Boolean(conv?.failed) || Boolean(blocked)
+    || !hasContent || !modelsOf().length;
+  ui.send.title = blocked || (asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   ui.projChip.hidden = !project;
   ui.projChipName.textContent = project?.name || '';
@@ -938,26 +920,27 @@ function saveComposer(key = composerKey()) {
   const extra = state.attachments.length || state.askMode !== 'add'
     ? { attachments: state.attachments, askMode: state.askMode } : null;
   drafts.set(key, ui.input.value, extra);
+  draftTabs.settled();
 }
 
 /** Shows the shown chat's own draft (empty for a chat without one). */
 function loadComposer() {
   composerLoaded = true;
+  stopVoice();
+  closeMention();
   const d = drafts.get(composerKey());
   ui.input.value = d?.text || '';
   state.attachments = d?.attachments || [];
   state.askMode = d?.askMode || 'add';
   setError(ui.composerError, '');
+  draftTabs.settled();
   renderAttachments();
   autosize();
 }
 
-/** A failed send whose chat is no longer shown: its text goes back to that chat's draft. */
+/** What comes back (a failed send, a withdrawn follow-up) when its chat is no longer shown. */
 function stashDraft(conv, text, attachments = []) {
-  const key = draftKey(conv);
-  const d = drafts.get(key); // written since: both are kept
-  const files = [...attachments, ...(d?.attachments || [])];
-  drafts.set(key, joinTexts(text, d?.text), files.length ? { attachments: files, askMode: d?.askMode || 'add' } : null);
+  drafts.giveBack(draftKey(conv), text, attachments);
 }
 
 function renderMessages() {
@@ -966,6 +949,11 @@ function renderMessages() {
   box.replaceChildren();
   if (state.loading) {
     box.append(emptyState('加载对话中…', ''));
+    return;
+  }
+  if (state.conv?.failed) {
+    const { around } = state.conv.failed;
+    box.append(loadFailure(state.conv.failed, () => openConversation(state.conv.id, { around })));
     return;
   }
   const fullPath = visiblePath();
@@ -1591,17 +1579,16 @@ function thinkingDots() {
 
 function selBody() {
   const sel = currentSel();
-  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, serviceTier: sel.serviceTier || null };
+  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, serviceTier: sel.serviceTier || null, contextLimit: sel.contextLimit };
 }
 
 async function ensureConversation() {
   if (state.conv) return state.conv.id;
-  const sel = currentSel();
   const { conversation } = await api('/api/conversations', {
-    method: 'POST', body: { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, serviceTier: sel.serviceTier || null, projectId: state.draftProject || undefined },
+    method: 'POST', body: { ...selBody(), projectId: state.draftProject || undefined },
   });
   state.conv = { ...conversation, messages: [], leafId: null, run: null };
-  history.replaceState(null, '', `#${conversation.id}`);
+  setChatUrl(`#${conversation.id}`);
   return conversation.id;
 }
 
@@ -1610,7 +1597,7 @@ function afterStart(res) {
   state.conv.leafId = res.leafId;
   state.run = { id: res.run.id, messageId: res.run.messageId };
   const req = res.assistantMessage.requested;
-  state.conv.settings = { provider: req.provider, account: req.account ?? null, ...machineOf(req), model: req.model, effort: req.effort || null, serviceTier: req.serviceTier || null };
+  state.conv.settings = { provider: req.provider, account: req.account ?? null, ...machineOf(req), model: req.model, effort: req.effort || null, serviceTier: req.serviceTier || null, contextLimit: req.contextLimit || null };
   renderKeepingPlace();
   openStream(res.run.id, res.run.seq);
   refreshList();
@@ -1638,7 +1625,10 @@ async function send(extra = {}) {
   const text = fromComposer ? ui.input.value.trim() : String(overrideText).trim();
   const ready = fromComposer ? state.attachments.filter((a) => a.status === 'ready') : [];
   if ((!text && !ready.length) || state.sending) return;
-  if (fromComposer && state.attachments.some((a) => a.status === 'uploading')) { setError(ui.composerError, '附件还在上传，请稍候'); return; }
+  // Without its messages there is no telling what this would answer: it would start a second trunk.
+  if (state.conv?.failed) { toast('对话还没打开，请先重试'); return; }
+  const blocked = fromComposer && attachmentBlock(state.attachments);
+  if (blocked) { setError(ui.composerError, blocked); return; }
   setError(ui.composerError, '');
   if (fromComposer && !ready.length && (handleFastCommand(text) || handleHandoffCommand(text))) {
     ui.input.value = '';
@@ -1702,7 +1692,7 @@ async function send(extra = {}) {
       res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, ...bodyExtra });
       Object.assign(conv, res.conversation, { pending: false });
       adoptChat(fromKey, `c:${conv.id}`);
-      if (state.conv === conv) history.replaceState(null, '', `#${conv.id}`);
+      if (state.conv === conv) setChatUrl(`#${conv.id}`);
     } else {
       res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, ...selBody(), ...bodyExtra });
     }
@@ -1837,7 +1827,7 @@ async function regenerate(assistantId) {
 
 const steerCtrl = createSteerController({
   state, ui, api, toast, setError, localId, runMessage, selBody, afterStart,
-  closeStream, reloadCurrent, restoreComposer, renderAttachments, autosize, updateChrome, drafts, draftKey,
+  closeStream, reloadCurrent, restoreComposer, stashDraft, renderAttachments, autosize, updateChrome, drafts, draftKey,
 });
 const chatActions = createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, startTurn,
@@ -1875,6 +1865,7 @@ async function copyText(text, button) {
 
 const attachments = createAttachments({
   state, list: ui.attachList, input: ui.input, api, toast, changed: () => { updateChrome(); saveComposer(); }, loggedOut: () => showLogin(),
+  parked: (a) => drafts.uploadReady(a),
   kept: (a) => state.attachments.includes(a) || drafts.allExtras().some((d) => d.attachments?.includes(a)),
 });
 function renderAttachments() { attachments.render(); }
@@ -1891,6 +1882,8 @@ function setDrawer(open) {
   ui.menu.setAttribute('aria-expanded', String(open));
   if (open) ui.newChat.focus();
 }
+
+const setChatUrl = installPanelHistory(narrow, temporaryLayers({ closeDrawer: () => { setDrawer(false); ui.menu.focus(); } }));
 
 function toggleSidebar() {
   if (narrow.matches) { setDrawer(!document.body.classList.contains('drawer-open')); return; }
@@ -1988,6 +1981,7 @@ initUsage({
   openStatus, openSettings,
 });
 initSettings(settingsHooks);
+initChatLinks({ api });
 const fillUser = createUserMessage({
   state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render,
 });
@@ -2078,7 +2072,7 @@ initUiPrefs({
   onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
   onNotifyEvent, onConvEvent: chatActions.onConvEvent,
-  onTasksEvent: () => { onTasksEvent(); onDailyEvent(); },
+  onTasksEvent: (e) => { onTasksEvent(); onDailyEvent(); onSidebarTasks(e.tasks); },
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
   onModelsEvent: () => loadModels(),
   onProjectsEvent: (e) => { refreshList(); onTeamEvent(e); },
@@ -2134,7 +2128,7 @@ initNotifyInbox({
 });
 initPalette({
   api, toast, input: () => ui.input, currentConvId: () => state.conv?.id || null,
-  currentProjectKey: () => currentProject()?.id || 'default',
+  currentProjectKey: () => currentProject()?.id || 'default', projectName: (id) => state.projects.find((p) => p.id === id)?.name,
   newChat: () => newChat(currentProject()?.id || null),
   forkCurrent: () => chatActions.forkConversation(),
   sendCommand, openStatus, openHandoff: openHandoffDialog, exportCurrent: () => state.conv?.id && exportMarkdown(state.conv.id),
@@ -2159,7 +2153,7 @@ initExtras({
   runtimes: () => state.runtimes,
   defaultRuntime: () => state.defaultRuntime,
   currentRuntime: () => runtimeInfo(currentRuntime()),
-  currentSel,
+  currentSel, limitRow: contextLimit.row,
   toggleFastMode,
   prefs: () => state.prefs || { model: 'default', effort: null },
   confirm: (title, text) => confirmDialog(title, text, '删除', true),
@@ -2315,6 +2309,7 @@ ui.scroller.addEventListener('scroll', () => {
 ui.jump.addEventListener('click', () => scrollToBottom(true));
 keepEnd(ui.scroller, () => state.stick && !state.editing, () => scrollToBottom());
 measureRoomAbove(ui.composer.parentElement, ui.scroller);
+watchBar(ui.send.closest('.composer-bar'), $('composer-slot'));
 
 bindModelPickerEvents({ openModelPop, closePops, positionPop, narrow, onModelsRefreshed: invalidateCommands });
 ui.popScrim.addEventListener('click', () => closePops());
@@ -2333,6 +2328,7 @@ narrow.addEventListener('change', () => { setDrawer(false); closePops(); });
 window.addEventListener('hashchange', () => {
   const id = location.hash.slice(1);
   if (id && id !== state.conv?.id) openConversation(id);
+  else if (!id && state.conv?.id) startDraft(state.draftProject); // Back to where a new chat was begun
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && !ui.app.hidden) {

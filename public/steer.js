@@ -1,3 +1,5 @@
+import { attachmentBlock } from './attachments.js';
+import { userBubble } from './chat-link.js';
 import { el } from './dom.js';
 import { icon } from './icons.js';
 import { translated, wantsTranslation } from './translate.js';
@@ -68,7 +70,7 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
     for (const a of part.attachments) files.append(attachmentView(a));
     box.append(files);
   }
-  if (part.text) box.append(el('div', 'bubble', ownText(part, part.text)));
+  if (part.text) box.append(userBubble(ownText(part, part.text)));
   if (part.translation) box.append(sentNote(part, part.text));
   if (!queued && !part.undelivered && !part.sending) {
     const time = timeStamp(part.createdAt, 'followup-note msg-time');
@@ -130,7 +132,7 @@ export function attachmentsToComposerItems(attachments = [], makeKey = () => `${
  * Decouples the red Stop button (ALWAYS emergency-stops without sending anything)
  * from the explicit Steer button ("打断并发送", shown while live when draft or queued items exist).
  */
-export function syncStopButton(stopBtn, steerBtn, { live, stopping, steerMode, hasDraft, queuedCount }) {
+export function syncStopButton(stopBtn, steerBtn, { live, stopping, steerMode, hasDraft, blocked = '', queuedCount }) {
   stopBtn.classList.remove('steer');
   if (stopBtn.dataset.icon !== 'stop') {
     stopBtn.dataset.icon = 'stop';
@@ -144,18 +146,24 @@ export function syncStopButton(stopBtn, steerBtn, { live, stopping, steerMode, h
   if (!steerBtn) return;
   steerBtn.hidden = !steerMode;
   if (!steerMode) return;
-  steerBtn.disabled = !live || stopping;
+  // What is queued already does not wait for a file of the draft.
+  steerBtn.disabled = !live || stopping || Boolean(hasDraft && blocked);
   const label = el('span', '', stopping ? '打断中…' : (hasDraft ? '打断' : `立即发送${queuedCount > 1 ? ` (${queuedCount})` : ''}`));
   if (hasDraft && !stopping) label.append(el('span', 'steer-rest', '并发送')); // dropped on a crowded phone row
-  steerBtn.replaceChildren(icon('steer', 14), label);
-  steerBtn.title = hasDraft
+  // Redrawn only when it says something else: this runs with every piece of a streaming reply.
+  if (steerBtn.dataset.says !== label.textContent) {
+    steerBtn.dataset.says = label.textContent;
+    steerBtn.setAttribute('aria-label', label.textContent); // the tightest row shows the icon alone
+    steerBtn.replaceChildren(icon('steer', 14), label);
+  }
+  steerBtn.title = (hasDraft && blocked) || (hasDraft
     ? '打断当前回复并立即发送输入内容（⌘/Ctrl+Enter）'
-    : '打断当前回复，立即发送排队的补充消息';
+    : '打断当前回复，立即发送排队的补充消息');
 }
 
 export function createSteerController({
   state, ui, api, toast, setError, localId, runMessage, selBody, afterStart,
-  closeStream, reloadCurrent, restoreComposer, renderAttachments, autosize, updateChrome, drafts, draftKey,
+  closeStream, reloadCurrent, restoreComposer, stashDraft, renderAttachments, autosize, updateChrome, drafts, draftKey,
 }) {
   let steering = false;
 
@@ -166,8 +174,8 @@ export function createSteerController({
     if (restored.length) {
       const seen = new Set(state.attachments.map((a) => a.id).filter(Boolean));
       state.attachments.push(...restored.filter((a) => !seen.has(a.id)));
-      renderAttachments();
     }
+    renderAttachments(); // saves the draft as well: it is no longer queued anywhere
     autosize();
     ui.input.focus();
   }
@@ -175,10 +183,8 @@ export function createSteerController({
   async function steerNow({ includeComposer = false } = {}) {
     const conv = state.conv;
     if (!conv?.id || steering) return;
-    if (includeComposer && state.attachments.some((a) => a.status === 'uploading')) {
-      setError(ui.composerError, '附件还在上传，请稍候');
-      return;
-    }
+    const blocked = includeComposer && attachmentBlock(state.attachments);
+    if (blocked) { setError(ui.composerError, blocked); return; }
     setError(ui.composerError, '');
     let text = includeComposer ? ui.input.value.trim() : '';
     let translation;
@@ -227,6 +233,11 @@ export function createSteerController({
         await reloadCurrent();
       }
     } catch (err) {
+      if (state.conv?.id !== conv.id) { // the composer shown now belongs to another chat
+        if (saved) stashDraft(conv, saved.text, saved.attachments);
+        if (err.status !== 401) toast(saved ? '打断没有成功，内容已放回原对话的输入框' : '原对话打断没有成功');
+        return;
+      }
       if (saved) restoreComposer(saved.text, saved.attachments);
       if (err.status !== 401) setError(ui.composerError, err.message);
       await reloadCurrent();
@@ -261,6 +272,11 @@ export function createSteerController({
     if (!conv?.id || !fid) return;
     try {
       const { followup } = await api(`/api/conversations/${conv.id}/followups/${fid}`, { method: 'DELETE' });
+      if (state.conv?.id !== conv.id) {
+        stashDraft(conv, ownText(followup, followup.text), attachmentsToComposerItems(followup.attachments, localId));
+        toast('已撤回，内容在原对话的输入框里');
+        return;
+      }
       const msg = runMessage();
       if (msg?.queued) msg.queued = msg.queued.filter((q) => q.id !== fid);
       putInComposer(followup);

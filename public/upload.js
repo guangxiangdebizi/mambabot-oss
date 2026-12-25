@@ -29,8 +29,11 @@ export function sendPiece(url, blob, { headers = {}, signal, onSent = () => {}, 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     let watch = null;
+    const stop = () => { xhr.abort(); fail('已取消', -1); };
+    // A file goes up in many pieces under one signal: each takes its listener along when it ends.
+    const settle = () => { clearTimeout(watch); signal?.removeEventListener('abort', stop); };
     const fail = (message, status, data = null) => {
-      clearTimeout(watch);
+      settle();
       reject(Object.assign(new Error(message), { status, data }));
     };
     const moving = () => {
@@ -44,10 +47,10 @@ export function sendPiece(url, blob, { headers = {}, signal, onSent = () => {}, 
     xhr.onload = () => {
       let data = null;
       try { data = JSON.parse(xhr.responseText); } catch { /* not ours: a proxy's error page */ }
-      if (xhr.status >= 200 && xhr.status < 300 && data) { clearTimeout(watch); resolve(data); }
+      if (xhr.status >= 200 && xhr.status < 300 && data) { settle(); resolve(data); }
       else fail(data?.error || `上传失败（${xhr.status}）`, xhr.status, data);
     };
-    signal?.addEventListener('abort', () => { xhr.abort(); fail('已取消', -1); }, { once: true });
+    signal?.addEventListener('abort', stop, { once: true });
     moving();
     xhr.send(blob);
   });

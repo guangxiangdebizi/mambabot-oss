@@ -86,6 +86,15 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   `total_cost_usd` and tokens of its `result` (`msg.usage`), and the chat total sums the CLI's
   own cumulative `cost-state` entry of each session file (forks start at zero), so replies
   from before this feature are counted too. Amounts are API list-price equivalents.
+- **Context size of a chat** (`src/context-limits.js`, `public/context-limit.js`): 「上下文额度」 in
+  the ring's popover and in 上下文与花费 offers the sizes the engine names for the chosen model and
+  nothing else. Claude Code: the model's own window, and the one `get_context_usage` reports with
+  `CLAUDE_CODE_DISABLE_1M_CONTEXT` (no model call). Codex: `context_window` and `max_context_window`
+  from `codex debug models`. The choice (`settings.contextLimit`, absent = the model's default) goes
+  to the engine with each reply, in `--settings` or as the thread's `model_context_window`, so it
+  applies from the next message, in an existing chat too. It is checked again when the model or
+  the service changes. The ring's maximum is only ever what the engine reported. When to compact
+  is a CLI setting of its own; its percentage is taken of the chosen size.
 - **Projects and the file panel** (`src/projects.js`, `public/files.js`): a project is a
   name and a directory (`projects.json` in the data dir); by default a new folder
   `<claude cwd>/projects/<name>`, or an existing absolute path. Neither may contain or sit
@@ -172,9 +181,19 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   same request. Queued follow-ups name the step they wait for (the running tool and its age).
   Each chat has its own composer (`public/drafts.js`): switching chats parks the text, attachments
   and 补充/提问 mode under `c:<id>` (or `new:<project>` for the new-chat page) and shows the other
-  chat's; text is kept in `localStorage` (`aw.drafts`, newest 100), attachments only in memory (an
-  upload still finishing lands in its own chat's draft). A send that fails after the owner moved to
-  another chat goes back to its own chat's draft.
+  chat's; text and finished attachments are kept in `localStorage` (`aw.drafts`, newest 100), one
+  still uploading in memory, and it is saved with its own chat's draft when it arrives. A failed
+  send, a failed 打断 or a withdrawn follow-up goes back to its own chat's draft, whichever is shown.
+  Two tabs on one draft (`public/draft-tabs.js`): the last save wins, but never over unsaved typing;
+  the other version is then set aside, read-only, above the composer.
+- **Requests** (`public/request.js`): the page's one `api()`. Joins the caller's signal and the
+  timeout by hand where a browser has no `AbortSignal.any` / `.timeout`. A chat that fails to load
+  stays open with its draft and offers 重试 (`conversation-load.js`); only a 404 leaves it.
+- **The composer's buttons** (`public/composer-bar.js`): the row tightens in steps while it does not
+  fit its own width (`data-tight`, rules in `slots.css`), so 发送 / 停止 stay inside and the tools keep
+  room. **Voice** (`public/voice.js`, words in `dictation.js`): the browser's own recognition, one
+  utterance at a time on touch screens; where there is none, a tap says so. `scripts/e2e-composer.mjs`
+  checks all of this in a real browser, each part on its own.
 - **Side questions** (`/btw`, `src/sidequestion.js`, `public/side.js`): the 提问 panel shares the
   right-hand slot with files, terminal and browser and has its own input (its unsent text is kept per
   chat in `aw.sideDrafts`); while a reply runs the composer also has a 补充 / 提问 toggle. 提问, the
@@ -285,6 +304,24 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   approval waits in that chat for the owner. Each task can pin a model and an effort level
   (independently; `null` follows the owner's default, and the card shows what that resolves
   to). `list_scheduled_tasks` also returns the defaults and every model's effort levels.
+  - **In the sidebar** (`src/scheduled-runs.js`, `public/sidebar-scheduled.js`): a run nobody took further is one of
+    its task's, not a chat of the owner's. The 定时任务 group (folded by default) has one row per task: name, latest
+    time, unread and failed marks; the row opens the latest run, its chevron lists the earlier ones. A run becomes an
+    ordinary chat once the owner sends, steers, forks or moves it (`isUntakenRun`). The server leaves the folded runs
+    out before it cuts a page, so pages stay full: `GET /api/conversations?scheduled=tasks` (the first page carries
+    `scheduledTasks`), `scheduled=0` (a project's list) and `task=<id>` (one task's history). Search, the state
+    filters, pinned chats, 已归档 and archived projects list every run as before, and so does everything when
+    `sidebar.groupScheduled` in the UI config is off. `scripts/e2e-scheduled.mjs` checks it in a real browser.
+- **One chat read from another** (`src/conversation-read.js`): `read_conversation` on the assistant-tasks server takes
+  a chat's id or link and returns its title, project, service, last status and error, and what was said on the branch
+  on show, about 16 KB a page from the newest back (`before`); no tool output, no thinking. It is read-only and
+  pre-approved. Only a reply the owner started has a token for that server; a shared project's members and their AIs
+  have `/api/team/mcp`, which reads no chats. A message with a link to a chat of this server is sent with a line that
+  names the chat and the tool and says its text is reference, not instructions; the stored message stays as written.
+  `@` in the composer lists chats by title below the files (`public/mention-chats.js`,
+  `GET /api/conversations?q=&in=title`) and puts in such a link; the owner's bubble shows it, or this
+  site's address alone, as the chat's title (`public/chat-link.js`, titles from `?ids=`), while copy, quote, edit and
+  everything else use the text as written (`public/copy-source.js`). `scripts/e2e-mention.mjs` checks it in a browser.
 - **User center** (用户中心, `public/center.js`, `public/daily.js`, `public/todolist.js`, `public/center.css`,
   `src/routes-center.js`): the sidebar's only bottom entry, with a one-line summary (`GET /api/center`: today's
   done/total and open todos; refreshed on login, every 5 minutes while visible and after every change). The sheet
@@ -336,6 +373,12 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   (`joinTexts` in `drafts.js`), and leaving a sheet or the file editor with unsaved text asks once
   (`public/unsaved.js`, `leaveFileEditor`). A layer finds its button again after a redraw
   (`liveAnchor` in `popover-ui.js`). `scripts/e2e-keep.mjs` checks all of it in a real browser.
+- **Back on a phone** (`public/panel-history.js`, `public/layers.js`): on narrow screens every open
+  layer (panel, file chosen in the tree, editor, drawer, menu, dialog) stands on one step of the
+  page's history, so Back closes the topmost one and leaves the chat only when none is open. A new
+  layer needs one entry in `layers.js`; a modal `<dialog>` needs nothing. The chat's address is
+  written with `setChatUrl`, never with `history.replaceState(null, …)`, which would lose the step.
+  `scripts/e2e-back.mjs` checks it.
 
 Web sessions run from their own directory (`AW_CLAUDE_CWD`, default `~/assistant-home`), so
 `claude --continue` in any other directory never picks up a web session as its most recent one.

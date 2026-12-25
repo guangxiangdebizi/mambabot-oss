@@ -68,6 +68,16 @@ if (process.argv.includes('login')) {
   await new Promise(() => {});
 }
 
+// `codex debug models`: the catalogue, where each model's context sizes are.
+if (process.argv.includes('debug') && process.argv.includes('models')) {
+  process.stdout.write(JSON.stringify({ models: [
+    { slug: 'codex-test', context_window: 110000, max_context_window: 400000, effective_context_window_percent: 100 },
+  ] }));
+  process.exit(0);
+}
+
+let modelContextWindow = 110000; // or the thread's `config.model_context_window`
+
 function readLocalAuth() {
   const home = process.env.CODEX_HOME || '/tmp';
   if (existsSync(join(home, 'fake-codex-fail-auth'))) return null;
@@ -137,7 +147,7 @@ function finish(text, status = 'completed', error = null) {
   }
   const n = threads[threadId].length;
   notify('thread/tokenUsage/updated', { threadId, tokenUsage: { total: { inputTokens: 400 * n, cachedInputTokens: 100 * n, outputTokens: 5 * n, totalTokens: 405 * n },
-    last: { inputTokens: 400, cachedInputTokens: 100, outputTokens: 5, totalTokens: 405 }, modelContextWindow: 110000 } });
+    last: { inputTokens: 400, cachedInputTokens: 100, outputTokens: 5, totalTokens: 405 }, modelContextWindow } });
   notify('turn/completed', { threadId, turn: { id: active, status, error } }); active = null;
 }
 const input = createInterface({ input: process.stdin });
@@ -156,6 +166,7 @@ input.on('line', line => {
     const allow = waiting === 'form' ? message.result?.action === 'accept' : waiting === 'mcp' ? Object.values(message.result.answers)[0]?.answers[0] === 'Accept' : message.result?.decision === 'accept';
     return finish(allow ? 'ALLOWED' : 'DENIED');
   }
+  if (/^thread\/(start|resume|fork)$/.test(message.method)) modelContextWindow = message.params.config?.model_context_window || 110000;
   switch (message.method) {
     case 'initialize': return reply(message.id, { userAgent: 'codex/0.169.0' });
     case 'initialized': return;
@@ -202,7 +213,7 @@ input.on('line', line => {
       if (!threads[message.params.threadId]) return send({ id: message.id, error: { code: -32600, message: 'no rollout found' } });
       threadId = message.params.threadId;
       if ('serviceTier' in message.params) threadServiceTier = message.params.serviceTier ?? null;
-      notify('thread/tokenUsage/updated', { threadId, tokenUsage: { total: { inputTokens: 400 * threads[threadId].length, cachedInputTokens: 100 * threads[threadId].length, outputTokens: 5 * threads[threadId].length, totalTokens: 0 }, modelContextWindow: 110000 } });
+      notify('thread/tokenUsage/updated', { threadId, tokenUsage: { total: { inputTokens: 400 * threads[threadId].length, cachedInputTokens: 100 * threads[threadId].length, outputTokens: 5 * threads[threadId].length, totalTokens: 0 }, modelContextWindow } });
       return reply(message.id, { thread: { id: threadId }, model: message.params.model, serviceTier: threadServiceTier || 'default' });
     }
     case 'thread/fork': {

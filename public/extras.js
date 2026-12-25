@@ -10,7 +10,7 @@ import { isModuleAvailable } from './ui-prefs.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { showSystemNotification } from './notify-ui.js';
-import { setContextMeter } from './context-meter.js';
+import { getContextMeter, setContextMeter } from './context-meter.js';
 import { initSnippets, slashSnippetRows } from './snippets.js';
 import { snippetQuery } from './snippet-fill.js';
 import './voice.js';
@@ -232,11 +232,13 @@ async function loadStatus() {
   }
 }
 
+const limitRow = (meter) => h.limitRow?.(meter) || '';
+
 function renderStatusSheet() {
   const body = $('status-body');
   body.replaceChildren();
   if (!status.convId) {
-    body.append(el('p', 'sheet-muted', '当前还没有对话。发出第一条消息后，这里会显示上下文占用和花费。'));
+    body.append(el('p', 'sheet-muted', '当前还没有对话。发出第一条消息后，这里会显示上下文占用和花费。'), limitRow(null));
     return;
   }
   const { data, error, loading } = status;
@@ -292,6 +294,7 @@ function renderStatusSheet() {
   const meterCanCompact = data?.contextMeter ? data.contextMeter.canCompact : data?.hasSession;
   const canCompact = Boolean(meterCanCompact) && cur?.id === status.convId && !cur.live && !data?.running && rtFeatures?.compact !== false;
   const isSummaryHandoff = data?.contextMeter?.compactKind === 'summary_handoff' || data?.provider === 'gemini';
+  if (cur?.id === status.convId) ctxSec.append(limitRow(data?.contextMeter || getContextMeter()));
   const compactRow = el('div', 'status-actions');
   const compact = button(isSummaryHandoff ? '摘要压缩并续接' : '压缩上下文', 'btn btn-ghost btn-sm', () => {
     $('status-dialog').close();

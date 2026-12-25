@@ -1,10 +1,12 @@
 // Builds CLI invocation arguments for Claude Code runs, merging per-reply overrides
-// (such as Fast mode) cleanly with CliSettings into a single `--settings <json>` flag.
+// (Fast mode, the chat's context limit) cleanly with CliSettings into a single `--settings <json>` flag.
+
+import { claudeLimitSettings } from './context-limits.js';
 
 export function buildClaudeArgs({
   remote, prefixArgs = [], mode, handoff, resume = null,
   model = '', effort = '', serviceTier = null, extraArgs = [],
-  cliSettings = null, contextWindow = 0,
+  cliSettings = null, contextWindow = 0, contextLimit = null,
 }) {
   const args = [
     ...(remote ? [] : prefixArgs),
@@ -24,7 +26,8 @@ export function buildClaudeArgs({
   if (effort) args.push('--effort', effort);
   args.push(...extraArgs);
 
-  const overrides = serviceTier === 'fast' ? { fastMode: true } : null;
+  const overrides = serviceTier === 'fast' || contextLimit
+    ? { ...(serviceTier === 'fast' ? { fastMode: true } : {}), ...claudeLimitSettings(contextLimit) } : null;
   if (cliSettings) {
     args.push(...cliSettings.claudeArgs({ window: contextWindow, overrides }));
   } else if (overrides) {

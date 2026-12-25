@@ -65,10 +65,24 @@ function toMenuItem(item, slotId) {
 
 /* ---------------- 1. composer_bar ---------------- */
 
+const drawn = new WeakMap(); // host → what its buttons were made from
+
+/** While a reply runs the page asks for a redraw several times a second. A button replaced between
+    finger down and finger up never gets its click, so one that would look the same stays. */
+function hasChanged(host, surface, items) {
+  const now = [surface];
+  for (const item of items) now.push(item.id, item.display, ...Object.entries(getWidgetState(item.id)).flat());
+  const was = drawn.get(host);
+  if (was?.length === now.length && was.every((v, i) => v === now[i])) return false;
+  drawn.set(host, now);
+  return true;
+}
+
 function renderComposerSlot(surface) {
   const host = $('composer-slot');
   if (!host) return;
   const items = visibleItemsFor('composer_bar', surface);
+  if (!hasChanged(host, surface, items)) return;
   host.hidden = items.length === 0;
   host.replaceChildren();
   const isTouch = surface === 'touch';

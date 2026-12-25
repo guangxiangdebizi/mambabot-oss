@@ -5,9 +5,12 @@ import { el } from './dom.js';
 
 const SCHEDULED = '定时：';
 
+/** Still the title the server gave a scheduled run. */
+export const isRunTitle = (title) => String(title || '').startsWith(SCHEDULED);
+
 export function titleLine(title) {
   const line = el('span', 'conv-title');
-  if (!title.startsWith(SCHEDULED)) { line.textContent = title; return line; }
+  if (!isRunTitle(title)) { line.textContent = title; return line; }
   const mark = el('span', 'conv-sched');
   mark.title = '定时任务';
   mark.append(icon('clock', 13), el('span', 'sr-only', SCHEDULED));

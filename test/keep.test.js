@@ -34,6 +34,19 @@ test('a text that comes back is put in front of what was typed since', () => {
   assert.equal(joinTexts('first', undefined), 'first');
 });
 
+test('drafts: what comes back joins a draft that was written since, no file twice, mode kept', () => tab(() => {
+  const drafts = new Drafts('d');
+  const f = (id) => ({ id, name: `${id}.txt`, status: 'ready' });
+  drafts.set('c:a', '后写的', { attachments: [f('f2'), f('f1')], askMode: 'ask' });
+  drafts.giveBack('c:a', '先写的', [f('f1')]);
+  const d = drafts.get('c:a');
+  assert.equal(d.text, '先写的\n\n后写的');
+  assert.deepEqual(d.attachments.map((a) => a.id), ['f1', 'f2']);
+  assert.equal(d.askMode, 'ask');
+  drafts.giveBack('c:b', '只有文字');
+  assert.deepEqual(new Drafts('d').get('c:b'), { text: '只有文字' });
+}));
+
 test('redraw: nodes that stay are never taken out of the page', () => {
   const log = [];
   const parent = {

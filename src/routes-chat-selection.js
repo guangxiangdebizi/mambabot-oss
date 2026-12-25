@@ -3,7 +3,7 @@ import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { resolveServiceTier } from './vendor-caps.js';
 
 /** Model selection is shared. Only starting an interactive turn can also choose a fallback. */
-export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover }) {
+export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover, limits = null }) {
   function selection(body, conv) {
     const own = runtimeOf(conv);
     let rt = own;
@@ -47,10 +47,27 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
       const inherited = (same && conv.settings?.serviceTier) || fallback.serviceTier || '';
       serviceTier = inherited ? (resolveServiceTier(m, inherited)?.id || null) : null;
     }
-    return { model, effort, ...(serviceTier ? { serviceTier } : {}), provider: rt.provider, account: rt.account, ...machineField(rt) };
+    // The chat's context limit was checked for this runtime and model; any other needs withLimit().
+    const contextLimit = same && model === conv.settings?.model ? conv.settings.contextLimit || null : null;
+    return { model, effort, ...(serviceTier ? { serviceTier } : {}), ...(contextLimit ? { contextLimit } : {}), provider: rt.provider, account: rt.account, ...machineField(rt) };
   }
 
-  function validateSettingsPatch(patch, rt) {
+  /** Gives a selection its context limit: the one asked for, or the chat's own if this model has it too. */
+  async function withLimit(sel, asked, conv) {
+    const own = conv?.settings?.contextLimit || null;
+    const wanted = asked === undefined ? own : asked;
+    if (!limits || (wanted || null) === (sel.contextLimit || null)) return sel;
+    const { contextLimit, ...rest } = sel;
+    const st = conv?.settings;
+    const checked = wanted && wanted === own && sel.model === st.model && idOfRuntime(sel) === idOfRuntime(st);
+    if (checked) return { ...rest, contextLimit: own };
+    // The page sends the chat's limit along with every message: only a new one is refused aloud.
+    const kept = await limits.check(wanted, sel, sel.model, { strict: Boolean(asked) && asked !== own })
+      .catch((err) => { throw new HttpError(err.status, err.message); });
+    return kept ? { ...rest, contextLimit: kept } : rest;
+  }
+
+  async function validateSettingsPatch(patch, rt, conv = null) {
     const key = catalogKey(rt);
     const model = String(patch.model || '') || defaultSel(key).model;
     const effort = patch.effort ? String(patch.effort) : null;
@@ -58,7 +75,7 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
     let m;
     try { m = catalog.validate(model, effort, key, rawTier); } catch (err) { throw new HttpError(400, err.message); }
     const serviceTier = rawTier ? resolveServiceTier(m, rawTier)?.id || null : null;
-    return { provider: rt.provider, account: rt.account, ...machineField(rt), model: m.value, effort: effort || m.inferredEffort || null, ...(serviceTier ? { serviceTier } : {}) };
+    return withLimit({ provider: rt.provider, account: rt.account, ...machineField(rt), model: m.value, effort: effort || m.inferredEffort || null, ...(serviceTier ? { serviceTier } : {}) }, patch.contextLimit, conv);
   }
 
   // Chat, scheduled tasks and failover can all arrive before the first model probe finishes.
@@ -76,7 +93,7 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
       await catalog.probing.catch(() => {});
     }
     try {
-      return { sel: selection(body, conv) };
+      return { sel: await withLimit(selection(body, conv), body.contextLimit, conv) };
     } catch (err) {
       if (!allowMove || err.status !== 409 || !failover) throw err;
       const from = body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
@@ -85,7 +102,7 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
         return selection({ runtime: candidate.id, model: candidate.model, effort: candidate.effort }, conv);
       });
       if (!chosen) throw err;
-      return chosen;
+      return chosen.sel ? { ...chosen, sel: await withLimit(chosen.sel, undefined, conv) } : chosen;
     }
   }
 

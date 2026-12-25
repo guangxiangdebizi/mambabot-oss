@@ -4,6 +4,7 @@
 import { el } from './dom.js';
 import { openMenu } from './popover-ui.js';
 import { registerWidgetRunners, setWidgetState } from './widget-registry.js';
+import { untilAborted } from './request.js';
 import { TRANSLATE_LANGS, langName } from './translate-view.js';
 
 const CHATS_KEY = 'aw.translate.chats';
@@ -181,12 +182,10 @@ async function ask(job, text, conf) {
   if (done.has(key)) return done.get(key);
   job.requestId = newId();
   const signal = job.controller.signal;
-  const aborted = new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError'))));
   const request = h.deliver('/api/translate', {
     requestId: job.requestId, text, lang: conf.lang, runtime: conf.runtime, model: conf.model, effort: conf.effort || undefined,
   }, { signal });
-  request.catch(() => {}); // after a cancel nothing waits for it
-  const res = await Promise.race([request, aborted]);
+  const res = await untilAborted(request, signal); // a cancel does not wait for the connection
   done.set(key, res.text);
   if (done.size > 20) done.delete(done.keys().next().value);
   return res.text;

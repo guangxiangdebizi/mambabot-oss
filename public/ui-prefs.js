@@ -33,7 +33,7 @@ const DEFAULT_UI = {
     daily: true, todos: true, memory: true, tasks: true, monitor: true,
   },
   center: { layout: 'auto', defaultTab: 'auto', order: [] },
-  sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5 },
+  sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5, groupScheduled: true },
   composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
   chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
   layout: structuredClone(DEFAULT_LAYOUTS.standard),

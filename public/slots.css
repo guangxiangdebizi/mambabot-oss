@@ -64,6 +64,23 @@
   flex-shrink: 0;
   margin-left: 6px;
 }
+/* However tight it gets, one tool stays in sight and the rest can be scrolled to. */
+.slot-composer:not(:empty) { min-width: 34px; }
+.composer-bar > #attach-btn, .composer-bar > .ask-mode { flex: none; }
+
+/* A row with more than it can hold tightens step by step (composer-bar.js measures it): the
+   translate switch keeps its lit icon and labels get short, then the gaps go, then 打断 is its icon.
+   发送 and 停止 keep their size throughout. */
+.composer-bar[data-tight] { gap: 2px; }
+.composer-bar[data-tight] .w-slot-btn[data-widget-id="translate"].w-pill { padding: 0; width: 32px; }
+.composer-bar[data-tight] .w-slot-btn[data-widget-id="translate"] > :not(:first-child) { display: none; }
+.composer-bar[data-tight] .ask-mode { margin-left: 0; }
+.composer-bar[data-tight] .ask-mode button, .composer-bar[data-tight] .steer-now-btn { padding-inline: 7px; }
+.composer-bar[data-tight] .steer-now-btn .ico, .composer-bar[data-tight] .steer-rest { display: none; }
+.composer-bar[data-tight~="2"] .composer-end { gap: 2px; margin-left: 2px; }
+.composer-bar[data-tight~="2"] .ask-mode button { padding-inline: 5px; }
+.composer-bar[data-tight~="3"] .steer-now-btn > :not(.ico) { display: none; }
+.composer-bar[data-tight~="3"] .steer-now-btn .ico { display: block; }
 
 .w-slot-btn {
   position: relative;
@@ -105,6 +122,12 @@
 
 @media (pointer: coarse) {
   .w-slot-btn::before { content: ""; position: absolute; inset: -7px -3px; }
+  /* The slot clips what reaches out of it: room for the whole 44px, taken back from the row. */
+  .slot-composer { padding-block: 7px; margin-block: -5px; }
+  .composer-bar .ask-mode button, .composer-bar .steer-now-btn, .composer-end .send-btn { position: relative; }
+  .composer-bar .ask-mode button::before { content: ""; position: absolute; inset: -9px 0; }
+  .composer-bar .steer-now-btn::before { content: ""; position: absolute; inset: -5px 0; }
+  .composer-end .send-btn::before { content: ""; position: absolute; inset: -3px -1px; }
 }
 
 /* 3. Topbar dynamic slot (preserves .w-value even in icon-only / narrow modes) */

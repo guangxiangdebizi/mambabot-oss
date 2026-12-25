@@ -18,6 +18,9 @@ export const MODELS = [
 ];
 const RESOLVED = Object.fromEntries(MODELS.map((m) => [m.value, m.resolvedModel]));
 const runtimeModel = process.env.FAKE_WRONG_MODEL || RESOLVED[flag('--model') || 'default'] || flag('--model');
+// The model's own window, and the one with its 1M context turned off through --settings.
+const settings = flag('--settings') ? JSON.parse(flag('--settings')) : {};
+const contextWindow = settings.env?.CLAUDE_CODE_DISABLE_1M_CONTEXT === '1' || /-4-/.test(runtimeModel) ? 200000 : 1000000;
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const pending = new Map();
 let interrupted = false;
@@ -61,15 +64,15 @@ function result(text, extra = {}) {
   out({
     type: 'result', subtype: 'success', is_error: false, result: text, session_id: sessionId, permission_denials: [],
     total_cost_usd: 0.0125, duration_ms: 1200,
-    modelUsage: { [runtimeModel]: { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 300, cacheCreationInputTokens: 40, costUSD: 0.0125, contextWindow: 1000000 } },
+    modelUsage: { [runtimeModel]: { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 300, cacheCreationInputTokens: 40, costUSD: 0.0125, contextWindow } },
     ...extra,
   });
 }
 
-function streamText(id, chunks) {
+function streamText(id, chunks, usage = undefined) {
   out({ type: 'stream_event', event: { type: 'message_start', message: { id } } });
   for (const t of chunks) out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } } });
-  out({ type: 'assistant', uuid: randomUUID(), message: { id, model: runtimeModel, content: [{ type: 'text', text: chunks.join('') }] } });
+  out({ type: 'assistant', uuid: randomUUID(), message: { id, model: runtimeModel, content: [{ type: 'text', text: chunks.join('') }], usage } });
 }
 
 function askPermission(toolName, input) {
@@ -203,7 +206,7 @@ async function onUser(content) {
     const allSettings = [];
     for (let i = 0; i < args.length; i += 1) if (args[i] === '--settings') allSettings.push(args[i + 1]);
     const s = `settingsCount=${allSettings.length} settings=${allSettings[0] || ''}`;
-    streamText('msg_as', [s]);
+    streamText('msg_as', [s], { input_tokens: 20000, output_tokens: 100 });
     result(s);
     return;
   }
@@ -291,7 +294,7 @@ process.stdin.on('data', (chunk) => {
           { id: 'messages', name: 'Messages', tokens: flag('--resume') ? 168703 : 0, kind: 'used' },
           { id: 'free_space', name: 'Free space', tokens: 784796, kind: 'free' },
         ],
-        totalTokens: flag('--resume') ? 182204 : 13500, maxTokens: 1000000, percentage: flag('--resume') ? 18 : 1, model: runtimeModel,
+        totalTokens: flag('--resume') ? 182204 : 13500, maxTokens: contextWindow, percentage: flag('--resume') ? 18 : 1, model: runtimeModel,
         args: { resume: flag('--resume'), at: flag('--resume-session-at'), fork: has('--fork-session'), persist: !has('--no-session-persistence') },
       } } });
     } else if (m.type === 'control_request' && m.request.subtype === 'interrupt') {

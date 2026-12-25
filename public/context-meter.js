@@ -16,8 +16,8 @@ let currentMeter = null;
 const listeners = new Set();
 const popSections = [];
 
-/** Adds rows to the context popover (cli-settings.js: 「自动压缩」); `fn(meter)` → a node or null. */
-export function addContextPopSection(fn) { popSections.push(fn); }
+/** Adds rows to the context popover (「上下文额度」, 「自动压缩」); `fn(meter)` → a node or null. */
+export function addContextPopSection(fn, { first = false } = {}) { popSections[first ? 'unshift' : 'push'](fn); }
 
 export const fmtTok = (n) => (n === null || n === undefined ? '—'
   : n >= 1e6 ? `${+(n / 1e6).toFixed(n >= 10e6 ? 1 : 2)}M`

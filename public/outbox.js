@@ -1,4 +1,5 @@
 import { isConnectionError, reportLost, whenOnline } from './live.js';
+import { untilAborted } from './request.js';
 
 // Sends a message through a connection that may break: it is tried again until the server has
 // answered, always under the same id, so the server takes it exactly once (src/idempotency.js).
@@ -31,8 +32,9 @@ export function createOutbox(api, { giveUpMs = GIVE_UP_MS } = {}) {
         unsure = { key, clientId, at: Date.now() };
         if (Date.now() > until) throw err;
         reportLost();
-        await sleep(Math.min(8000, 500 * 2 ** n));
-        await whenOnline(Math.max(1, until - Date.now()));
+        // A send that was cancelled does not sit out the pause first.
+        await untilAborted(sleep(Math.min(8000, 500 * 2 ** n)), signal);
+        await untilAborted(whenOnline(Math.max(1, until - Date.now())), signal);
       }
     }
   };

@@ -1,7 +1,6 @@
-// Writable Project File Operations, Inline Text/Code Editor, Directory Search/Grep & Drag-Upload.
+// Writable Project File Operations, Inline Text/Code Editor & Drag-Upload.
 // Plugs into public/files.js.
 // The same operations work on a folder of a remote machine once the owner allows writing there.
-import { icon } from './icons.js';
 import { el } from './dom.js';
 
 const $ = (id) => document.getElementById(id);
@@ -47,12 +46,22 @@ export function closeFileEditor() {
   if (body) body.hidden = false;
 }
 
+/** 取消, or Back: asks first when something would be lost. */
+export async function cancelFileEditor() {
+  if (!(await leaveFileEditor())) return;
+  closeFileEditor();
+  h.refreshCurrentFile?.(); // it was left alone while being edited
+}
+
 /** Opens the inline text editor for the file being viewed (`remote`: on a remote machine). */
 export async function openFileEditor({ key, remote = null, path, text, mtimeMs = null, size = null }) {
   const host = $('fp-editor');
   const body = $('fp-body');
   if (!host || !body) return;
-  editing = { fs: fsOf({ key, remote }), path, mtimeMs, size, original: text, dirty: false };
+  // 编辑 stays in reach above an open editor: tapping it again must not reload the text from disk.
+  if (editing) { host.querySelector('textarea')?.focus(); return; }
+  const session = { fs: fsOf({ key, remote }), path, mtimeMs, size, original: text, dirty: false };
+  editing = session;
 
   const bar = el('div', 'fe-bar');
   const status = el('span', 'fe-status', '编辑中');
@@ -70,10 +79,9 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
   area.setAttribute('aria-label', `编辑 ${path}`);
 
   const syncDirty = () => {
-    if (!editing) return;
-    editing.dirty = area.value !== editing.original;
+    session.dirty = area.value !== session.original;
     status.classList.remove('fe-conflict');
-    status.textContent = editing.dirty ? '有未保存修改 ●' : '已同步';
+    status.textContent = session.dirty ? '有未保存修改 ●' : '已同步';
   };
   area.addEventListener('input', syncDirty);
   area.addEventListener('keydown', (e) => {
@@ -88,39 +96,52 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
     }
   });
 
+  // An answer counts for the text that was sent and for this editor only: typing goes on while a
+  // save is under way, and by the time it is answered another file may be open.
   const doSave = async () => {
-    if (!editing) return;
+    if (session !== editing || saveBtn.disabled) return; // one save at a time, whatever asked for it
+    const submitted = area.value;
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
     try {
-      const res = await h.api(editing.fs.url('file'), {
+      const res = await h.api(session.fs.url('file'), {
         method: 'PUT',
-        body: editing.fs.body({ path: editing.path, content: area.value, expectedMtimeMs: editing.mtimeMs, expectedSize: editing.size }),
+        body: session.fs.body({ path: session.path, content: submitted, expectedMtimeMs: session.mtimeMs, expectedSize: session.size }),
       });
-      editing.original = area.value;
-      editing.mtimeMs = res.file?.mtimeMs ?? null;
-      editing.dirty = false;
+      if (session !== editing) {
+        // Left before the answer: the page may still show what the file held before this save.
+        if (!editing) h.refreshCurrentFile?.();
+        return;
+      }
+      // The next save is checked against the file as this one left it.
+      session.original = submitted;
+      session.mtimeMs = res.file?.mtimeMs ?? null;
+      session.size = res.file?.size ?? null;
+      syncDirty();
+      if (session.dirty) {
+        status.textContent = '刚才的已保存，新改动还没保存';
+        h.toast('刚才的已保存，新改动还没保存');
+        return;
+      }
       h.toast('文件已保存');
       closeFileEditor();
       await h.reloadCurrentFile?.();
     } catch (err) {
+      if (session !== editing) return;
       if (err.status === 409) {
         // Changed elsewhere since it was opened: the text stays here, nothing is overwritten.
         status.textContent = '文件已在别处修改，未保存';
         status.classList.add('fe-conflict');
       }
       if (err.status !== 401) h.toast(err.message);
+    } finally {
       saveBtn.disabled = false;
       saveBtn.textContent = '保存 (Ctrl+S)';
     }
   };
 
   saveBtn.addEventListener('click', doSave);
-  cancelBtn.addEventListener('click', async () => {
-    if (!(await leaveFileEditor())) return;
-    closeFileEditor();
-    h.refreshCurrentFile?.(); // it was left alone while being edited
-  });
+  cancelBtn.addEventListener('click', cancelFileEditor);
 
   host.replaceChildren(bar, area);
   body.hidden = true;
@@ -208,54 +229,10 @@ export async function uploadFilesToProjectDir(files, dir = '') {
   }
 }
 
-/** Wires project tree search (filenames + grep), CRUD toolbar & drag-and-drop upload. */
+/** Wires the CRUD toolbar & drag-and-drop upload. */
 export function initFileEditor(hooks) {
   h = hooks;
-  const searchInp = $('fp-search');
-  const modeBtn = $('fp-search-mode');
-  const results = $('fp-search-results');
   const tree = $('fp-tree');
-  let mode = 'files';
-  let timer = null;
-
-  const runSearch = async () => {
-    const q = (searchInp?.value || '').trim();
-    if (!results || !tree) return;
-    if (!q) { results.hidden = true; tree.hidden = false; results.replaceChildren(); return; }
-    const st = h.getState();
-    if (st.remote) { results.hidden = false; tree.hidden = true; results.replaceChildren(el('p', 'fp-empty', '远程目录暂不支持全盘搜索')); return; }
-    try {
-      const data = await h.api(`/api/projects/${encodeURIComponent(st.key)}/search?mode=${mode}&q=${encodeURIComponent(q)}&limit=50`);
-      results.hidden = false;
-      tree.hidden = true;
-      if (!data.items?.length) {
-        results.replaceChildren(el('p', 'fp-empty', '没有找到匹配项'));
-        return;
-      }
-      const ul = el('ul', 'fp-search-list');
-      for (const it of data.items) {
-        const li = el('li');
-        const b = el('button', 'fp-search-hit');
-        b.type = 'button';
-        b.append(icon('file', 14), el('span', 'fp-hit-path', it.line ? `${it.path}:${it.line}` : it.path));
-        if (it.text) b.append(el('span', 'fp-hit-line', it.text));
-        b.addEventListener('click', () => { h.openFilePath?.(it.path); });
-        li.append(b);
-        ul.append(li);
-      }
-      results.replaceChildren(ul);
-    } catch (err) {
-      if (err.status !== 401) results.replaceChildren(el('p', 'fp-empty', err.message));
-    }
-  };
-
-  searchInp?.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 180); });
-  modeBtn?.addEventListener('click', () => {
-    mode = mode === 'files' ? 'grep' : 'files';
-    modeBtn.textContent = mode === 'files' ? '文件名' : '搜内容';
-    modeBtn.setAttribute('aria-pressed', String(mode === 'grep'));
-    if (searchInp?.value.trim()) runSearch();
-  });
 
   $('fp-new-file')?.addEventListener('click', createProjectFile);
   $('fp-new-dir')?.addEventListener('click', createProjectFolder);

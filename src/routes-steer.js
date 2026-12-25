@@ -153,7 +153,7 @@ export function createSteerRoutes({
       const parentId = leaf?.role === 'assistant' ? leaf.id : (leaf?.parentId ?? null);
       const started = await beginMessage(
         conv,
-        { parentId, runtime: body.runtime, model: body.model, effort: body.effort, serviceTier: body.serviceTier },
+        { parentId, runtime: body.runtime, model: body.model, effort: body.effort, serviceTier: body.serviceTier, contextLimit: body.contextLimit },
         merged,
         offline,
         { bypassMaxRuns: true },
@@ -250,6 +250,7 @@ export function createSteerRoutes({
       provider: rt.provider, account: rt.account, ...machineField(rt),
       model: conv.settings?.model || null, effort: conv.settings?.effort || null,
       ...(conv.settings?.serviceTier ? { serviceTier: conv.settings.serviceTier } : {}),
+      ...(conv.settings?.contextLimit ? { contextLimit: conv.settings.contextLimit } : {}),
     });
     if (conv.projectId) {
       const p = projects.get(conv.projectId);

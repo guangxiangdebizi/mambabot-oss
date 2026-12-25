@@ -19,6 +19,7 @@ import { UploadStore } from './uploads.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { BrowserManager } from './browser.js';
 import { ContextProbe } from './context.js';
+import { ContextLimits } from './context-limits.js';
 import { MediaMcp } from './media.js';
 import { fetchRunFile } from './remote-show-file.js';
 import { TaskMcp, TaskScheduler } from './schedule.js';
@@ -125,6 +126,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   catalog.claudeDir = rt.claudeDir;
   const contextProbe = new ContextProbe({ cfg });
   contextProbe.claudeDir = rt.claudeDir;
+  const limits = new ContextLimits({ cfg, probe: contextProbe, dirOf: rt.dirOf, codexHomeOf: rt.codexHomeOf });
   const projects = new ProjectStore(cfg);
   await projects.load();
   const scheduler = new TaskScheduler({ cfg, log });
@@ -136,6 +138,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   scheduler.resolveRuntime = (id) => rt.resolveRuntime(String(id));
   scheduler.hasModels = (key) => catalog.modelsFor(key).length > 0;
   scheduler.defaultRuntime = () => idOfRuntime(rt.defaultRuntime());
+  runs.taskName = (id) => scheduler.get(id)?.name;
   await scheduler.load();
   rt.listsReady.then(() => scheduler.migrate(rt.providerOfTask)).catch((err) => log.warn('定时任务迁移失败', err.message));
 
@@ -180,7 +183,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     isBusy: (id) => [...runs.active.values()].some((r) => idOfRuntime(r.conv?.settings) === id),
   });
   clis.schedule();
-  const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, events });
+  const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, limits, events });
   const fileOps = createFileOpsRoutes({ projects, machines });
   scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.list() });
   wireTaskNotices({ scheduler, browser, store, notifications });
@@ -237,6 +240,15 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const team = await new TeamStore(cfg.dataDir, { onChange: (projectId) => events.emit('projects', { action: 'team', projectId }) }).load();
   const teamFiles = await new TeamFiles({ projects, dataDir: cfg.dataDir, pinnedOf: async (id) => (await projectConfig.get(id)).pinnedFiles }).init();
   taskMcp.team = { team, projects, currentProjectIdOf: taskMcp.projects.currentProjectIdOf };
+  taskMcp.conversations = {
+    get: store.get.bind(store),
+    projectName: (id) => projects.get(id)?.name || null,
+    serviceName: (conv) => {
+      const at = rt.runtimeOf(conv);
+      return rt.runtimeList().find((r) => r.id === idOfRuntime(at))?.name || rt.providerName(at.provider);
+    },
+    isRunning: (id) => runs.isRunning(id),
+  };
   const teamRoutes = createTeamRoutes({ cfg, log, team, files: teamFiles, projects, audit, notifications });
   runs.systemKernel = (prov, proj) => memory.kernelPrompt(prov, proj?.id || null);
   runs.memoryBrief = (prov, proj) => [
@@ -292,7 +304,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     switchingCli: (provider) => clis.recovering === provider,
     failover,
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
-    contextProbe, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
+    contextProbe, limits, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
+    foldRuns: () => ui.get().sidebar.groupScheduled,
     getPrefs: () => prefs, maxRuns, provider: rt.provider, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime,
     serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,

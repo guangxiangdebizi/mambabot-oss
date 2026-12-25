@@ -2,10 +2,12 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { pathTo, resumePlan } from './store.js';
 import { codexContext, codexThreadPlan } from './codex.js';
+import { claudeLimitSettings } from './context-limits.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { sessionCost } from './context.js';
 import { computeContextMeter, meterFromStatusContext } from './context-meter.js';
-import { matchConversation } from './search.js';
+import { matchConversation, titleMatches } from './search.js';
+import { isUntakenRun, runsByTask, scheduledTaskOf, taskHistory, taskRows } from './scheduled-runs.js';
 import { ownParts } from './translate-meta.js';
 
 const compress = promisify(gzip);
@@ -115,7 +117,8 @@ export function conversationSummary(conv, runs) {
   const running = runs.isRunning(conv.id);
   const approvals = running ? (runs.pendingApprovals?.(conv.id) || 0) : 0;
   const leaf = conv.leafId ? conv.messages?.find((m) => m.id === conv.leafId) : null;
-  const activityState = approvals > 0 ? 'approval' : running ? 'running' : (leaf?.status === 'error' ? 'error' : 'idle');
+  const activityState = approvals > 0 ? 'approval' : running ? 'running' : (['error', 'timeout'].includes(leaf?.status) ? 'error' : 'idle');
+  const scheduledTask = scheduledTaskOf(conv, runs.taskName);
   const unread = Boolean(!running && conv.lastReplyAt && (!conv.lastReadAt || conv.lastReplyAt > conv.lastReadAt));
   return {
     id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running, activityState, approvals, unread,
@@ -123,6 +126,7 @@ export function conversationSummary(conv, runs) {
     archived: Boolean(conv.archived),
     settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,
     pinned: Number.isFinite(conv.pin),
+    ...(scheduledTask ? { scheduledTask } : {}),
   };
 }
 
@@ -146,7 +150,24 @@ export function makeTitle(text) {
   return line.length > 40 ? `${line.slice(0, 39)}…` : line;
 }
 
-export function filterConversations(all, params, runs) {
+/**
+ * `ids=<id>,<id>` gives those chats, archived ones too, whatever else is asked.
+ * `q` searches everything said, with `in=title` only the titles.
+ * `scheduled=0` leaves out the runs of scheduled tasks nobody followed up on, `scheduled=tasks` also
+ * returns them as one row per task, and `task=<id>` lists those of one task. Without them (search,
+ * the state filters, the archive) and with `foldRuns` off, a run is listed like any other chat.
+ */
+export function filterConversations(all, params, runs, { foldRuns = true, archivedProjects = new Set() } = {}) {
+  const pageSize = Math.min(200, Math.max(1, Number(params.get('limit')) || 40));
+  if (params.has('task')) {
+    const { page, nextCursor } = taskHistory(runsByTask(all, { archivedProjects }).get(params.get('task')), { limit: pageSize, before: params.get('before') || '' });
+    return { conversations: page.map((c) => conversationSummary(c, runs)), nextCursor };
+  }
+  if (params.has('ids')) {
+    const ids = new Set(params.get('ids').split(','));
+    return { conversations: all.filter((c) => ids.has(c.id)).map((c) => conversationSummary(c, runs)) };
+  }
+  const scheduled = foldRuns ? params.get('scheduled') : null;
   const q = (params.get('q') || '').trim();
   let list = all.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
   const archived = params.get('archived') || '0';
@@ -158,6 +179,7 @@ export function filterConversations(all, params, runs) {
   const pinned = params.get('pinned');
   if (pinned === '1') list = list.filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
   else if (pinned === '0') list = list.filter((c) => !Number.isFinite(c.pin));
+  if (scheduled) list = list.filter((c) => !isUntakenRun(c));
   const stateFilter = params.get('state');
   if (stateFilter) {
     list = list.filter((c) => {
@@ -167,7 +189,8 @@ export function filterConversations(all, params, runs) {
     });
   }
   const matches = new Map();
-  if (q) {
+  if (q && params.get('in') === 'title') list = list.filter((c) => titleMatches(c, q));
+  else if (q) {
     list = list.filter((c) => {
       const hit = matchConversation(c, q);
       if (hit) matches.set(c.id, hit);
@@ -185,18 +208,21 @@ export function filterConversations(all, params, runs) {
       matchCount: m.matchCount,
     };
   };
-  if (!params.has('limit')) return { conversations: list.map(view) };
-  const limit = Math.min(200, Math.max(1, Number(params.get('limit')) || 40));
+  // With the first page only: the pages after it add to the list, not to the rows above it.
+  const rows = scheduled === 'tasks' && !params.get('before')
+    ? { scheduledTasks: taskRows(runsByTask(all, { archivedProjects }), (c) => conversationSummary(c, runs), runs.taskName) } : {};
+  if (!params.has('limit')) return { conversations: list.map(view), ...rows };
   const before = params.get('before');
   if (before) {
     const [u, id] = before.split('|');
     list = list.filter((c) => c.updatedAt < u || (c.updatedAt === u && c.id < id));
   }
-  const page = list.slice(0, limit);
+  const page = list.slice(0, pageSize);
   const last = page[page.length - 1];
   return {
     conversations: page.map(view),
-    nextCursor: list.length > limit && last ? `${last.updatedAt}|${last.id}` : null,
+    nextCursor: list.length > pageSize && last ? `${last.updatedAt}|${last.id}` : null,
+    ...rows,
   };
 }
 
@@ -252,7 +278,7 @@ export async function buildConversationStatus(conv, {
     contextError = plan.error;
   } else {
     try {
-      context = await contextProbe.get({ resume: plan.resume, model: sel.model, cwd, dir });
+      context = await contextProbe.get({ resume: plan.resume, model: sel.model, cwd, dir, settings: claudeLimitSettings(sel.contextLimit) });
       precision = 'exact';
     } catch (err) {
       if (lastReply?.claudeContext?.maxTokens) {

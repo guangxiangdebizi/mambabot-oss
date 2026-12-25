@@ -1,5 +1,6 @@
 // The owner's side of a chat: attachments, the bubble (with what was sent, when translated),
 // its actions, and the box that edits it into a new branch.
+import { userBubble } from './chat-link.js';
 import { el, iconButton } from './dom.js';
 import { fitText } from './geometry.js';
 import { timeStamp } from './steer.js';
@@ -56,7 +57,7 @@ export function createUserMessage({
       return;
     }
     const text = textOf(msg);
-    if (text) node.append(el('div', 'bubble', text));
+    if (text) node.append(userBubble(text));
     if (msg.translation) node.append(sentNote(msg, sentText(msg)));
     if (msg.status === 'sending') {
       node.classList.add('sending');

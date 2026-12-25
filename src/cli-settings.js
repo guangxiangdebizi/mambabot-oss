@@ -460,6 +460,7 @@ export class CliSettings {
   claudeArgs({ window = 0, overrides = null } = {}) {
     const base = nest(this.claudeValues(this.values.claude, { window }));
     const merged = overrides && typeof overrides === 'object' ? { ...base, ...overrides } : base;
+    if (base.env && overrides?.env) merged.env = { ...base.env, ...overrides.env };
     return Object.keys(merged).length ? ['--settings', JSON.stringify(merged)] : [];
   }
 

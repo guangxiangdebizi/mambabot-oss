@@ -36,21 +36,3 @@
 .tr-dialog .field-label { font-size: 13px; color: var(--text-2); }
 .tr-dialog .dialog:not(.sheet) select, .tr-dialog select { margin-bottom: 12px; }
 .tr-dialog-error { margin: 0 0 12px; color: var(--danger); font-size: 14px; }
-
-/* A phone while a reply runs: 补充/提问 and 发送 take the row, so the switch keeps only its lit icon. */
-.composer-bar > #attach-btn { flex: none; }
-@media (max-width: 430px) {
-  .composer-bar:has(> #ask-mode:not([hidden])) .w-slot-btn[data-widget-id="translate"].w-pill { padding: 0; width: 32px; justify-content: center; }
-  .composer-bar:has(> #ask-mode:not([hidden])) .w-slot-btn[data-widget-id="translate"] > :not(:first-child) { display: none; }
-  /* …and the row tightens so the voice button keeps its place beside 打断并发送. */
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]):has(> #ask-mode:not([hidden])) { gap: 2px; }
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]) > #ask-mode:not([hidden]) { margin-left: 0; }
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]) > #ask-mode button { padding-inline: 7px; }
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]):has(> #ask-mode:not([hidden])) .steer-now-btn { padding-inline: 7px; }
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]):has(> #ask-mode:not([hidden])) .steer-now-btn .ico { display: none; }
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]):has(> #ask-mode:not([hidden])) .steer-rest { display: none; }
-}
-@media (max-width: 380px) {
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]):has(> #ask-mode:not([hidden])) .composer-end { gap: 2px; }
-  .composer-bar:has(.w-slot-btn[data-widget-id="translate"]) > #ask-mode button { padding-inline: 5px; }
-}

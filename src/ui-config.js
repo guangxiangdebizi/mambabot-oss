@@ -58,7 +58,7 @@ export const UI_PRESETS = {
     topbar: { style: 'collapsed', pinned: [] },
     modules: { files: true, terminal: false, browser: false, side: false, daily: false, todos: false, memory: false, tasks: false, monitor: false },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
-    sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true, projectChatLimit: 5 },
+    sidebar: { defaultCollapsed: false, showProjects: false, showSearch: true, projectChatLimit: 5, groupScheduled: true },
     composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: false, showModelBadge: false, showToolDetails: false },
     layout: structuredClone(DEFAULT_LAYOUTS.simple),
@@ -72,7 +72,7 @@ export const UI_PRESETS = {
     topbar: { style: 'collapsed', pinned: [] },
     modules: { files: true, terminal: true, browser: true, side: true, daily: true, todos: true, memory: true, tasks: true, monitor: true },
     center: { layout: 'auto', defaultTab: 'auto', order: [] },
-    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5 },
+    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5, groupScheduled: true },
     composer: { showPermChip: false, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'normal', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     layout: structuredClone(DEFAULT_LAYOUTS.standard),
@@ -86,7 +86,7 @@ export const UI_PRESETS = {
     topbar: { style: 'icons', pinned: ['files', 'terminal', 'browser', 'side'] },
     modules: { files: true, terminal: true, browser: true, side: true, daily: true, todos: true, memory: true, tasks: true, monitor: true },
     center: { layout: 'wide', defaultTab: 'auto', order: [] },
-    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5 },
+    sidebar: { defaultCollapsed: false, showProjects: true, showSearch: true, projectChatLimit: 5, groupScheduled: true },
     composer: { showPermChip: true, showModelLabel: false, showHint: 'auto', showStarters: 'auto' },
     chat: { width: 'wide', showTimestamps: true, showModelBadge: true, showToolDetails: true },
     layout: structuredClone(DEFAULT_LAYOUTS.pro),
@@ -220,7 +220,7 @@ function applyPatch(base, patch, { strict = false } = {}) {
   if (patch.sidebar !== undefined) {
     if (!isObj(patch.sidebar)) { if (strict) throw new UiConfigError(400, 'sidebar 配置格式错误'); }
     else {
-      for (const k of ['defaultCollapsed', 'showProjects', 'showSearch']) {
+      for (const k of ['defaultCollapsed', 'showProjects', 'showSearch', 'groupScheduled']) {
         if (patch.sidebar[k] !== undefined) next.sidebar[k] = cleanBool(patch.sidebar[k], `sidebar.${k}`, strict, next.sidebar[k]);
       }
       if (patch.sidebar.projectChatLimit !== undefined) {

@@ -150,7 +150,8 @@ export function show(id) {
   connect();
 }
 
-function hide() {
+/** 收起: the request goes on waiting, its chip stays. */
+export function hide() {
   disconnect();
   current = null;
   if (ui) ui.root.hidden = true;

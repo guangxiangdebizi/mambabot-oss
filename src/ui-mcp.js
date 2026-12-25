@@ -121,6 +121,7 @@ export const UI_TOOLS = [
             showProjects: { type: 'boolean' },
             showSearch: { type: 'boolean' },
             projectChatLimit: { type: 'integer', enum: PROJECT_CHAT_LIMIT_OPTIONS, description: '每个项目默认显示的最近对话数：3 / 5 / 10 / 0（全部）' },
+            groupScheduled: { type: 'boolean', description: '侧栏把定时任务的历次运行按任务折成一行（默认开）；false 恢复成和普通对话混排' },
           },
         },
         composer: {
