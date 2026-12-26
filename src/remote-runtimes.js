@@ -64,6 +64,7 @@ export class RemoteHosts {
     this.items = [];
     this.pull = new AttachmentPull(cfg.attachmentOrigin, this);
     this.enabled = REMOTE_TOOLS.filter((id) => !acpAdapter(id) || cfg.remoteAcpProviders?.includes(id));
+    this.patience = () => 0; // (host) → ms a new reply may wait for it to come back (link-watch.js)
     this.status = new Map(); // host → { at, online, error, os, home, hostname, tools, probing }
     this.onChange = null;
     // This server's port, which a remote run's tunnel leads to (server.js knows the one in use).
@@ -175,6 +176,7 @@ export class RemoteHosts {
   link(host, version = HOST_VERSION) {
     return {
       version,
+      patience: () => this.patience(host),
       connect: ({ start }) => {
         const conn = new HostConnection();
         let child;
@@ -522,7 +524,9 @@ export class RemoteServices {
       const st = await this.hosts.probe(s.host, { force });
       if (!st.online) {
         const state = st.stage ? 'offline' : 'error';
-        s.availability = { state, message: `「${name}」${st.error || '远程检查未通过'}`, checkedAt: new Date().toISOString() };
+        // Gone just now and known from before: a reply may start and wait for it (run-link.js).
+        const waitable = state === 'offline' && Boolean(this.hosts.osOf(s.host) && s.models?.length && this.hosts.patience(s.host) > 0);
+        s.availability = { state, ...(waitable ? { waitable } : {}), message: `「${name}」${st.error || '远程检查未通过'}`, checkedAt: new Date().toISOString() };
       } else if (!st.tools?.[provider]) {
         s.availability = { state: 'error', message: `「${name}」上没有安装 ${TOOL_NAME[provider]}`, checkedAt: new Date().toISOString() };
       } else if (!(s.heldUntil > Date.now())) {

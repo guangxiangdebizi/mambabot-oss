@@ -102,6 +102,7 @@ export function failoverCause({ status, error, provider = null, remote = false, 
 export function unavailableCause(availability) {
   const a = availability || {};
   if (a.state === 'limit' || a.state === 'balance') return { kind: a.state, text: a.message || '' };
+  if (a.waitable) return null; // about to come back: the reply waits for it first
   if (a.state === 'offline') return { kind: 'offline', text: a.message || '' };
   if (a.state === 'authentication_required') return { kind: 'login', text: a.message || '' };
   if (a.state === 'verification_required') return { kind: 'verify', text: a.message || '' };

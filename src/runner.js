@@ -146,14 +146,14 @@ export class RunManager {
 
   /** Shows a lost connection to the run's computer while it is being restored. */
   watchLink(run) {
-    run.child.on('link', ({ state }) => {
+    run.child.on('link', ({ state, starting = false }) => {
       const down = state === 'down';
       if (run.finished || run.detached || down === Boolean(run.msg.link)) return;
-      if (down) run.msg.link = { downAt: new Date().toISOString() };
+      if (down) run.msg.link = { downAt: new Date().toISOString(), ...(starting ? { starting } : {}) };
       else { delete run.msg.link; run.watchdog?.touch(); }
       this.emit(run, { type: 'meta', link: run.msg.link || null });
       if (run.remote) this.stats?.note(down ? 'drop' : 'back', run.remote.host);
-      this.log.info(`${down ? '连接断开，正在重连' : '连接已恢复'} conv=${run.conv.id} run=${run.id}${run.remote ? ` host=${run.remote.host}` : ''}`);
+      this.log.info(`${down ? (starting ? '电脑刚断开，等它回来再开始' : '连接断开，正在重连') : '连接已恢复'} conv=${run.conv.id} run=${run.id}${run.remote ? ` host=${run.remote.host}` : ''}`);
     });
   }
 

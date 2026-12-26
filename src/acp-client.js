@@ -1,3 +1,4 @@
+import { connectedTimeout } from './connected-timeout.js';
 import { closeChildTree, eachLine } from './proc.js';
 import { APP_VERSION } from './version.js';
 import { AcpError, geminiFailureKind } from './acp-errors.js';
@@ -93,7 +94,7 @@ export class AcpClient {
     const p = this.pending.get(m.id);
     if (!p) return;
     this.pending.delete(m.id);
-    clearTimeout(p.timer);
+    p.timer?.clear();
     const error = m.error ? AcpError.fromWire(p.method, m.error, !this.adapter) : null;
     p.record?.(m.result, error);
     if (p.method === 'session/prompt') {
@@ -114,12 +115,12 @@ export class AcpClient {
     return new Promise((resolve, reject) => {
       const id = ++this.serial;
       const record = this.trace?.begin(method);
-      const timer = timeout ? setTimeout(() => {
+      const timer = timeout ? connectedTimeout(this.child, timeout, () => {
         if (!this.pending.delete(id)) return;
         const error = new AcpError(method, { kind: 'timeout' });
         record?.(null, error);
         reject(error);
-      }, timeout) : null;
+      }) : null;
       this.pending.set(id, { method, resolve, reject, timer, record });
       if (method === 'session/prompt') { this.activePrompts.push(id); this.promptEnd = null; }
       this.write({ jsonrpc: '2.0', id, method, params });
@@ -175,7 +176,7 @@ export class AcpClient {
     this.failure ||= new AcpError('request', { kind });
     for (const resolve of this._commandsWaiters.splice(0)) resolve(this.availableCommands);
     for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
+      p.timer?.clear();
       const error = new AcpError(p.method, { kind });
       p.record?.(null, error);
       p.reject(error);

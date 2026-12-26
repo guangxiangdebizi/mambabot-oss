@@ -194,6 +194,23 @@ test('a reply on another computer survives a lost connection and a restart', asy
     const next = await c.api('POST', `/api/conversations/${again.id}/messages`, { text: 'echo', parentId: ended.id });
     assert.equal(finalStatus((await c.follow(again.id, next.run.id)).events), 'done');
 
+    // Its line broke a moment ago: the reply is accepted, says what it waits for, and then starts, once.
+    const patience = ctx.app.linkWatch.patience;
+    ctx.app.linkWatch.patience = () => 8000;
+    for (const checked of [false, true]) {
+      process.env.FAKE_REMOTE_OFFLINE = 'pc1';
+      if (checked) await c.api('POST', '/api/remote-hosts/pc1/check');
+      const early = await c.start('echo', { runtime: 'claude@pc1' });
+      const held = await until(async () => { const m = await c.reply(early.id); return m.link && m; }, 'the wait');
+      assert.deepEqual([held.status, held.link.starting], ['running', true]);
+      await sleep(400);
+      assert.equal((await c.reply(early.id)).status, 'running');
+      process.env.FAKE_REMOTE_OFFLINE = '';
+      const met = await until(async () => { const m = await c.reply(early.id); return m.status !== 'running' && m; }, 'the late start');
+      assert.deepEqual([met.status, met.link, met.error], ['done', undefined, undefined]);
+    }
+    ctx.app.linkWatch.patience = patience;
+
     // The computer is off from the start: a plain reason, not a hang.
     process.env.FAKE_REMOTE_OFFLINE = 'pc1';
     const off = await c.start('hello', { runtime: 'claude@pc1' });

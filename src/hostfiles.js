@@ -1,9 +1,10 @@
 import { homedir } from 'node:os';
 import { realpath, stat } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { profilesRoot } from './gemini-accounts.js';
 import { codexProfilesRoot } from './codex-accounts.js';
 import { resolveUserPath, within } from './path-resolve.js';
+import { IMAGE_TYPES } from './preview.js';
 
 export { within };
 
@@ -48,13 +49,31 @@ export function secretParts(parts) {
   return parts.some((p) => HIDDEN_DIRS.has(p)) || (parts.length > 0 && SECRET_FILE.test(parts[parts.length - 1]));
 }
 
+const dirsOf = (accounts) => (accounts || []).map((a) => a.dir);
+
+/**
+ * What the agent CLIs save for the owner inside their otherwise refused credential folders, one
+ * entry per CLI: its homes, and which paths (parts relative to a home) may be read there.
+ * secretParts is checked first, and paths are real paths, so symlinks cannot widen an entry.
+ */
+const AGENT_ARTIFACTS = [
+  { // Antigravity: artifacts and scratch images. OAuth tokens sit alongside, outside brain/.
+    homes: (cfg) => [cfg.geminiDir, join(homedir(), '.gemini'), ...dirsOf(cfg.geminiAccounts)],
+    allows: ([app, sub]) => (app === 'antigravity' || app === 'antigravity-cli') && sub === 'brain',
+  },
+  { // Claude Code: screenshots and downloads of tool calls, projects/<project>/<session>/tool-results/.
+    // Images and PDF only: text results can echo whatever a command printed.
+    homes: (cfg) => [join(homedir(), '.claude'), ...dirsOf(cfg.claudeAccounts)],
+    allows: (parts) => {
+      const ext = extname(parts.at(-1) || '').toLowerCase();
+      return parts[0] === 'projects' && parts[3] === 'tool-results' && parts.length > 4 && (ext === '.pdf' || ext in IMAGE_TYPES);
+    },
+  },
+];
+
 export class HostFiles {
   constructor(cfg) {
     this.cfg = cfg;
-    // Antigravity stores user-facing artifacts & scratch images under <geminiDir>/antigravity(-cli)/brain,
-    // while OAuth tokens sit alongside it. Carve out only the brain subtrees (secretParts + .system_generated
-    // remain blocked, and symlinks escaping brain/ resolve via realpath before check()).
-    this.allowedSuffixes = [['antigravity-cli', 'brain'], ['antigravity', 'brain']];
     this.sync();
   }
 
@@ -66,20 +85,19 @@ export class HostFiles {
     if (sig === this.syncedSig) return;
     this.syncedSig = sig;
     this.denied = hostDeniedDirs(this.cfg);
-    this.allowedRoots = [...new Set([this.cfg.geminiDir, join(homedir(), '.gemini'), ...dirs].filter((d) => typeof d === 'string' && d))];
     this.allowedCache = null;
     this.deniedCache = null;
   }
 
+  /** [{ home, allows }] for every CLI home, both as configured and as a real path. */
   async allowedReal() {
     this.sync();
-    if (!this.allowedCache) {
-      const roots = (await Promise.all(this.allowedRoots.map(async (d) => {
+    this.allowedCache ||= (await Promise.all(AGENT_ARTIFACTS.flatMap(({ homes, allows }) => [...new Set(homes(this.cfg))]
+      .filter((d) => typeof d === 'string' && d)
+      .map(async (d) => {
         const r = await realpath(d).catch(() => resolve(d));
-        return r === resolve(d) ? [r] : [r, resolve(d)];
-      }))).flat();
-      this.allowedCache = [...new Set(roots.flatMap((r) => this.allowedSuffixes.map((parts) => join(r, ...parts))))];
-    }
+        return [...new Set([r, resolve(d)])].map((home) => ({ home, allows }));
+      })))).flat();
     return this.allowedCache;
   }
 
@@ -95,7 +113,7 @@ export class HostFiles {
   /** Refuses credential locations; `real` must already be a real path. */
   async check(real) {
     if (secretParts(real.split(sep).filter(Boolean))) throw new FileAccessError(403, '这个文件可能含有凭据，不能在网页上查看');
-    if ((await this.allowedReal()).some((a) => within(real, a))) return;
+    if ((await this.allowedReal()).some(({ home, allows }) => within(real, home) && allows(relative(home, real).split(sep)))) return;
     if ((await this.deniedReal()).some((d) => within(real, d))) throw new FileAccessError(403, '这个位置的文件含有凭据或服务数据，不能在网页上查看');
   }
 

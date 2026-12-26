@@ -14,7 +14,7 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
     if (!rt || !resolveRuntime(idOfRuntime(rt))) throw new HttpError(409, '当前对话绑定的 AI 服务或账号已停用');
     const key = catalogKey(rt);
     const svc = serviceOf(key);
-    const usable = svc?.availability.state === 'ready' || (!rt.machine && svc?.availability.state === 'unknown');
+    const usable = svc?.availability.state === 'ready' || svc?.availability.waitable || (!rt.machine && svc?.availability.state === 'unknown');
     if (svc && !usable) throw new HttpError(409, svc.availability.message || 'AI 服务暂不可用');
     const same = rt.provider === own.provider && (rt.account || null) === (own.account || null) && (rt.machine || null) === (own.machine || null);
     const fallback = defaultSel(key);

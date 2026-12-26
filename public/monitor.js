@@ -231,6 +231,11 @@ function rootFrame() {
         });
       })));
 
+      if (d.lines?.length) wrap.append(drillGroup(`线路（近 ${d.lines[0].days} 天）`, d.lines.map((l) => {
+        const [badge, badgeTone] = lineBadge(l);
+        return drillRow({ iconName: l.backup ? 'swap' : 'monitor', title: l.name, subtitle: lineFacts(l), badge, badgeTone });
+      })));
+
       const agy = mon.devices?.localAntigravity || [];
       if (agy.length) {
         wrap.append(drillGroup(`本机 Antigravity 近期会话 (${agy.length})`, agy.map((s) => drillRow({
@@ -271,13 +276,32 @@ function rootFrame() {
   };
 }
 
+function lineBadge(l) {
+  if (l.online === null) return ['还没检查', ''];
+  if (!l.online) return ['断开', 'danger'];
+  return l.flaky ? ['时断时续', 'warn'] : ['连通', 'ok'];
+}
+
+const duration = (sec) => (sec < 90 ? `${Math.max(1, sec)} 秒` : sec < 5400 ? `${Math.round(sec / 60)} 分钟` : sec < 129600 ? `${Math.round(sec / 3600)} 小时` : `${Math.round(sec / 86400)} 天`);
+
+/** How a line has held: whether it is down now, then its share of the time, drops and usual cause. */
+function lineFacts(l) {
+  const pct = Math.floor((l.ratio || 0) * 1000) / 10; // rounded down: 99.97 % is not "100 %"
+  return [
+    l.online === false ? `${l.detail}，已断 ${since(l.since)}` : '',
+    l.seenSec < 3600 ? '刚开始统计' : `连通 ${pct}%`,
+    l.drops ? `断过 ${l.drops} 次，最长 ${duration(l.longestSec)}` : l.seenSec < 3600 ? '' : '没有断过',
+    l.drops && l.cause && l.online !== false ? `多为 ${l.cause}` : '',
+  ].filter(Boolean).join(' · ');
+}
+
 function linkHealth(k) {
   const facts = [
     k.page ? `重连 ${k.page} 次` : '',
     k.drop ? `断线 ${k.drop} 次` : '',
     k.resumed ? `续跑 ${k.resumed} 条` : '',
   ].filter(Boolean);
-  return el('p', 'sheet-muted mon-link', `近 ${k.days} 天连接健康：${facts.join(' · ') || '稳定无断线'}`);
+  return el('p', 'sheet-muted mon-link', facts.length ? `近 ${k.days} 天的回复：${facts.join(' · ')}` : `近 ${k.days} 天的回复没有中断过`);
 }
 
 /* ---------------- L3 Single-Device Detail ---------------- */

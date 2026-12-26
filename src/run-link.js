@@ -1,4 +1,4 @@
-import { sshFailure, operationError, launcherError } from './ssh-diagnostics.js';
+import { failureOf, sshFailure, operationError, launcherError } from './ssh-diagnostics.js';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import runHost from './run-host.cjs';
 // lost connection is not the end of it: it reconnects and continues from the exact byte, and a
 // later server process can attach to the same run again.
 
-const { FrameReader, connectHost, frame } = runHost;
+const { FrameReader, ORPHAN_MS, connectHost, frame } = runHost;
 /** In a remote run's args and env: the run's tunnel address there; FILE + text: a private file. */
 export const { TUNNEL, FILE } = runHost;
 
@@ -22,22 +22,28 @@ export const HOST_VERSION = createHash('sha256').update(HOST_CODE).digest('hex')
 const IN_CHUNK = 256 * 1024;
 const ACK_EVERY = 256 * 1024;
 const DEFAULTS = {
-  graceMs: 10 * 60 * 1000, // how long a lost connection may last before the reply is given up
+  // How long a lost connection may last before the reply is given up. Longer than the computer
+  // keeps a run nobody has come back to (it may notice the loss a little later than we do): only
+  // then has the work there ended, and another AI that takes over does not do it a second time.
+  graceMs: ORPHAN_MS + 3 * 60 * 1000,
   openMs: 90 * 1000, // one connection attempt, from start to the host's answer
-  firstTries: 2, // attempts before a run that never started counts as failed
+  firstTries: 2, // attempts before a run that never started counts as failed, unless the link asks for patience
   pingMs: 15 * 1000,
   silentMs: 75 * 1000, // a connection that has said nothing for this long is dead
   retryMs: 1000,
   retryMaxMs: 20 * 1000,
 };
 
-// A retry cannot fix configuration or a missing launcher.
-const DEFINITE = new Set(['refused', 'dns', 'network', 'auth', 'identity']);
+// A retry cannot fix configuration. Nobody listening is as final for a computer that is off, but
+// not for one that was there a moment ago: its tunnel is being built again (see `patience`).
+const CONFIGURATION = new Set(['dns', 'auth', 'identity']);
+const ABSENT = new Set(['refused', 'network']);
 
 export class DurableChild extends EventEmitter {
   /**
-   * @param link   { version, connect({ start }) → connection } reaches the run host. A connection
-   *   emits 'data' (Buffer) and 'close' ({ stderr, code }), and has write(buf) and destroy().
+   * @param link   { version, connect({ start }) → connection, patience?() } reaches the run host. A
+   *   connection emits 'data' (Buffer) and 'close' ({ stderr, code }), and has write(buf) and
+   *   destroy(). `patience`: ms a run that has not started may wait for the computer to come back.
    * @param spec   what to run; absent to attach to a run that is already there
    * @param from   output offset to continue at (bytes already handled by an earlier server)
    * @param autoAck  output counts as handled once delivered; otherwise the owner calls ack(),
@@ -83,7 +89,9 @@ export class DurableChild extends EventEmitter {
   connect() {
     if (this.state === 'closed') return;
     clearTimeout(this.retryTimer);
-    const conn = this.link.connect({ start: !this.opened && Boolean(this.spec) });
+    // Stopped before it is known to have started: only looked for from now on, to end it there.
+    const start = !this.opened && Boolean(this.spec) && !this.wantKill;
+    const conn = this.link.connect({ start });
     this.conn = conn;
     this.rx = Date.now();
     const reader = new FrameReader((f, payload) => { if (this.conn === conn) this.onFrame(f, payload); });
@@ -92,8 +100,8 @@ export class DurableChild extends EventEmitter {
       try { reader.push(chunk); } catch { conn.destroy(); }
     });
     conn.on('close', (info = {}) => this.lost(conn, info));
-    conn.write(frame({ op: 'open', id: this.id, from: this.outAt, ...(this.opened || !this.spec ? {} : { spec: this.spec }) }));
-    this.openTimer = setTimeout(() => conn.destroy(), this.t.openMs);
+    conn.write(frame({ op: 'open', id: this.id, from: this.outAt, ...(start ? { spec: this.spec } : {}) }));
+    this.openTimer = setTimeout(() => { conn.late = true; conn.destroy(); }, this.t.openMs);
   }
 
   send(header, payload) {
@@ -173,13 +181,16 @@ export class DurableChild extends EventEmitter {
     this.conn = null;
     this.tries += 1;
     if (!this.opened && this.spec) {
-      const failure = !this.link.local && sshFailure({ code, stderr });
-      const error = !this.link.local && (operationError({ code }) || (!failure && launcherError(stderr)));
+      const failure = !this.link.local && (conn?.late ? failureOf('handshakeTimeout') : sshFailure({ code, stderr }));
+      const error = !this.link.local && !conn?.late && (operationError({ code }) || (!failure && launcherError(stderr)));
+      this.startBy ??= Date.now() + (this.link.patience?.() || 0);
+      const waiting = Date.now() < this.startBy;
       // Never started (as far as we know). Asking again with the same id cannot start it twice.
-      if (this.tries >= this.t.firstTries || DEFINITE.has(failure?.stage) || error) {
+      if (error || CONFIGURATION.has(failure?.stage) || (!waiting && (this.tries >= this.t.firstTries || ABSENT.has(failure?.stage)))) {
         this.finish(code ?? 255, null, stderr, { kind: 'relay', failure, error });
         return;
       }
+      if (waiting) this.emit('link', { state: 'down', starting: true });
     } else {
       if (!this.downSince) {
         this.downSince = Date.now();

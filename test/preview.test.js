@@ -180,6 +180,36 @@ test('host files: any path a reply names, but never credentials or service data'
   }
 });
 
+test('host files: images a CLI saved inside its own folder can be shown, nothing else there', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aw-artifacts-'));
+  try {
+    const claude = join(root, 'claude-2');
+    const results = join(claude, 'projects', '-home-x', 'session-1', 'tool-results');
+    const cfg = {
+      configDir: join(root, 'config'), dataDir: join(root, 'data'), claudeCwd: root,
+      claudeAccounts: [{ id: 'b', name: '第二个', dir: claude }],
+    };
+    await mkdir(results, { recursive: true });
+    await writeFile(join(results, 'shot.JPG'), PNG);
+    await writeFile(join(results, 'page.pdf'), '%PDF-1.4');
+    await writeFile(join(results, 'bash-output.txt'), 'TOKEN=1');
+    await writeFile(join(claude, 'settings.json'), '{}');
+    await writeFile(join(claude, 'projects', '-home-x', 'stray.png'), PNG);
+    await symlink(join(claude, 'settings.json'), join(results, 'innocent.png'));
+    const files = new HostFiles(cfg);
+    assert.equal((await files.file(join(results, 'shot.JPG'))).size, PNG.length);
+    assert.ok((await files.file(join(results, 'page.pdf'))).size);
+    const refused = async (p) => assert.rejects(files.locate(p, root), (err) => err.status === 403);
+    await refused(results);
+    await refused(join(results, 'bash-output.txt'));
+    await refused(join(results, 'innocent.png'));
+    await refused(join(claude, 'settings.json'));
+    await refused(join(claude, 'projects', '-home-x', 'stray.png'));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('remote images: public addresses only, images only, cached', async () => {
   for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', '::ffff:127.0.0.1', 'fe80::1', 'fd00::1', 'not-an-ip']) {
     assert.equal(isPublicAddress(a), false, a);

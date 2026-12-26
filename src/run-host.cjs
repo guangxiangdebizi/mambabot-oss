@@ -660,6 +660,6 @@ function remoteMain(code, rest) {
   if (buf.length) onData(Buffer.alloc(0));
 }
 
-module.exports = { FILE, FrameReader, TUNNEL, connectHost, frame, prepare, remoteMain, installerPlan };
+module.exports = { FILE, FrameReader, ORPHAN_MS, TUNNEL, connectHost, frame, prepare, remoteMain, installerPlan };
 
 if (require.main === module && process.argv[2] === 'daemon') daemonMain(process.argv[3], process.argv[4]);

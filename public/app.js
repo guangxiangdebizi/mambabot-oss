@@ -1537,7 +1537,7 @@ function renderStatus(msg) {
   const waiting = msg.parts.some((x) => x.type === 'approval' && x.state === 'pending');
   switch (msg.status) {
     case 'running':
-      if (msg.link) { p.append(thinkingDots(), el('span', '', ` 和「${linkName(msg)}」的连接断了，正在重连。回复在那边继续进行`)); break; }
+      if (msg.link) { p.append(thinkingDots(), el('span', '', msg.link.starting ? ` 「${linkName(msg)}」刚断开，正在等它连回来，连上就开始` : ` 和「${linkName(msg)}」的连接断了，正在重连。回复在那边继续进行`)); break; }
       if (waiting) { p.textContent = '等待你的授权…'; break; }
       if (browserSnapshot().help?.convId === state.conv?.id) { p.textContent = '等待你在浏览器中操作…'; break; }
       if (msg.background) { p.textContent = `等待 ${msg.background} 个后台任务 · 可以继续发消息`; break; }

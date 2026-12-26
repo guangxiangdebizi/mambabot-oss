@@ -1,3 +1,4 @@
+import { connectedTimeout } from './connected-timeout.js';
 import { spawn } from 'node:child_process';
 import { isSafeTaskTool } from './task-tool-policy.js';
 import { missingTool } from './extension-catalog.js';
@@ -64,7 +65,7 @@ export class CodexClient {
     if (!method) {
       if (id === this.startId) this.startId = null;
       const entry = this.pending.get(id); this.pending.delete(id);
-      if (entry) { clearTimeout(entry.timer); message.error ? entry.reject(new Error(message.error.message)) : entry.resolve(message.result); }
+      if (entry) { entry.timer?.clear(); message.error ? entry.reject(new Error(message.error.message)) : entry.resolve(message.result); }
     } else if (id !== undefined) {
       this.serverRequests.add(id);
       let result; try { result = this.onRequest?.(method, params, id); } catch (error) { result = Promise.reject(error); }
@@ -84,7 +85,7 @@ export class CodexClient {
     if (this.closed || this.failure) return Promise.reject(this.failure || new Error('Codex CLI 连接已关闭'));
     return new Promise((resolve, reject) => {
       const id = ++this.serial;
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Codex 请求超时：${method}`)); }, timeout);
+      const timer = connectedTimeout(this.child, timeout, () => { this.pending.delete(id); reject(new Error(`Codex 请求超时：${method}`)); });
       if (TURN_START.has(method)) this.startId = id;
       this.pending.set(id, { resolve, reject, timer }); this.send({ id, method, params });
     });
@@ -141,7 +142,7 @@ export class CodexClient {
   }
   fail(error) {
     this.failure = error;
-    for (const entry of this.pending.values()) { clearTimeout(entry.timer); entry.reject(error); }
+    for (const entry of this.pending.values()) { entry.timer?.clear(); entry.reject(error); }
     this.pending.clear(); this.turnWait?.reject(error);
   }
   close() {

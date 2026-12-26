@@ -11,7 +11,7 @@ const asHttp = (err) => {
   return err;
 };
 
-export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, getMemorySummary = null, events = null, scheduler = null }) {
+export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkStats, linkWatch = null, getMemorySummary = null, events = null, scheduler = null }) {
   const todos = new TodoStore(cfg.dataDir, { onChange: (counts) => events?.emit?.('todos', { counts }) });
   await todos.load();
   const remotePlanner = new PlannerClient({ url: cfg.plannerUrl, tokenFile: cfg.plannerTokenFile });
@@ -129,7 +129,7 @@ export async function createCenterRoutes({ cfg, log, monitor, remoteHosts, linkS
   }
 
   async function monitorApi(req, res, path, method) {
-    const snapshot = async () => ({ ...(await monitor.snapshot()), remoteHosts: remoteHosts.list(), link: linkStats.view() });
+    const snapshot = async () => ({ ...(await monitor.snapshot()), remoteHosts: remoteHosts.list(), link: linkStats.view(), lines: linkWatch?.view() || [] });
     if (path === '/api/monitor' && method === 'GET') {
       monitor.touch();
       return sendJson(res, 200, await snapshot());

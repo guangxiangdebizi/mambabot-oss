@@ -9,6 +9,7 @@ const stages = [
   ['timeout', 'SSH 连接超时', /connection timed out|timeout, server .*not responding/i],
   ['network', '网络不可达', /no route to host|network is unreachable/i],
   ['closed', 'SSH 连接中断', /connection (?:closed|reset|aborted)|client_loop: .*broken pipe/i],
+  ['via', '中转的电脑连不上', /(?!)/], // only a standby line says this (link-probe.js)
   ['unknown', 'SSH 连接失败', /^ssh: /im],
 ];
 
@@ -16,8 +17,13 @@ const stages = [
 // interpret diagnostics at an SSH boundary, never on a framed CLI exit.
 export function sshFailure({ stderr = '', code, timedOut = false }) {
   if (timedOut || code !== 255) return null;
-  const match = stages.find(([, , pattern]) => pattern.test(stderr));
-  return match ? { stage: match[0], detail: match[1] } : { stage: 'unknown', detail: 'SSH 连接失败' };
+  return failureOf(stages.find(([, , pattern]) => pattern.test(stderr))?.[0]);
+}
+
+/** A failure whose stage is known without any text from ssh. */
+export function failureOf(stage) {
+  const known = stages.find(([id]) => id === stage) || stages.at(-1);
+  return { stage: known[0], detail: known[1] };
 }
 
 export function operationError({ code, timedOut }) {

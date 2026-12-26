@@ -130,10 +130,11 @@ export function createChatRoutes({
     };
   }
 
-  async function remoteGate(project, body) {
+  /** `machine`: where the reply itself runs. When that is the project's computer, it waits for it there. */
+  async function remoteGate(project, body, machine = null) {
     if (!project?.remote) return false;
     const m = machines.get(project.remote.machineId);
-    if (!m) return false;
+    if (!m || (m.host === machine && remoteHosts.patience(machine) > 0)) return false;
     let status;
     try { status = await machines.check(m.id); } catch { status = { online: null }; }
     if (status.online === true) return false;
@@ -304,8 +305,9 @@ export function createChatRoutes({
     return sendJson(res, 201, await sends.once(clientId, () => sentBefore(conv, clientId), async () => {
       const input = await readInput(body);
       preflight(conv);
-      await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
-      const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body);
+      const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
+      await ensureRemote(rt);
+      const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body, rt?.machine);
       return beginMessage(conv, body, input, offline, { clientId });
     }));
   }
@@ -340,7 +342,7 @@ export function createChatRoutes({
       if (runs.activeCount >= maxRuns()) throw new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个，可在设置里调整），请稍后再试`);
       await ensureRemote(rt);
       chosen = await chatSelection(body, { settings, messages: [], leafId: null }, true);
-      offline = await remoteGate(project, body);
+      offline = await remoteGate(project, body, chosen.sel.machine);
     }
     const conv = await store.create(settings);
     if (project) Object.assign(conv, { projectId: project.id, cwd: project.dir });

@@ -10,6 +10,8 @@ import { LocalRunHost } from './run-link.js';
 import { recoverRuns } from './run-recovery.js';
 import { RunTools } from './run-tools.js';
 import { LinkStats } from './link-stats.js';
+import { createLineProbe } from './link-probe.js';
+import { LinkWatch } from './link-watch.js';
 import { ModelCatalog } from './models.js';
 import { geminiContext, geminiSessionPlan } from './gemini.js';
 import { catalogKey, idOfRuntime } from './runtimes.js';
@@ -178,6 +180,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const ui = await createUiAdapter({ cfg, store, runtimeList: rt.runtimeList, events, version: APP_VERSION });
   const notifications = await new NotificationHub({ dataDir: cfg.dataDir, events, log }).load();
   const notifyRoutes = createNotifyRoutes({ notifications });
+  const linkWatch = await new LinkWatch({
+    dataDir: cfg.dataDir, configDir: cfg.configDir, hosts: rt.remoteHosts, notifications, log, timing: cfg.linkWatchTiming,
+    probe: createLineProbe({ hosts: rt.remoteHosts }),
+  }).load();
+  rt.remoteHosts.patience = (host) => linkWatch.patience(host);
+  if (cfg.autoCheckServices !== false) linkWatch.start();
   const clis = (await new CliUpdater({ cfg, log }).load()).attach({
     rt, catalog, notifications, getPrefs: () => prefs, setPrefs,
     isBusy: (id) => [...runs.active.values()].some((r) => idOfRuntime(r.conv?.settings) === id),
@@ -200,7 +208,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const audit = new AuditLog(cfg.dataDir);
   await audit.load();
   const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events, audit });
-  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, getMemorySummary: memory.summary, events, scheduler });
+  const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, linkWatch, getMemorySummary: memory.summary, events, scheduler });
   const projectConfig = new ProjectConfigStore(cfg.dataDir);
   await projectConfig.init();
   const checkpoints = new CheckpointStore(cfg.dataDir);
@@ -567,7 +575,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
-    remoteImages, hostFiles, machines, monitor, side, browser, runs, store, memory, versionService, notifications, clis,
+    remoteImages, hostFiles, machines, monitor, linkWatch, side, browser, runs, store, memory, versionService, notifications, clis,
     pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
@@ -591,7 +599,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       await Promise.all([rt.geminiLogin.stop(), rt.codexLogin.stop()]);
       await runs.shutdown();
       server.closeAllConnections();
-      await Promise.all([store.flushAll(), linkStats.save(), checkpoints.flush(), usageLedger.flush()]);
+      await Promise.all([store.flushAll(), linkStats.save(), linkWatch.close(), checkpoints.flush(), usageLedger.flush()]);
       clearInterval(browser?.idleTimer);
     },
   };
