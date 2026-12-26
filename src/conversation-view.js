@@ -122,6 +122,8 @@ export function conversationSummary(conv, runs) {
   const unread = Boolean(!running && conv.lastReplyAt && (!conv.lastReadAt || conv.lastReplyAt > conv.lastReadAt));
   return {
     id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running, activityState, approvals, unread,
+    ...(conv.pendingSend ? { waiting: conv.pendingSend.error ? 'failed' : 'queued' } : {}),
+    ...(conv.compactHintClosed ? { compactHintClosed: true } : {}),
     ...(conv.codexCopy ? { codexCopy: true } : {}),
     archived: Boolean(conv.archived),
     settings: conv.settings || { model: null, effort: null }, projectId: conv.projectId || null,

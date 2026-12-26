@@ -21,6 +21,9 @@ import { Idempotency, clientIdOf } from './idempotency.js';
 import { readTranslation } from './translate-meta.js';
 import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 import { reportNote } from './scheduled-task-tools.js';
+import { replyQueue } from './reply-queue.js';
+import { projectDispatch } from './project-dispatch.js';
+import { compactionHistory } from './compactions.js';
 
 const MAX_MESSAGE = 20000;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
@@ -30,12 +33,22 @@ export function createChatRoutes({
   failover = null,
   cfg, store, catalog, uploads, runs, projects, machines, remoteHosts, remoteSvcs,
   contextProbe, limits = null, side, shares, runTools, linkStats, events, titles = null, projectConfig = null, memoryMeta = null, foldRuns = () => true,
-  getPrefs, maxRuns, provider, providerName, resolveRuntime, defaultRuntime,
+  getPrefs, maxRuns, maxRunsCap, provider, providerName, resolveRuntime, defaultRuntime,
   serviceOf, featuresOf, defaultSel, sharedSessions, runtimeOf, providerOfTask,
   dirOf, geminiDirOf = () => cfg.geminiDir, codexHomeOf = () => cfg.codexHome, cwdOf, geminiContextOf = null, geminiPlanOf = null, meterOf = null,
   agentView = () => null,
 }) {
   const sends = new Idempotency({ onRepeat: () => linkStats.note('repeat') });
+  const reserved = new Set();
+  const room = () => runs.activeCount + [...reserved].filter((id) => !runs.isRunning(id)).length < maxRuns();
+  const notify = (conv) => events?.emit('conv', { action: 'upsert', conversation: summary(conv, runs) });
+  const queue = replyQueue({ store, room, notify, start: (conv, job) => sendMessage(conv, job.body, job.clientId, job.sourceId, job) });
+  const dispatch = projectDispatch({ store, runs, projects, projectConfig, runtimeOf, resolveRuntime, queue, create: startConversation, send: sendMessage });
+
+  function capacity() {
+    const advice = maxRunsCap && maxRuns() >= maxRunsCap ? '已到服务器上限，请等候空位' : '可在设置中调整或等候空位';
+    return Object.assign(new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个），${advice}`, { capacity: true }), { capacity: true, retry: true });
+  }
 
   function streamEvents(req, res, conv, url) {
     const runId = url.searchParams.get('run') || '';
@@ -175,9 +188,10 @@ export function createChatRoutes({
     if (body.dontAskAgain === true) conv.agentOk = shown;
   }
 
-  function preflight(conv, { bypassMaxRuns = false } = {}) {
+  function preflight(conv, { bypassMaxRuns = false, job } = {}) {
+    if (conv.pendingSend !== job) throw new HttpError(409, '排队消息已变更，请先查看队列');
     if (runs.isRunning(conv.id)) throw new HttpError(409, '这个对话正在回复中');
-    if (!bypassMaxRuns && runs.activeCount >= maxRuns()) throw new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个，可在设置里调整），请稍后再试`);
+    if (!bypassMaxRuns && !room()) throw capacity();
   }
 
   function parentFor(conv, parentId) {
@@ -215,6 +229,7 @@ export function createChatRoutes({
     parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false,
     clientId = null, permissionModeOverride = null, timeoutSec = 0, stallTimeoutSec = 0, scheduledTaskId = null, lead = null,
     expectedLeaf = undefined, appendUser = false, expectedProjectId = undefined, firstTitle = '', record = null,
+    job, sourceId, transfer = false,
   }) {
     const prefs = getPrefs();
     const projObj = conv.projectId ? projects.get(conv.projectId) : null;
@@ -230,6 +245,7 @@ export function createChatRoutes({
     content = withCleanedNote(content, conv, userMessage, sel);
     const now = new Date().toISOString();
     const assistantMessage = {
+      ...(sourceId ? { delegatedBy: sourceId } : {}),
       id: crypto.randomUUID(), role: 'assistant', parentId: userMessage.id, createdAt: now, status: 'running',
       projectId: conv.projectId ?? null,
       requested: sel, parts: [lead, carried?.part].filter(Boolean), ...(clientId ? { clientId } : {}), ...(scheduledTaskId ? { scheduledTaskId } : {}),
@@ -243,6 +259,7 @@ export function createChatRoutes({
     const launch = (options) => {
       const before = { leafId: conv.leafId, settings: conv.settings, title: conv.title };
       const count = conv.messages.length;
+      const hadJob = job && conv.pendingSend === job;
       try {
         if (selectedProvider === 'codex' && sel.account && !resolveRuntime(idOfRuntime(sel))) throw new HttpError(409, '原 Codex 空间已不可用，请重新选择');
         if (isAgent(sel) && !resolveRuntime(idOfRuntime(sel))) throw new HttpError(409, AGENT_GONE);
@@ -253,6 +270,11 @@ export function createChatRoutes({
           || project !== projObj || (conv.projectId || null) !== (project?.id || null)) {
           throw new HttpError(409, '对话或项目已变更，请刷新后重试');
         }
+        if (sourceId && (isAgent(sel) || !dispatch.allowed(conv, sourceId, expectedProjectId))) throw new HttpError(409, '派活授权或项目已变更');
+        if (queue.closed || conv.pendingSend !== job) throw new HttpError(409, '排队状态已变更');
+        // No await between this check and runs.start: concurrent model/remote probes may finish together.
+        if (!(transfer && reserved.has(conv.id)) && !room()) throw capacity();
+        if (job) delete conv.pendingSend;
         if (firstTitle && !conv.title) { conv.title = firstTitle; titled = true; }
         if (appendUser) conv.messages.push(userMessage);
         conv.messages.push(assistantMessage);
@@ -263,6 +285,7 @@ export function createChatRoutes({
       } catch (err) {
         conv.messages.length = count;
         Object.assign(conv, before);
+        if (hadJob) conv.pendingSend = job;
         runTools.revoke(runId, conv.id).catch(() => {});
         throw err;
       }
@@ -301,8 +324,8 @@ export function createChatRoutes({
     }));
   }
 
-  async function beginMessage(conv, body, { text, files, translation = null }, offline = false, { bypassMaxRuns = false, clientId = null, chosen } = {}) {
-    preflight(conv, { bypassMaxRuns });
+  async function beginMessage(conv, body, { text, files, translation = null }, offline = false, { bypassMaxRuns = false, clientId = null, chosen, job, sourceId, expectedLeaf, expectedProjectId } = {}) {
+    preflight(conv, { bypassMaxRuns, job });
     const parentId = parentFor(conv, body.parentId);
     const { sel, lead, cause } = chosen || await chatSelection(body, conv, !COMPACT_RE.test(text));
     const plan = turnPlan(conv, parentId, sel);
@@ -327,6 +350,7 @@ export function createChatRoutes({
     };
     const { assistantMessage, run, titled } = await startTurn(conv, {
       appendUser: true, firstTitle: makeTitle(translation?.original || text || files[0].name),
+      job, sourceId, expectedLeaf, expectedProjectId, transfer: bypassMaxRuns,
       parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry,
       compact: compact && (sel.provider === 'codex' || sel.provider === 'gemini'), offline, lead,
     });
@@ -338,6 +362,7 @@ export function createChatRoutes({
 
   /** What sending a message returned, for one that was already sent (see idempotency.js). */
   function sentBefore(conv, clientId) {
+    if (conv?.pendingSend?.clientId === clientId && clientId) return { waiting: true, conversation: summary(conv, runs) };
     const userMessage = conv?.messages.find((m) => m.role === 'user' && m.clientId === clientId);
     const assistantMessage = userMessage && conv.messages.find((m) => m.role === 'assistant' && m.parentId === userMessage.id);
     if (!assistantMessage) return null;
@@ -351,27 +376,58 @@ export function createChatRoutes({
   async function postMessage(req, res, conv) {
     const body = await readBody(req);
     const clientId = clientIdOf(body);
-    return sendJson(res, 201, await sends.once(clientId, () => sentBefore(conv, clientId), async () => {
-      const input = await readInput(body);
-      preflight(conv);
-      const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
-      await ensureRemote(rt);
-      const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body, rt);
-      return beginMessage(conv, body, input, offline, { clientId });
-    }));
+    return sendJson(res, 201, await sends.once(clientId, () => sentBefore(conv, clientId), () => sendMessage(conv, body, clientId)));
+  }
+
+  async function sendMessage(conv, body, clientId, sourceId, job, ready) {
+    const expectedLeaf = job ? job.leafId : conv.leafId ?? null;
+    const expectedProjectId = job ? job.projectId : conv.projectId ?? null;
+    const project = expectedProjectId ? projects.get(expectedProjectId) : null;
+    const check = () => {
+      if (store.get(conv.id) !== conv || (conv.leafId ?? null) !== expectedLeaf || (conv.projectId ?? null) !== expectedProjectId
+        || (expectedProjectId && (!project || projects.get(expectedProjectId) !== project)) || (job && (conv.archived || project?.archived))) {
+        throw new HttpError(409, '对话或项目已变更，请重新发送');
+      }
+      if (sourceId && !dispatch.allowed(conv, sourceId, expectedProjectId)) throw new HttpError(409, '项目派活授权已关闭或变更');
+      preflight(conv, { bypassMaxRuns: true, job });
+    };
+    if (sourceId) await projectConfig.get(expectedProjectId);
+    check();
+    const input = ready?.input || await readInput(body);
+    const rt = body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
+    if (!ready) await ensureRemote(rt);
+    const chosen = ready?.chosen || await chatSelection(body, conv, !COMPACT_RE.test(input.text));
+    if (sourceId && isAgent(chosen.sel)) throw new HttpError(400, '派活不支持外部智能体');
+    const offline = ready?.offline ?? await remoteGate(project, body, chosen.sel);
+    check();
+    try {
+      return await beginMessage(conv, body, input, offline, { clientId, chosen, job, sourceId, expectedLeaf, expectedProjectId });
+    } catch (err) {
+      if (!err.capacity || job || body.enqueue !== true || isAgent(chosen.sel) || COMPACT_RE.test(input.text)) throw err;
+      check();
+      parentFor(conv, body.parentId);
+      const { model, effort, serviceTier, contextLimit } = chosen.sel;
+      const intent = { text: input.text, attachments: input.files.map((f) => f.id), translation: input.translation,
+        ignoreOffline: body.ignoreOffline === true,
+        parentId: body.parentId ?? null, runtime: idOfRuntime(chosen.sel), model, effort, serviceTier, contextLimit };
+      if (!conv.title) conv.title = makeTitle(input.translation?.original || input.text || input.files[0].name);
+      await queue.put(conv, { at: new Date().toISOString(), id: crypto.randomUUID(), clientId, sourceId,
+        projectId: expectedProjectId, leafId: expectedLeaf, body: intent });
+      return { waiting: true, conversation: summary(conv, runs) };
+    }
   }
 
   async function createConversation(req, res) {
     const body = await readBody(req);
     const clientId = clientIdOf(body);
     const startedBefore = () => {
-      const conv = store.get(store.list().find((c) => c.messages[0]?.clientId === clientId)?.id);
+      const conv = store.get(store.list().find((c) => c.messages[0]?.clientId === clientId || c.pendingSend?.clientId === clientId)?.id);
       return conv && { conversation: summary(conv, runs), ...sentBefore(conv, clientId) };
     };
     return sendJson(res, 201, await sends.once(clientId, startedBefore, () => startConversation(body, clientId)));
   }
 
-  async function startConversation(body, clientId) {
+  async function startConversation(body, clientId, { title, sourceId } = {}) {
     const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
     if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
     let settings = { provider: rt.provider, account: rt.account, ...machineField(rt), ...defaultSel(catalogKey(rt)) };
@@ -388,7 +444,7 @@ export function createChatRoutes({
       if (typeof body.message !== 'object') throw new HttpError(400, '消息格式错误');
       input = await readInput(body.message);
       if (COMPACT_RE.test(input.text)) throw new HttpError(400, '新对话还没有可压缩的上下文');
-      if (runs.activeCount >= maxRuns()) throw new HttpError(429, `同时进行的回复已达上限（${maxRuns()} 个，可在设置里调整），请稍后再试`);
+      if (body.enqueue !== true && !room()) throw capacity();
       await ensureRemote(rt);
       chosen = await chatSelection(body, { settings, messages: [], leafId: null }, true);
       agentGate(chosen.sel, {}, input, body); // before there is a chat, which would be left empty
@@ -396,22 +452,25 @@ export function createChatRoutes({
     }
     const conv = await store.create(settings);
     if (project) Object.assign(conv, { projectId: project.id, cwd: project.dir });
-    if (!input) {
-      if (project) await store.saveNow(conv);
-      return { conversation: summary(conv, runs) };
-    }
+    if (sourceId) Object.assign(conv, { title, dispatchedBy: sourceId, dispatchKey: clientId });
     let started;
     try {
-      const { model, effort, serviceTier, confirmed, dontAskAgain } = body;
-      started = await beginMessage(conv, { parentId: null, model, effort, serviceTier, confirmed, dontAskAgain }, input, offline, { clientId, chosen });
+      if (!input) {
+        if (sourceId && !dispatch.allowed(conv, sourceId, project.id)) throw new HttpError(409, '项目或派活授权已变更');
+        if (project) await store.saveNow(conv);
+        if (sourceId) notify(conv);
+        return { conversation: summary(conv, runs) };
+      }
+      started = await sendMessage(conv, { ...body, parentId: null }, clientId, sourceId, undefined, { chosen, input, offline });
     } catch (err) {
-      await store.delete(conv.id).catch(() => {});
+      if (!conv.messages.length && !conv.pendingSend) await store.delete(conv.id).catch(() => {});
       throw err;
     }
     return { conversation: summary(conv, runs), ...started };
   }
 
   const steer = createSteerRoutes({
+    reserved,
     store, catalog, uploads, runs, projects, side, sends,
     getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
     dirOf, geminiDirOf, codexHomeOf, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
@@ -473,6 +532,8 @@ export function createChatRoutes({
 
   async function patchConversation(req, res, conv) {
     const body = await readBody(req);
+    if (conv.pendingSend && ['settings', 'leafId', 'projectId', 'archived'].some((k) => k in body)) throw new HttpError(409, '请先撤回排队消息');
+    if (body.compactHintClosed === true) conv.compactHintClosed = true;
     if (typeof body.title === 'string') {
       const title = body.title.replace(/\s+/g, ' ').trim();
       if (!title || title.length > 80) throw new HttpError(400, '标题需要 1–80 个字');
@@ -509,7 +570,7 @@ export function createChatRoutes({
       }
       conv.taken = true; // the owner chose where it goes, so a scheduled run is listed there
     }
-    if (Object.keys(body).some((k) => !['pinned', 'archived', 'projectId'].includes(k))) store.touch(conv);
+    if (Object.keys(body).some((k) => !['pinned', 'archived', 'projectId', 'compactHintClosed'].includes(k))) store.touch(conv);
     await store.saveNow(conv);
     events?.emit('conv', { action: 'upsert', conversation: summary(conv, runs) });
     return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId, ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) });
@@ -534,6 +595,12 @@ export function createChatRoutes({
         catch (err) { throw new HttpError(400, err.message); }
       }
       view.messages = view.messages.map(shown);
+      view.waitingSend = null;
+      view.autoCompactions = compactionHistory(conv);
+      if (conv.pendingSend) {
+        const { id, body, error } = conv.pendingSend;
+        view.waitingSend = { id, text: body.translation?.original || body.text, attachments: body.attachments.map((key) => uploads.get(key)).filter(Boolean).map((f) => uploads.publicView(f)), error };
+      }
       return sendConversationJson(req, res, {
         conversation: { ...summary(conv, runs), ...view, run: runs.publicState(conv.id), btw: conv.btw || [] },
       });
@@ -592,6 +659,11 @@ export function createChatRoutes({
     if (action === 'events' && method === 'GET') return streamEvents(req, res, conv, url);
     if (action === 'stop' && method === 'POST') {
       const body = await readBody(req);
+      if (body.pendingId) {
+        if (conv.pendingSend?.id !== body.pendingId) throw new HttpError(409, '消息已不在队列中');
+        await queue.cancel(conv);
+        return sendJson(res, 200, { ok: true });
+      }
       if (body.steer) return steer.steerConversation(req, res, conv, body);
       if (!runs.stop(conv.id)) throw new HttpError(409, '没有正在进行的回复');
       return sendJson(res, 200, { ok: true });
@@ -609,7 +681,7 @@ export function createChatRoutes({
     const busy = (message) => Object.assign(new Error(message), { retry: true });
     const proj = task.projectId ? projects.get(task.projectId) : null;
     if (task.projectId && !proj) throw new Error('原工作空间已不存在，请重新选择');
-    if (runs.activeCount >= maxRuns()) throw busy('同时进行的回复已达上限');
+    if (!room()) throw busy('同时进行的回复已达上限');
     const rt = providerOfTask(task);
     if (proj?.remote && !isAgent(rt) && !machines.get(proj.remote.machineId)) throw new Error('工作空间的远程电脑已移除');
     await remoteGate(proj, {}, isAgent(rt) ? rt : null);
@@ -624,7 +696,7 @@ export function createChatRoutes({
     // Read the binding after remote checks. Sidebar moves never migrate the CLI session directory.
     let conv = task.target === 'same' && task.conversationId ? store.get(task.conversationId) : null;
     if (conv && ((conv.projectId ?? null) !== (task.projectId ?? null) || cwdOf(conv) !== (proj?.dir || cfg.claudeCwd))) conv = null;
-    if (conv && runs.isRunning(conv.id)) throw busy('目标对话正在回复中');
+    if (conv && (runs.isRunning(conv.id) || conv.pendingSend)) throw busy('目标对话正在回复或排队中');
     const body = { runtime: idOfRuntime(runtime), model: task.model || '', effort: task.effort || '' };
     let plan = null;
     let sel = null;
@@ -634,7 +706,8 @@ export function createChatRoutes({
       plan = leaf?.role === 'assistant' ? turnPlan(conv, leaf.id, sel) : null;
       if (!plan?.ok) { conv = null; plan = null; }
     }
-    if (!conv) {
+    const created = !conv;
+    if (created) {
       const settings = { provider: runtime.provider, account: runtime.account, ...machineField(runtime) };
       sel = selection(body, { settings, messages: [], leafId: null }); // a service that cannot take replies leaves no empty chat
       conv = await store.create(settings);
@@ -650,6 +723,9 @@ export function createChatRoutes({
       appendUser: true, expectedLeaf: parentId, expectedProjectId: task.projectId ?? null,
       parentId, userMessage, content: task.prompt + chatNote(task.prompt, sel) + runNote(task.prompt, sel), sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
       permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: task.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC, scheduledTaskId: task.id, lead: task.failoverLead || null, record: task.onStarted,
+    }).catch(async (err) => {
+      if (created && !conv.messages.length && !conv.pendingSend) await store.delete(conv.id).catch(() => {});
+      throw err;
     });
     await store.saveNow(conv);
     return { conversationId: conv.id, runId: run.id };
@@ -658,5 +734,5 @@ export function createChatRoutes({
   /** For a reply that outlived a restart: the computer it runs on. */
   const remoteOf = (conv, msg) => remoteRunFor(msg.requested, conv, conv.projectId ? projects.get(conv.projectId) : null);
 
-  return { listConversations, createConversation, handleConversation, fireScheduledTask, remoteOf, answerAgain };
+  return { listConversations, createConversation, handleConversation, fireScheduledTask, remoteOf, answerAgain, queue, dispatch };
 }

@@ -604,6 +604,7 @@ export class TaskMcp {
         if (this.projects && PROJECT_TOOL_NAMES.has(name)) return projectToolCall(this.projects, name, args, runId);
         if (this.team && TEAM_TOOL_NAMES.has(name)) return teamToolCall(this.team, name, args, runId);
         if (this.conversations && name === CONVERSATION_TOOL) return conversationToolCall(this.conversations, args);
+        if (this.dispatch && name === this.dispatch.name) return this.dispatch.call(args, runId);
         if (this.memory && this.memory.mcpToolNames().has(name)) {
           return this.memory.mcpCall(name, args, this.runtimeOf(runId));
         }
@@ -632,6 +633,7 @@ export class TaskMcp {
         ...(this.cliSettings ? CLI_SETTINGS_TOOLS : []),
         ...projectToolsFor(this.projects, runId), ...(this.team ? TEAM_TOOLS : []),
         ...(this.conversations ? CONVERSATION_TOOLS : []),
+        ...(this.dispatch?.toolsFor(runId) || []),
         ...(this.extensions?.skillTools?.(runId) || []), ...(await this.missing?.toolsFor(runId) || []),
       ] })];
       case 'tools/call':

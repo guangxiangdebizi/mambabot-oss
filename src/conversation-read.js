@@ -149,7 +149,8 @@ export function conversationToolCall({ get, projectName, serviceName, isRunning,
   return {
     note: REFERENCE,
     id: conv.id, title: titleOf(conv), project: projectName(conv.projectId), service: serviceName(conv),
-    status: isRunning(conv.id) ? 'running' : leaf?.status || 'empty', ...(leaf?.error ? { error: leaf.error } : {}),
+    status: conv.pendingSend ? (conv.pendingSend.error ? 'failed' : 'queued') : isRunning(conv.id) ? 'running' : leaf?.status || 'empty',
+    ...((conv.pendingSend ? conv.pendingSend.error : leaf?.error) ? { error: conv.pendingSend?.error || leaf.error } : {}),
     updatedAt: conv.updatedAt, ...(conv.archived ? { archived: true } : {}),
     messages, hasEarlier: Boolean(before), ...(before ? { before } : {}),
   };

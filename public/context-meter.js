@@ -111,6 +111,13 @@ export function formatContextLabels(meter) {
 
 export function getContextMeter() { return currentMeter; }
 
+let history = {};
+export function setCompactionHistory(next) {
+  if (next.count === history.count && next.last?.preTokens === history.last?.preTokens) return;
+  history = { ...next };
+  setContextMeter(currentMeter);
+}
+
 export function onContextMeterChange(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -126,8 +133,8 @@ export function setContextMeter(meter) {
   setWidgetState('context', {
     available: true,
     iconFactory: (size) => createContextRing(currentMeter, { size }),
-    badge: labels.badge,
-    shortBadge: labels.short,
+    badge: history.count ? `${labels.badge} · 自动压缩 ${history.count} 次` : labels.badge,
+    shortBadge: history.count ? `${labels.short} · 压${history.count}` : labels.short,
     badgeTone: labels.tone,
     dot,
     tip: labels.tip,
@@ -180,13 +187,17 @@ export function openContextPopover(anchor, { onCompact, onOpenStatus, isLive } =
       const threshPct = Math.max(5, Math.min(98, Math.round(((m.maxTokens - m.autocompactBufferTokens) / m.maxTokens) * 100)));
       const mark = el('span', 'ctx-pop-mark');
       mark.style.left = `${threshPct}%`;
-      mark.title = `自动压缩触发线（约 ${threshPct}%）`;
+      mark.title = `扣除引擎预留空间后约 ${threshPct}%，压缩可能更早`;
       bar.append(mark);
     }
     body.append(bar);
   }
   const metaParts = [cli, m?.model, m?.machine ? `远程：${m.machine}` : null, m?.live ? '实时更新中' : null].filter(Boolean);
   if (metaParts.length) body.append(el('p', 'ctx-pop-meta', metaParts.join(' · ')));
+  if (history.count) {
+    const before = history.last?.preTokens;
+    body.append(el('p', 'ctx-pop-meta', `本对话自动压缩 ${history.count} 次` + (before ? `，上次压缩前 ${before.toLocaleString()} tokens` : '')));
+  }
 
   const foot = el('div', 'ctx-pop-foot');
   if (m?.compactKind !== 'none') {

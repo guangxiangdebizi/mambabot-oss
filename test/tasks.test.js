@@ -292,7 +292,8 @@ test('concurrency limit is an owner setting; memory info needs a session', async
   const sys = (await api('GET', '/api/system')).json;
   assert.ok(sys.memTotalMb > 0 && sys.memAvailableMb > 0);
   assert.equal(sys.maxRuns, 2);
-  for (const bad of [0, 7, 'x', 1.5]) assert.equal((await api('PUT', '/api/prefs', { maxRuns: bad })).status, 400, String(bad));
+  for (const bad of [0, -1, true, 'x', 1.5, 2 ** 53]) assert.equal((await api('PUT', '/api/prefs', { maxRuns: bad })).status, 400, String(bad));
+  assert.equal((await api('PUT', '/api/prefs', { maxRuns: 12 })).json.prefs.maxRuns, 12);
   assert.equal((await api('PUT', '/api/prefs', { maxRuns: 1 })).json.prefs.maxRuns, 1);
   const a = (await api('POST', '/api/conversations', {})).json.conversation;
   const b = (await api('POST', '/api/conversations', {})).json.conversation;

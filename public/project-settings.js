@@ -65,6 +65,12 @@ function renderForm(body, project, cfg) {
     const o = el('option', '', l); o.value = v; permSel.append(o);
   }
   permSel.value = cfg.defaultPermissionMode || 'inherit';
+  const grant = el('label', 'field-label');
+  const dispatch = el('input');
+  dispatch.type = 'checkbox';
+  dispatch.checked = cfg.allowChatDispatch === true;
+  grant.append(dispatch, ' 允许 AI 在本项目新建对话并派活');
+  const scope = el('p', 'sheet-muted', '可跟进自己创建的对话。沿用项目权限和并发设置，会消耗所选账号额度。关闭后，尚未开始的派活不能执行。');
 
   const browser = browserField(project.id, cfg.browser);
 
@@ -81,7 +87,7 @@ function renderForm(body, project, cfg) {
 
   form.append(
     el('p', 'sheet-muted', `目录：${project.remote ? `${project.remote.machine} · ${project.remote.display}` : project.dir}（配置保存在 MambaBot 数据目录，不污染项目 Git 仓库）`),
-    instrLab, instr, pinLab, pins, permLab, permSel, browser.node, err, actions,
+    instrLab, instr, pinLab, pins, permLab, permSel, grant, scope, browser.node, err, actions,
   );
 
   form.addEventListener('submit', async (e) => {
@@ -92,7 +98,7 @@ function renderForm(body, project, cfg) {
     try {
       await h.api(`/api/projects/${encodeURIComponent(project.id)}/config`, {
         method: 'PUT',
-        body: { instructions: instr.value, pinnedFiles, defaultPermissionMode: permSel.value, browser: browser.value() },
+        body: { instructions: instr.value, pinnedFiles, defaultPermissionMode: permSel.value, allowChatDispatch: dispatch.checked, browser: browser.value() },
       });
       browser.saved();
       h.toast('项目设置已保存');

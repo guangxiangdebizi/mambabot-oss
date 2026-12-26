@@ -36,6 +36,7 @@ export class ProjectConfigStore {
       defaultModel: null,
       defaultEffort: null,
       defaultPermissionMode: 'inherit',
+      allowChatDispatch: false,
       browser: null, // { host, port, name }: the browser its chats use (project-browser.js)
       updatedAt: null,
     };
@@ -49,6 +50,8 @@ export class ProjectConfigStore {
     this.cache.set(projectId, merged);
     return { ...merged };
   }
+
+  canDispatch(projectId) { return this.cache.get(projectId)?.allowChatDispatch === true; }
 
   async update(projectId, patch = {}) {
     await ensurePrivateDir(this.dir);
@@ -72,9 +75,10 @@ export class ProjectConfigStore {
       next.defaultPermissionMode = pm === 'inherit' || PERMISSION_MODES.includes(pm) ? pm : 'inherit';
     }
     if (patch.browser !== undefined) next.browser = cleanBrowser(patch.browser);
+    if (patch.allowChatDispatch !== undefined) next.allowChatDispatch = patch.allowChatDispatch === true;
     next.updatedAt = new Date().toISOString();
-    this.cache.set(projectId, next);
     await writeJsonAtomic(this.fileFor(projectId), next);
+    this.cache.set(projectId, next);
     return { ...next };
   }
 

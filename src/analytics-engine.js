@@ -7,6 +7,7 @@ import {
   COST_BASIS_NOTE, buildTokenSummary, modelDisplayName, providerLabel, roundUsd,
 } from './analytics-pricing.js';
 import { buildWordCloud } from './analytics-text.js';
+import { compactionBreakdown } from './compactions.js';
 import {
   TOOL_CATEGORY_LABEL, convVersionKey, extractConvFacts, msgFingerprint,
 } from './analytics-extract.js';
@@ -415,6 +416,7 @@ export class UnifiedAnalyticsEngine {
     const pricedCount = reportedRuns + estimatedRuns;
 
     const result = {
+      autoCompactions: compactionBreakdown(scopedRuns, (id) => this.store?.items?.get(id)?.title),
       // Legacy top-level keys preserved 100% for backward compatibility
       days: spanDays,
       totalRuns: scopedRuns.length,

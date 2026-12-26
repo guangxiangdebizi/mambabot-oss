@@ -16,6 +16,7 @@ const ONE_AT_A_TIME = '外部智能体一次只收一条。等这条有回应，
 const FROM_THE_COMPOSER = '发给外部智能体要先确认。点「放回输入框」，再发送';
 
 export function createSteerRoutes({
+  reserved = new Set(),
   store, catalog, uploads, runs, projects, side, sends,
   getPrefs, providerName, resolveRuntime, featuresOf, runtimeOf,
   dirOf, geminiDirOf, codexHomeOf = () => undefined, cwdOf, selection, readInput, contentFor, beginMessage, ensureRemote, remoteGate,
@@ -137,6 +138,7 @@ export function createSteerRoutes({
           return { status: 200, payload: { ok: true, steered: false } };
         }
         const done = liveRun.donePromise;
+        reserved.add(conv.id);
         runs.stop(conv.id);
         const finishedInTime = await Promise.race([
           done.then(() => true),
@@ -182,6 +184,8 @@ export function createSteerRoutes({
       } catch (err) {
         await putBack();
         throw err;
+      } finally {
+        if (reserved.delete(conv.id)) runs.onCapacity?.();
       }
     });
 

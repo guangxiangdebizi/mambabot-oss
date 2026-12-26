@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { client, makeDirs, startApp } from './helpers.js';
+import { compactionHistory, compactionBreakdown } from '../src/compactions.js';
+import { StreamTranslator } from '../src/stream.js';
+import { lighten } from '../src/conversation-light.js';
+import { extractConvFacts } from '../src/analytics-extract.js';
+
+test('multiple cycles plus a replay, manual and failed events survive checkpoint and eviction without double counting', () => {
+  const at = new Date().toISOString();
+  const msg = { id: 'a', role: 'assistant', parts: [], status: 'done', createdAt: at };
+  let stream = new StreamTranslator(msg, () => {});
+  const boundary = (uuid, trigger) => stream.handle({ type: 'system', subtype: 'compact_boundary', uuid, compact_metadata: { trigger } });
+  boundary('one', 'auto');
+  const snap = stream.snapshot();
+  stream = new StreamTranslator(msg, () => {});
+  stream.restore(snap);
+  boundary('one', 'auto');
+  stream.handle({ type: 'system', subtype: 'status', status: 'compacting' });
+  boundary('two', 'auto');
+  stream.handle({ type: 'system', subtype: 'status', compact_result: 'success' });
+  boundary('three', 'manual');
+  stream.handle({ type: 'system', subtype: 'status', status: 'compacting' });
+  stream.handle({ type: 'system', subtype: 'status', compact_result: 'failed' });
+  assert.equal(msg.parts.length, 4);
+  const conv = { id: 'chat', messages: [msg], createdAt: at };
+  assert.equal(compactionHistory(conv).peak, 2);
+  const stored = lighten(conv);
+  assert.equal(compactionHistory(stored).count, 2);
+  const runs = extractConvFacts(stored).runs;
+  const stats = compactionBreakdown([...runs, ...runs], () => 'test');
+  assert.equal(stats.count, 2);
+  assert.equal(stats.chats[0].count, 2);
+  assert.equal(stats.models[0].count, 2);
+  assert.equal(compactionHistory({ ...conv, forkedFrom: {}, createdAt: new Date(Date.parse(at) + 1).toISOString() }).count, 0);
+});
+
+test('automatic compactions in the real window API: dismissal, restart and fresh fork', async (t) => {
+  const dirs = await makeDirs();
+  let ctx = await startApp(dirs, { durableRuns: false });
+  t.after(async () => { await ctx.app.close(); await dirs.cleanup(); });
+  let c = await client(ctx);
+  const { id, run } = await c.start('compact-twice');
+  await c.follow(id, run.id);
+  const url = '/api/conversations/' + id;
+  await c.api('PATCH', url, { compactHintClosed: true });
+  await ctx.app.close();
+  ctx = await startApp(dirs, { durableRuns: false });
+  c = await client(ctx);
+  const { conversation } = await c.api('GET', url + '?view=window');
+  assert.equal(conversation.autoCompactions.count, 2);
+  assert.equal(conversation.autoCompactions.dismissed, true);
+  const fork = (await c.api('POST', url + '/fork', {})).conversation;
+  assert.equal((await c.conv(fork.id)).autoCompactions.count, 0);
+});

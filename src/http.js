@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { freemem, totalmem } from 'node:os';
+import { availableParallelism, freemem, loadavg, totalmem } from 'node:os';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { promisify } from 'node:util';
@@ -118,12 +118,14 @@ export async function readBody(req, max = MAX_BODY) {
 
 /** Host memory from /proc/meminfo (MemAvailable counts reclaimable cache). */
 export async function hostMemory() {
+  const cpu = { cpuCount: availableParallelism(), load1: process.platform === 'win32' ? null : loadavg()[0] };
   try {
     const text = await readFile('/proc/meminfo', 'utf8');
     const kb = (k) => Number((text.match(new RegExp(`^${k}:\\s+(\\d+)`, 'm')) || [])[1] || 0);
-    return { memTotalMb: Math.round(kb('MemTotal') / 1024), memAvailableMb: Math.round(kb('MemAvailable') / 1024) };
+    return { ...cpu, memTotalMb: Math.round(kb('MemTotal') / 1024), memAvailableMb: Math.round(kb('MemAvailable') / 1024),
+      swapTotalMb: Math.round(kb('SwapTotal') / 1024), swapFreeMb: Math.round(kb('SwapFree') / 1024) };
   } catch {
-    return { memTotalMb: Math.round(totalmem() / 1048576), memAvailableMb: Math.round(freemem() / 1048576) };
+    return { ...cpu, memTotalMb: Math.round(totalmem() / 1048576), memAvailableMb: Math.round(freemem() / 1048576) };
   }
 }
 

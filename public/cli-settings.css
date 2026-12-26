@@ -36,6 +36,9 @@ select.cli-input { padding-right: 6px; }
 .cli-search { width: 100%; }
 .cli-more, .cli-foot { margin: 0; }
 .cli-seg button { white-space: nowrap; }
+.cli-seg.compact-stops { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.compact-stops small { display: block; font-weight: normal; }
+.cli-seg.compact-stops button { min-height: 44px; }
 
 .link-btn.cli-link { min-height: 32px; padding: 0 8px; color: var(--accent); white-space: nowrap; }
 .set-radio-meta-end { justify-content: flex-end; }

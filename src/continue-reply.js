@@ -17,6 +17,7 @@ export function continueReply(chats, conv, msg, to, { lead, why = '', task = nul
     userMessageId: msg.parentId, runtime: to.runtime, model: to.model || '', effort: to.effort || '',
   }, null, {
     lead, continuation: continuationNotes(conv, msg, why), expectedLeaf: msg.id,
+    ...(msg.delegatedBy ? { sourceId: msg.delegatedBy } : {}),
     expectedProjectId: msg.projectId === undefined ? conv.projectId ?? null : msg.projectId,
     ...(task ? {
       onStarted, scheduledTaskId: task.id, permissionModeOverride: task.permissionMode || 'inherit',

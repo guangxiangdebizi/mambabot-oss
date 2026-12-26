@@ -607,6 +607,7 @@ export class RunManager {
       run.listeners.clear();
       run.onFinished?.();
       run._resolveDone?.();
+      this.onCapacity?.();
     };
     // Last changes to the reply before it is saved (images it shows are copied, see server.js).
     Promise.resolve(moving)

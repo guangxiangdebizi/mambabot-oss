@@ -514,6 +514,7 @@ export async function setSelection(model, effort, runtime = currentRuntime(), se
       }
     }
     if (!shown()) return true;
+    if (chat) h.onSelection?.();
     const name = m.value === 'default' ? '默认模型' : m.displayName;
     h.announce(`已选择 ${moved ? `${rt?.name} · ` : ''}${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort] || sel.effort}强度` : ''}${tierInfo ? `，${tierInfo.name} 模式` : ''}`);
     if (gone) h.toast(`${m.displayName} 没有刚才那一档上下文额度，已恢复模型默认`);

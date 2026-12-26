@@ -19,6 +19,8 @@
 }
 
 .ctx-pop {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
   width: min(308px, calc(100vw - 16px));
   padding: 14px;
   border: 1px solid var(--border);

@@ -6,6 +6,7 @@
 import { normalizeModelId, resolveRunCost } from './analytics-pricing.js';
 import { extractUtteranceTerms } from './analytics-text.js';
 import { ownParts } from './translate-meta.js';
+import { automatic } from './compactions.js';
 
 export const RUN_DURATION_CAP_MS = 2 * 3600 * 1000; // 2h outlier cap per single run
 const LIVE_STATUSES = new Set(['running', 'stopping', 'switching']);
@@ -363,6 +364,7 @@ export function extractConvFacts(conv, { forkedFingerprints = null } = {}) {
 
     runs.push({
       msgId: m.id,
+      autoCompactions: automatic(conv, m).length,
       convId: conv.id,
       projectId,
       provider,

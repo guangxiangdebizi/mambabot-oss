@@ -1,5 +1,7 @@
 import { installCodeCopyHandler, renderMarkdown } from './markdown.js';
 import { hydrateIcons, icon } from './icons.js';
+import { showWaiting } from './waiting.js';
+import { compactAdvice, recordBoundary } from './compact-advice.js';
 import {
   browserSnapshot, close as closeBrowser, helpKindLabel, open as openBrowser, startBrowserEvents, stopBrowserEvents,
 } from './browser.js';
@@ -288,7 +290,7 @@ async function showApp() {
 
 /* ================= models (delegated to model-picker.js) ================= */
 
-initModelPicker({ state, ui, api, toast, announce, showBanner, isLive, keepLimit: (...a) => contextLimit.keep(...a) });
+initModelPicker({ state, ui, api, toast, announce, showBanner, isLive, onSelection: updateChrome, keepLimit: (...a) => contextLimit.keep(...a) });
 const contextLimit = initContextLimit({
   api, toast, isLive, confirm: (title, text, ok) => confirmDialog(title, text, ok, false),
   lastReply: () => visiblePath().findLast((m) => m.role === 'assistant'),
@@ -576,11 +578,11 @@ async function openConversation(id, { around = null } = {}) {
     if (!request.current()) return;
     state.loading = false;
     const rendering = performance.now();
+    chatActions.syncMeter();
     render(!around);
     chatActions.markCurrentRead();
     renderList();
     updateModelChrome();
-    chatActions.syncMeter();
     if (around) chatActions.jumpToMessage(around);
     console.debug('conversation-load', { renderMs: Math.round(performance.now() - rendering), totalMs: Math.round(performance.now() - started) });
   }
@@ -683,6 +685,7 @@ function applyEvent(ev) {
   if (!msg) return;
   if (ev.type === 'part') {
     msg.parts[ev.index] = ev.part;
+    if (ev.part.type === 'compact') recordBoundary(state.conv, msg);
     if (ev.part.type === 'tool' && ev.part.state !== 'running' && CHANGE_TOOLS.has(ev.part.name)) refreshFilesSoon();
     if (ev.part.type === 'approval' && ev.part.state === 'pending') {
       announce('有操作需要你的授权');
@@ -779,8 +782,15 @@ function renderKeepingPlace() {
   if (!state.stick) ui.jump.hidden = false;
 }
 
+document.addEventListener('mb-compact-choice', () => {
+  $('compact-advice').dataset.key = '';
+  updateChrome();
+});
+
 function updateChrome() {
   const conv = state.conv;
+  showWaiting(conv, { state, api, toast, reloadCurrent, restoreComposer, saveComposer, stashDraft });
+  compactAdvice(conv, { api, toast, contextLimit, openHandoffDialog, openStatus, isLive, sendCommand });
   ui.title.textContent = conv?.title || (conv && state.loading ? '加载中…' : '新对话');
   if (conv?.codexCopy) ui.title.textContent = '独立副本 · ' + ui.title.textContent;
   document.title = conv?.title ? `${conv.title} · MambaBot` : 'MambaBot';
@@ -842,7 +852,7 @@ function updateChrome() {
   const stopping = runMessage()?.status === 'stopping';
   syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, blocked, queuedCount });
   syncTranslate();
-  ui.send.disabled = state.sending || waits || translating() || state.loading || Boolean(conv?.failed) || Boolean(blocked)
+  ui.send.disabled = state.sending || waits || translating() || state.loading || Boolean(conv?.failed || conv?.waitingSend) || Boolean(blocked)
     || !hasContent || !modelsOf().length;
   ui.send.title = blocked || (waits ? '等它回应后再发下一条' : asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
@@ -1202,7 +1212,7 @@ function compactNote(part) {
   let text = '正在压缩上下文…';
   if (part.state === 'failed') text = '压缩上下文失败，上下文保持不变';
   else if (part.state === 'done') {
-    const label = part.trigger === 'auto' ? '上下文接近上限，已自动压缩' : '上下文已压缩';
+    const label = part.trigger === 'auto' ? '上下文已自动压缩' : '上下文已压缩';
     text = part.preTokens !== null && part.postTokens !== null ? `${label}：${fmtTokens(part.preTokens)} → ${fmtTokens(part.postTokens)} tokens` : label;
   }
   p.append(el('span', '', text));
@@ -1550,6 +1560,7 @@ function restoreComposer(text, attachments = []) {
  * While a reply runs the text joins it (补充) or goes to a side question (提问, or /btw …).
  */
 async function send(extra = {}) {
+  if (state.conv?.waitingSend) { toast('这条对话有排队消息，请先撤回或等它开始'); return; }
   const { overrideText = null, ...bodyExtra } = extra;
   const fromComposer = overrideText === null;
   const text = fromComposer ? ui.input.value.trim() : String(overrideText).trim();
@@ -1620,19 +1631,21 @@ async function send(extra = {}) {
     const attachments = ready.map((a) => a.id);
     let res;
     if (draft) {
-      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, ...bodyExtra }, keep);
+      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, enqueue: true, ...bodyExtra }, keep);
       Object.assign(conv, res.conversation, { pending: false });
       adoptChat(fromKey, `c:${conv.id}`);
       adoptVoice(fromKey, `c:${conv.id}`);
       if (state.conv === conv) setChatUrl(`#${conv.id}`);
     } else {
-      res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, ...selBody(), ...bodyExtra }, keep);
+      res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, enqueue: true, ...selBody(), ...bodyExtra }, keep);
     }
     conv.messages = conv.messages.filter((m) => m !== temp);
-    conv.messages.push(res.userMessage, res.assistantMessage);
+    if (res.waiting) conv.leafId = prevLeaf;
+    else conv.messages.push(res.userMessage, res.assistantMessage);
     if (fromComposer) for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
     if (state.conv !== conv) { refreshList(); return; }
     if (!conv.title) conv.title = (text || ready[0]?.name || '').slice(0, 40);
+    if (res.waiting) { await reloadCurrent(); return; }
     afterStart(res);
   } catch (err) {
     conv.messages = conv.messages.filter((m) => m !== temp);

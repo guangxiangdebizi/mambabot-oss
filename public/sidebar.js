@@ -190,7 +190,9 @@ function convRow(c, { inProject = false, label: name = '', note = '' } = {}) {
   if (c.snippet || note || project) label.append(el('span', 'conv-snippet', c.snippet || note || `项目：${project.name}`));
   btn.append(label);
   if (c.pinned) btn.append(pinBadge());
-  if (c.activityState === 'approval') {
+  if (c.waiting) {
+    btn.append(el('span', 'conv-snippet', c.waiting === 'queued' ? '排队中' : '待重试'));
+  } else if (c.activityState === 'approval') {
     const dot = el('span', 'conv-dot-approval');
     dot.title = `有 ${c.approvals || 1} 项等待授权`;
     btn.append(dot, el('span', 'sr-only', '等待授权'));

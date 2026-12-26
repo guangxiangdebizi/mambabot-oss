@@ -39,7 +39,7 @@ const LABELS = {
   model_reasoning_summary: '推理摘要', useG1Credits: '额度用完后改用 AI 积分',
 };
 const HINTS = {
-  autoCompactEnabled: '上下文快满时自动压缩成摘要再继续。', '@compactAt': '上下文用到这个比例就压缩，越早越省、越专注。',
+  autoCompactEnabled: '上下文快满时自动压缩成摘要再继续。', '@compactAt': 'Claude 按模型窗口换算，实际还会预留空间；Codex 此项只控制回合结束后的压缩。推迟压缩可能增加额度消耗。',
   '@defaultEffort': '模型菜单里没单独选强度时用这个。',
   effortLevel: '模型菜单里没单独选强度时用这个。', model_reasoning_effort: '模型菜单里没单独选强度时用这个。',
   model_reasoning_summary: '回复里显示多少推理过程摘要。', useG1Credits: '订阅额度用完后继续用 Google AI 积分。',
@@ -483,6 +483,7 @@ export class CliSettings {
       const f = v?.featured.find((x) => x.key === COMPACT_KEY);
       const off = v?.featured.find((x) => x.key === 'autoCompactEnabled');
       out[tool] = { name: CLI_TOOLS[tool].name, supported: Boolean(f), value: f?.value ?? null, canOff: Boolean(off), off: off?.value === false };
+      if (tool === 'codex' && this.values.codex?.model_auto_compact_token_limit) out[tool].tokenLimit = this.values.codex.model_auto_compact_token_limit;
     }
     return out;
   }

@@ -116,7 +116,8 @@ export function createAccountRoutes({
     }
     if (body.maxRuns !== undefined) {
       const n = Number(body.maxRuns);
-      if (!Number.isInteger(n) || n < 1 || n > maxRunsCap) throw new HttpError(400, `并发数需要在 1–${maxRunsCap} 之间`);
+      if (!Number.isSafeInteger(n) || n < 1 || typeof body.maxRuns === 'boolean') throw new HttpError(400, '并发数需要是正整数');
+      if (maxRunsCap && n > maxRunsCap) throw new HttpError(400, `服务器限制为 ${maxRunsCap} 个回复`);
       next.maxRuns = n;
       log.info(`并发上限改为 ${n}`);
     }

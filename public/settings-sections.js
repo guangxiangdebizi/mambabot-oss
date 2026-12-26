@@ -9,7 +9,6 @@ import { whenInZone as when } from './tasks.js';
 import { cliSettingsLink } from './cli-settings.js';
 
 const NOTIFY_KEY = 'aw.notify';
-const PER_RUN_MB = 400;
 
 export function segControl(options, current, label, onPick) {
   const seg = el('div', 'seg');
@@ -430,31 +429,58 @@ export function remoteImagesSection(section, h) {
 export function concurrencySection(section, h) {
   const sec = section('同时进行的回复');
   const row = el('div', 'inline-row');
-  const sel = el('select');
+  const sel = el('input');
   sel.id = 'max-runs';
+  sel.type = 'number';
+  sel.inputMode = 'numeric';
+  sel.min = '1';
+  sel.disabled = true;
   sel.setAttribute('aria-label', '最多同时进行的回复数');
-  const info = el('p', 'sheet-muted', '读取服务器内存状态中…');
-  row.append(el('label', 'run-label', '最多同时运行'), sel, el('span', '', '个回复'));
+  const info = el('p', 'sheet-muted', '读取服务器负载中…');
+  const save = el('button', 'btn btn-ghost', '应用');
+  save.type = 'button';
+  save.disabled = true;
+  const label = el('label', 'run-label', '最多同时运行');
+  label.htmlFor = sel.id;
+  row.append(label, sel, save);
   sec.append(row, info);
   (async () => {
     let sys;
     try { sys = await h.api('/api/system'); } catch (err) { if (err.status !== 401) info.textContent = err.message; return; }
-    for (let n = 1; n <= sys.maxRunsCap; n += 1) { const o = el('option', '', String(n)); o.value = String(n); sel.append(o); }
+    if (sys.maxRunsCap) sel.max = String(sys.maxRunsCap);
+    sel.disabled = false;
     sel.value = String(sys.maxRuns);
     const gb = (mb) => (mb / 1024).toFixed(1);
-    const suggest = sys.memAvailableMb ? Math.max(1, Math.min(sys.maxRunsCap, Math.floor((sys.memAvailableMb + sys.activeRuns * PER_RUN_MB) / PER_RUN_MB))) : null;
-    info.textContent = `每条进行中的回复约占 300–400 MB 内存；超限时新消息提示稍后再试，定时任务顺延。`
-      + (sys.memTotalMb ? ` 当前可用 ${gb(sys.memAvailableMb)} GB / ${gb(sys.memTotalMb)} GB，进行中 ${sys.activeRuns} 个${suggest ? `，建议不超过 ${suggest} 个` : ''}。` : '');
-    sel.addEventListener('change', async () => {
+    const detail = el('p', 'sheet-muted');
+    sec.append(detail);
+    const describe = () => {
+      info.textContent = `系统上限：${sys.maxRunsCap ? sys.maxRunsCap + ' 个' : '未设'}。进行中 ${sys.activeRuns} 个，满额时普通消息排队，定时任务顺延。`;
+      detail.textContent = `当前建议 ${sys.suggest} 个（主要看${sys.reason === 'cpu' ? ' CPU' : '内存'}）。可用内存 ${gb(sys.memAvailableMb)} / ${gb(sys.memTotalMb)} GB，CPU ${sys.cpuCount} 核`
+        + (sys.load1 == null ? '' : '，1 分钟负载 ' + sys.load1.toFixed(1))
+        + (sys.swapTotalMb ? `，交换空间剩余 ${gb(sys.swapFreeMb)} / ${gb(sys.swapTotalMb)} GB` : '')
+        + `。为系统预留 ${gb(sys.reserveMb)} GB，按每个新增任务 ${sys.perRunMb} MB 和一核粗估，应用前会重新检查。`;
+    };
+    describe();
+    const changed = () => { save.disabled = !sel.value || sel.valueAsNumber === sys.maxRuns; };
+    sel.addEventListener('input', changed);
+    save.addEventListener('click', async () => {
+      if (!sel.reportValidity()) return;
+      const n = sel.valueAsNumber;
+      save.disabled = true;
       sel.disabled = true;
       try {
-        const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: { maxRuns: Number(sel.value) } });
+        sys = await h.api('/api/system');
+        describe();
+        if (n > sys.maxRuns && n > sys.suggest && !await h.confirmAction('提高并发上限？',
+          `当前建议 ${sys.suggest} 个。设为 ${n} 个可能导致卡顿、内存不足或更快耗尽额度。排队消息将自动开始。`, '仍然应用', false)) return;
+        const { prefs } = await h.api('/api/prefs', { method: 'PUT', body: { maxRuns: n } });
+        sys.maxRuns = prefs.maxRuns;
         h.setPrefs?.(prefs);
         h.toast?.(`最多同时 ${prefs.maxRuns} 个回复`);
       } catch (err) {
         if (err.status !== 401) h.toast?.(err.message);
         sel.value = String(sys.maxRuns);
-      } finally { sel.disabled = false; }
+      } finally { sel.disabled = false; changed(); }
     });
   })();
   return sec;

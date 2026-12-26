@@ -98,6 +98,11 @@ export function initContextLimit(h) {
 
   return {
     row: limitRow,
+    async larger(sel) {
+      const data = await load(sel);
+      const current = stopOf(data.stops, sel.contextLimit);
+      return !data.autoCompactOff && current && data.stops.some((s) => s.usable > current.usable);
+    },
     /** A limit chosen before the first message, checked for another model; null when it lacks it. */
     keep: async (limit, sel) => {
       const data = await load(sel).catch(() => null);

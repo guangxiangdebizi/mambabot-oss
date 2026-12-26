@@ -511,5 +511,22 @@ export function renderAttributionTab(data, uiState, { onStateChange, onOpenProje
     renderBoard('按项目归因', data.byProject, { expandableKey: 'projects', clickable: true }),
   );
   wrap.append(boards);
+  if (data.autoCompactions) {
+    const { count, chats, models } = data.autoCompactions;
+    const card = el('div', 'ua-card');
+    card.append(el('h4', 'ua-card-title', `自动压缩 · ${count} 次`));
+    for (const [label, rows] of [['按对话', chats], ['按模型', models]]) {
+      if (!rows.length) continue;
+      const group = el('details', '');
+      group.append(el('summary', '', label + ' · ' + rows.length + ' 项'));
+      for (const item of rows) {
+        const row = el('div', 'ua-rank-top');
+        row.append(el('span', 'ua-rank-lbl', item.label), el('strong', 'ua-rank-primary', item.count + ' 次'));
+        group.append(row);
+      }
+      card.append(group);
+    }
+    wrap.append(card);
+  }
   return wrap;
 }

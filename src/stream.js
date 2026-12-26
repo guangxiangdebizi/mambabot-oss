@@ -114,6 +114,7 @@ export class StreamTranslator {
     this.tailUuid = null;
     this.model = null;
     this.compactIndex = null;
+    this.compactBoundaries = [];
     this.contextWindow = num(initialContextWindow);
     this.lastStepMsgId = null;
     this.lastStepContext = null;
@@ -128,6 +129,7 @@ export class StreamTranslator {
       apiMessageId: this.apiMessageId, textMessageId: this.textMessageId || null,
       streamed: [...this.streamed].slice(-20), toolIndex: [...this.toolIndex],
       sessionId: this.sessionId, tailUuid: this.tailUuid, model: this.model, compactIndex: this.compactIndex,
+      compactBoundaries: this.compactBoundaries,
       contextWindow: this.contextWindow, lastStepMsgId: this.lastStepMsgId, lastStepContext: this.lastStepContext,
       result: r && {
         subtype: r.subtype, is_error: r.is_error, result: String(r.result ?? '').slice(0, 2000),
@@ -249,8 +251,17 @@ export class StreamTranslator {
     }
   }
 
-  /** Manual (/compact) or automatic compaction: one `compact` part per reply. */
+  /** One part per cycle. A long reply may cross several boundaries. */
   onCompact(m) {
+    const boundary = m.subtype === 'compact_boundary';
+    if (boundary && m.uuid) {
+      if (this.compactBoundaries.includes(m.uuid)) return;
+      this.compactBoundaries.push(m.uuid);
+    }
+    if (this.compactIndex !== null && this.msg.parts[this.compactIndex].state !== 'running') {
+      if (!boundary && m.status !== 'compacting') return;
+      this.compactIndex = null;
+    }
     if (m.subtype === 'status' && m.status === 'compacting') {
       if (this.compactIndex === null) this.compactIndex = this.pushPart({ type: 'compact', state: 'running' });
       return;

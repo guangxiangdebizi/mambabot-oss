@@ -193,7 +193,7 @@ export function createChatActions({
     const patchIn = (arr) => {
       if (!Array.isArray(arr)) return false;
       const idx = arr.findIndex((x) => x.id === c.id);
-      if (idx >= 0) { arr[idx] = { ...arr[idx], ...c }; return true; }
+      if (idx >= 0) { arr[idx] = { ...arr[idx], ...c, waiting: c.waiting }; return true; }
       return false;
     };
     const hit = [state.conversations, state.pinnedConvs, ...(state.projectConvs?.values() || [])].map(patchIn).some(Boolean);
@@ -204,8 +204,11 @@ export function createChatActions({
     if (state.conv?.id === c.id) {
       if (c.title && c.title !== state.conv.title) { state.conv.title = c.title; updateChrome(); }
       state.conv.scheduledTask = c.scheduledTask;
+      if (c.compactHintClosed && !state.conv.compactHintClosed) { state.conv.compactHintClosed = true; updateChrome(); }
       // Another tab started or settled a run on this open chat -> catch up seamlessly.
-      if (c.running && !isLive()) reloadCurrent();
+      const waiting = state.conv.waitingSend ? (state.conv.waitingSend.error ? 'failed' : 'queued') : undefined;
+      if (!state.sending && c.waiting !== waiting) reloadCurrent();
+      else if (c.running && !isLive()) reloadCurrent();
       else if (!c.running && isLive()) reloadCurrent();
     }
   }

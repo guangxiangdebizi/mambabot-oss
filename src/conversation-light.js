@@ -9,6 +9,7 @@ export const isLight = (conv) => conv?.[LIGHT] === true;
 
 /** What is left of a reply's part. What the owner added while it ran is their own words: kept. */
 function lightPart(part) {
+  if (part?.type === 'compact') return { type: part.type, state: part.state, trigger: part.trigger };
   if (part?.type === 'followup') return part;
   const { type, name, summary, state } = part || {};
   return {

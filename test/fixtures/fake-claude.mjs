@@ -218,6 +218,13 @@ async function onUser(content) {
     out({ type: 'result', subtype: 'success', is_error: true, result: s, session_id: sessionId, permission_denials: [] });
     return;
   }
+  if (text.startsWith('compact-twice')) {
+    for (const pre_tokens of [366900, 367100]) {
+      out({ type: 'system', subtype: 'status', status: 'compacting', session_id: sessionId });
+      out({ type: 'system', subtype: 'compact_boundary', session_id: sessionId, uuid: randomUUID(),
+        compact_metadata: { trigger: 'auto', pre_tokens, post_tokens: 90000 } });
+    }
+  }
   if (text.startsWith('/compact')) {
     out({ type: 'system', subtype: 'status', status: 'compacting', session_id: sessionId, uuid: randomUUID() });
     out({ type: 'system', subtype: 'status', status: null, compact_result: 'success', session_id: sessionId, uuid: randomUUID() });

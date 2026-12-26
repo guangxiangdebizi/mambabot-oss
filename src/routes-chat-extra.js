@@ -77,6 +77,7 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
       idMap.set(m.id, nid);
       const clone = structuredClone(m);
       clone.id = nid;
+      clone.inherited = true;
       clone.parentId = prevNewId;
       delete clone.clientId;
       if (clone.status === 'running' || clone.status === 'stopping') clone.status = 'stopped';
@@ -162,7 +163,7 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
   /** The chat a message with this id arrived in, or null (public/outbox.js, long after the send). */
   function whereSent(res, clientId) {
     const has = (x) => x.clientId === clientId;
-    const conv = clientId && store.list().find((c) => c.messages.some((m) => has(m) || m.queued?.some(has) || (m.role === 'assistant' && m.parts?.some(has))));
+    const conv = clientId && store.list().find((c) => (c.pendingSend && has(c.pendingSend)) || c.messages.some((m) => has(m) || m.queued?.some(has) || (m.role === 'assistant' && m.parts?.some(has))));
     return sendJson(res, 200, { conversationId: conv?.id || null });
   }
 

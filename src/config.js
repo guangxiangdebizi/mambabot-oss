@@ -102,6 +102,7 @@ export function loadConfig(overrides = {}) {
     // Where the CLI keeps session transcripts (read only, for the session's /cost total).
     claudeProjectsDir: env.AW_CLAUDE_PROJECTS_DIR || join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects'),
     maxRuns: Number(env.AW_MAX_RUNS || 2),
+    maxRunsCap: env.AW_MAX_RUNS_CAP ? Number(env.AW_MAX_RUNS_CAP) : null,
     accountLinks: parseAccountLinks(env.AW_ACCOUNT_LINKS),
     // The owner's Claude accounts on this host, switchable in Settings; empty = the CLI's own.
     claudeAccounts: parseClaudeAccounts(env.AW_CLAUDE_ACCOUNTS, home),

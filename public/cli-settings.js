@@ -56,7 +56,7 @@ const shown = (v) => (v === true ? '开' : v === false ? '关' : v === '' ? '（
 function control(f, save) {
   const set = f.value !== undefined;
   if (f.key === COMPACT) {
-    const opts = [['', '默认'], ['70', '70%'], ['80', '80%'], ['90', '90%']];
+    const opts = [['', '默认'], ['70', '70%'], ['80', '80%'], ['90', '90%'], ['100', '100%']];
     if (set && !opts.some(([v]) => v === String(f.value))) opts.push([String(f.value), `${f.value}%`]);
     return seg(opts, set ? String(f.value) : '', f.label || '压缩时机', (v) => save(v === '' ? null : Number(v)));
   }
@@ -133,6 +133,7 @@ function cliSettingsPage(tool, section, h) {
   const save = (f) => async (value) => {
     try {
       const r = await call(`/api/cli/settings/${tool}`, { method: 'PUT', body: { key: f.key, value } });
+      if ([COMPACT, 'autoCompactEnabled', 'model_auto_compact_token_limit'].includes(f.key)) document.dispatchEvent(new Event('mb-compact-choice'));
       view = r.view;
       if (f.key === DEFAULT_EFFORT) h?.reloadModels?.();
       toast(`${f.label || f.key}：${value === null ? '已恢复默认' : `已设为 ${shown(r.changed.value)}${f.unit || ''}`}，从下一条回复起生效`);
@@ -301,7 +302,7 @@ export function cliInstallSection(section, h) {
 
 let compact = null;
 let loading = null;
-const loadCompact = () => (loading ||= call('/api/cli/settings')
+export const loadCompact = () => (loading ||= call('/api/cli/settings')
   .then((r) => { compact = r.compact || {}; return compact; })
   .finally(() => { loading = null; }));
 // Read before the popover first opens, so it opens at its full height.
@@ -309,7 +310,7 @@ onContextMeterChange((m) => { if (m && !compact) loadCompact().catch(() => {}); 
 
 addContextPopSection((meter) => {
   const tool = toolOf(meter?.provider);
-  if (!tool) return null;
+  if (!tool || meter?.machine) return null;
   const row = el('div', 'ctx-pop-cli');
   row.hidden = true;
   const fill = (all) => {
@@ -317,12 +318,12 @@ addContextPopSection((meter) => {
     if (!info?.supported) { row.hidden = true; return; }
     row.hidden = false;
     const head = el('div', 'ctx-pop-cli-head');
-    head.append(el('span', 'ctx-pop-cli-label', '自动压缩'));
+    head.append(el('span', 'ctx-pop-cli-label', tool === 'codex' ? '回合结束后压缩' : '自动压缩窗口'));
     const more = el('button', 'link-btn cli-link', 'CLI 设置 ›');
     more.type = 'button';
     more.addEventListener('click', () => { closePops(); openSettingsPage(`cli-${tool}`); });
     head.append(more);
-    const opts = [...(info.canOff ? [['off', '关']] : []), ['', '默认'], ['70', '70%'], ['80', '80%'], ['90', '90%']];
+    const opts = [...(info.canOff ? [['off', '关']] : []), ['', '默认'], ...[70, 80, 90, 100].map((p) => [String(p), p + '%'])];
     const cur = info.off ? 'off' : info.value ? String(info.value) : '';
     if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, `${cur}%`]);
     const pick = async (v) => {
@@ -333,15 +334,47 @@ addContextPopSection((meter) => {
           if (info.off) await put('autoCompactEnabled', null);
           await put(COMPACT, v === '' ? null : Number(v));
         }
-        toast(v === 'off' ? `${info.name} 以后不自动压缩` : v === '' ? `${info.name} 按它自己的默认时机压缩` : `以后 ${info.name} 的上下文到 ${v}% 就压缩`);
+        toast(v === 'off' ? `${info.name} 以后不自动压缩` : v === '' ? `${info.name} 按它自己的默认时机压缩` : `${info.name} 已设为 ${v}%，下一轮生效`);
         fill(await loadCompact());
+        document.dispatchEvent(new Event('mb-compact-choice'));
       } catch (err) {
         if (err.status !== 401) toast(err.message);
       }
     };
-    row.replaceChildren(head, seg(opts, cur, '自动压缩时机', pick));
+    const settings = seg(opts, cur, '自动压缩时机', pick);
+    settings.classList.add('compact-stops');
+    const max = meter.maxTokens;
+    if (max) {
+      for (const b of settings.children) {
+        const pct = Number(b.dataset.val);
+        if (!pct) continue;
+        b.append(el('small', '', Math.round(compactSize(tool, max, pct) / 1000) + 'k'));
+      }
+    }
+    const detail = compactThreshold(tool, info, meter);
+    row.replaceChildren(head, settings, el('p', 'ctx-pop-meta', detail + '影响此服务后续回复，推迟可能增加额度消耗。'));
   };
   fill(compact);
   loadCompact().then(fill, () => {});
   return row;
 });
+
+function compactSize(tool, max, pct) {
+  return Math.max(tool === 'claude' ? 100000 : 0, Math.round(max * pct / 100));
+}
+
+export function compactThreshold(tool, info, meter) {
+  if (info.off) return '自动压缩已关闭。';
+  if (tool === 'codex') return info.tokenLimit ? '回合内另设阈值 ' + info.tokenLimit.toLocaleString() + ' tokens。'
+    : '回合内按模型默认阈值压缩，未报告确切数值。';
+  const max = meter.maxTokens;
+  if (!max) return '等待引擎报告上下文窗口。';
+  // Claude Code model-config: native 1M on auto normally uses 400k minus a reserve;
+  // resumed conversations, managed settings and older versions can differ.
+  const native = max === 1000000;
+  const size = info.value ? compactSize(tool, max, info.value) : native ? 400000 : max;
+  const reserve = meter.autocompactBufferTokens || (native ? 33000 : 0);
+  if (!reserve || reserve >= size) return '窗口 ' + size.toLocaleString() + ' tokens，实际压缩前还会预留空间。';
+  return (info.value ? '所选窗口' : native ? '原生 1M 默认通常' : '按预留量估算') +
+    '约在 ' + (size - reserve).toLocaleString() + ' tokens 触发，具体取决于版本和会话。';
+}

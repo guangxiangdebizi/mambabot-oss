@@ -60,6 +60,7 @@ import { MEMORY_API_PATH, MEMORY_EXTERNAL_PATH, createMemoryRoutes } from './rou
 import { NOTIFY_PATH, createNotifyRoutes } from './routes-notify.js';
 import { createFileOpsRoutes } from './routes-fileops.js';
 import { createChatRoutes } from './routes-chat.js';
+import { runAdvice } from './run-advice.js';
 import { createChatExtraRoutes } from './routes-chat-extra.js';
 import { PtySessionManager } from './pty-session.js';
 import { PTY_PATH, createTerminalWsRoutes } from './routes-terminal-ws.js';
@@ -104,13 +105,16 @@ import { STORAGE_PATH, createStorageRoutes } from './routes-storage.js';
 import { UploadCleanup } from './upload-cleanup.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
-const MAX_RUNS_CAP = 6;
 const SLOW_READ_MS = 1000;
 const REMOTE_IMAGE_MODES = ['auto', 'click'];
 // Preferences that open pages show and that can change without them: every page hears of these.
 const SHOWN_PREFS = ['replyLanguage', 'autoTitle', 'voice'];
 
 export async function createApp(cfg = loadConfig(), log = console) {
+  const maxRunsCap = cfg.maxRunsCap ?? null;
+  for (const n of [cfg.maxRuns, maxRunsCap ?? 1]) {
+    if (!Number.isSafeInteger(n) || n < 1) throw new Error('AW_MAX_RUNS 和 AW_MAX_RUNS_CAP 必须是正整数');
+  }
   const damaged = guardStateFiles(cfg.dataDir, `${cfg.dataDir}-snapshots`);
   await sweepTemp(cfg.dataDir);
   const secretPath = await ensureCredentials(cfg.configDir, log);
@@ -133,6 +137,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     model: 'default', effort: null, permissionMode: 'auto', maxRuns: cfg.maxRuns, remoteImages: 'auto',
     ...cleanRawPrefs,
   };
+  if (!Number.isSafeInteger(prefs.maxRuns) || prefs.maxRuns < 1) prefs.maxRuns = cfg.maxRuns;
+  if (maxRunsCap) prefs.maxRuns = Math.min(maxRunsCap, prefs.maxRuns);
   const events = new AppEvents();
   const shownPrefs = () => Object.fromEntries(SHOWN_PREFS.map((k) => [k, prefs[k]]));
   let onLanguage = () => {};
@@ -142,6 +148,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     await writeJsonAtomic(prefsPath, prefs);
     if (JSON.stringify(shownPrefs()) !== before) events.emit('prefs', { prefs: shownPrefs() });
     if (prefs.replyLanguage !== language) onLanguage();
+    if (prefs.maxRuns > runs.activeCount) runs.onCapacity?.();
   };
 
   await prepareClis(cfg, log);
@@ -407,13 +414,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
     contextProbe, limits, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
     foldRuns: () => ui.get().sidebar.groupScheduled,
-    getPrefs: () => prefs, maxRuns, provider: rt.provider, providerName: rt.providerName,
+    getPrefs: () => prefs, maxRuns, maxRunsCap, provider: rt.provider, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime,
     serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,
     sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
     dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
     agentView: (id) => agents.view(id),
   });
+  taskMcp.dispatch = chats.dispatch;
   const agentRoutes = createWebhookAgentRoutes({ agents, store, scheduler, events, log, call: agentCall });
   const translateRoutes = createTranslateRoutes({ translator: new Translator({ cfg, log }), accounts: callAccounts });
   const hearing = new Hearing({ cfg, log, uploads, accounts: callAccounts, runtimeList: rt.runtimeList, choice: () => prefs.voice });
@@ -485,7 +493,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     refreshClaudeAccountsLazy: rt.refreshClaudeAccountsLazy, visibleClaudeAccounts: rt.visibleClaudeAccounts,
     activeAccount: rt.activeAccount, accountById: rt.accountById,
     accountService: rt.accountService, accountServices: rt.accountServices, claudeAccountLabel: rt.claudeAccountLabel,
-    maxRunsCap: MAX_RUNS_CAP, remoteImageModes: REMOTE_IMAGE_MODES,
+    maxRunsCap, remoteImageModes: REMOTE_IMAGE_MODES,
   });
 
   async function api(req, res, url) {
@@ -583,7 +591,9 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/account/reset-credit' && method === 'POST') return accounts.resetCredit(req, res);
     if (path === '/api/commands' && method === 'GET') return accounts.commandsApi(res, url);
     if (path === '/api/system' && method === 'GET') {
-      return sendJson(res, 200, { ...(await hostMemory()), activeRuns: runs.activeCount, maxRuns: maxRuns(), maxRunsCap: MAX_RUNS_CAP });
+      const host = await hostMemory();
+      const activeRuns = runs.activeCount;
+      return sendJson(res, 200, { ...host, ...runAdvice(host, activeRuns), activeRuns, maxRuns: maxRuns(), maxRunsCap });
     }
     if (path.startsWith('/api/tasks')) return panels.tasksApi(req, res, path, method, url.searchParams);
     const fop = path.match(/^\/api\/projects\/([^/]+)\/(fs|search)(?:\/([^/]+))?$/);
@@ -693,11 +703,16 @@ export async function createApp(cfg = loadConfig(), log = console) {
     remoteImages, hostFiles, machines, monitor, linkWatch, side, browser, runs, store, memory, versionService, notifications, clis,
     pty, projectConfig, checkpoints, turnFiles, snapshots, uploadCleanup, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota, planUsage, claudeLogins,
     listen() {
-      return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
+      return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => {
+        runs.onCapacity = chats.queue.wake;
+        chats.queue.wake();
+        resolve(server.address());
+      }));
     },
     async close() {
       work.close();
       scheduler.stop();
+      await chats.queue.close();
       monitor.stop();
       memory.stop();
       versionService.stop();
