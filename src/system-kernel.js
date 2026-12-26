@@ -358,7 +358,7 @@ export const SYSTEM_KERNEL_TOOLS = [
       type: 'object',
       properties: {
         id: { type: 'string', description: '短英文 slug，如 first-principles' },
-        title: { type: 'string', description: '简短中文标题' },
+        title: { type: 'string', description: '简短标题，用你回复所有者的语言' },
         category: { type: 'string', enum: KERNEL_CATEGORIES },
         enabled: { type: 'boolean', description: '是否启用该模块' },
         order: { type: 'number', description: '排序权重（越小越靠前）' },

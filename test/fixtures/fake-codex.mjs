@@ -1,8 +1,10 @@
 import http from 'node:http';
 import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve as fullPath } from 'node:path';
+import { START_MS, change, pathOf, readText, sleep, stepsIn, unifiedDiff } from './fake-files.mjs';
 import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
+import { fakeTitle, isTitlePrompt } from './fake-title.mjs';
 
 const b64url = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
 function fakeAuthRecord({ email, plan = 'team', accountId = '', workspaceName = '' }) {
@@ -77,6 +79,7 @@ if (process.argv.includes('debug') && process.argv.includes('models')) {
 }
 
 let modelContextWindow = 110000; // or the thread's `config.model_context_window`
+let opened = {}; // what the thread was started, resumed or forked with
 
 function readLocalAuth() {
   const home = process.env.CODEX_HOME || '/tmp';
@@ -150,10 +153,45 @@ function finish(text, status = 'completed', error = null) {
     last: { inputTokens: 400, cachedInputTokens: 100, outputTokens: 5, totalTokens: 405 }, modelContextWindow } });
   notify('turn/completed', { threadId, turn: { id: active, status, error } }); active = null;
 }
+const answers = new Map();
+/** File work as Codex reports it: the item starts, the patch goes in without waiting, the item ends. */
+async function fileStep(step, i) {
+  if (step.wait) return sleep(step.wait);
+  const at = { threadId, turnId: active };
+  if (step.run) {
+    const item = { id: `cmd-${active}-${i}`, type: 'commandExecution', command: `/bin/bash -lc '${step.run}'`, cwd: process.cwd(), status: 'inProgress',
+      commandActions: [step.does ? { type: 'unknown', command: step.run } : { type: 'read', command: step.run, name: 'x', path: 'x' }] };
+    if (step.late) change(step);
+    notify('item/started', { ...at, item, startedAtMs: Date.now() });
+    await sleep(START_MS);
+    if (!step.late) change(step);
+    return notify('item/completed', { ...at, item: { ...item, status: 'completed', exitCode: 0 }, completedAtMs: Date.now() });
+  }
+  const path = fullPath(pathOf(step));
+  const before = readText(path);
+  const after = step.write ?? null ? step.text : step.edit ? before.replace(step.from, () => step.to) : null;
+  const made = step.move ? { path, kind: { type: 'update', move_path: fullPath(step.to) }, diff: `@@ -1 +1 @@\n ${before.split('\n')[0]}\n\n\nMoved to: ${fullPath(step.to)}` }
+    : before === null ? { path, kind: { type: 'add' }, diff: after } : after === null ? { path, kind: { type: 'delete' }, diff: before }
+      : { path, kind: { type: 'update', move_path: null }, diff: unifiedDiff(before, after) };
+  const item = { id: `patch-${active}-${i}`, type: 'fileChange', changes: [made], status: 'inProgress' };
+  if (step.late) change(step);
+  notify('item/started', { ...at, item, startedAtMs: Date.now() });
+  if (step.ask) {
+    const id = 8000 + i;
+    const allowed = await new Promise((done) => {
+      answers.set(id, done);
+      send({ id, method: 'item/fileChange/requestApproval', params: { ...at, itemId: item.id, startedAtMs: Date.now() } });
+    });
+    if (allowed.decision !== 'accept') return notify('item/completed', { ...at, item: { ...item, status: 'declined' }, completedAtMs: Date.now() });
+  } else if (!step.late) await sleep(START_MS);
+  if (!step.late) change(step);
+  return notify('item/completed', { ...at, item: { ...item, status: 'completed' }, completedAtMs: Date.now() });
+}
 const input = createInterface({ input: process.stdin });
 input.on('line', line => {
   const message = JSON.parse(line);
   if (!message.method) {
+    if (answers.has(message.id)) { answers.get(message.id)(message.result); answers.delete(message.id); return; }
     const waiting = approvals.get(message.id); if (!waiting) return;
     approvals.delete(message.id);
     if (waiting === 'agents') {
@@ -166,7 +204,10 @@ input.on('line', line => {
     const allow = waiting === 'form' ? message.result?.action === 'accept' : waiting === 'mcp' ? Object.values(message.result.answers)[0]?.answers[0] === 'Accept' : message.result?.decision === 'accept';
     return finish(allow ? 'ALLOWED' : 'DENIED');
   }
-  if (/^thread\/(start|resume|fork)$/.test(message.method)) modelContextWindow = message.params.config?.model_context_window || 110000;
+  if (/^thread\/(start|resume|fork)$/.test(message.method)) {
+    opened = message.params;
+    modelContextWindow = message.params.config?.model_context_window || 110000;
+  }
   switch (message.method) {
     case 'initialize': return reply(message.id, { userAgent: 'codex/0.169.0' });
     case 'initialized': return;
@@ -247,6 +288,11 @@ input.on('line', line => {
           tool: 'tabulate', id: 'invoices-1', status: 'failed', error: { code: 'MCP_SERVER_NOT_FOUND' } } });
         return finish('发票工具不可用，尚未生成表格。');
       }
+      const steps = stepsIn(text);
+      if (steps) {
+        (async () => { for (const [i, step] of steps.entries()) await fileStep(step, i); finish('files done'); })();
+        return;
+      }
       if (text === 'two agents') {
         // Two sub-agents write at the same time as the reply, as Codex 0.179 reports them.
         const main = { threadId, turnId: active, itemId: `msg-${active}` };
@@ -270,6 +316,15 @@ input.on('line', line => {
         send({ id, method: 'item/commandExecution/requestApproval', params: { threadId: 'B', turnId: 't-B', itemId: 'cmd-b', command: 'echo b', cwd: '/tmp' } });
         return;
       }
+      if (isTitlePrompt(text)) {
+        fakeTitle(text, { by: 'codex', args: process.argv.slice(2), thread: opened, effort: message.params.effort || null }).then((answer) => {
+          if (answer.tool) notify('item/started', { threadId, turnId: active, item: { id: `tool-${active}`, type: 'commandExecution', command: 'ls', cwd: '/tmp', status: 'inProgress' } });
+          else if (answer.error) finish('', 'failed', { message: answer.error });
+          else if (answer.text) finish(answer.text);
+        });
+        return;
+      }
+      if (text === 'handoff?') return finish(`system=${opened.developerInstructions}`);
       if (text === 'tier?') return finish(`TIER:${threadServiceTier ?? 'standard'}/${lastTurnServiceTier ?? 'standard'}`);
       if (text === 'steer-slow') {
         notify('item/started', { threadId, turnId: active, item: { id: `tool-${active}`, type: 'commandExecution', command: 'echo working', cwd: '/tmp', status: 'inProgress' } });

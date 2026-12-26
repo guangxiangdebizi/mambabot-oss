@@ -1,25 +1,47 @@
-// Turn-level Workspace Checkpoints & 1-Click Revert:
-// - Git repositories: snapshots the working tree via a temporary GIT_INDEX_FILE into an isolated
-//   ref (`refs/mambabot/turn-<id>`) using `git write-tree` + `git commit-tree` — ZERO pollution of
-//   the user's staging index, HEAD, or commit log!
-// - Non-Git directories: snapshots up to 300 text/small files (< 2 MB each, skipping secrets and
-//   node_modules/.git) into content-addressed blobs under `<dataDir>/checkpoints/<convId>/`.
+// File snapshots of a conversation and the way back:
+// - `git`: in a Git repository every turn starts with the working tree in an isolated ref
+//   (`refs/mambabot/turn-<id>`, through a temporary GIT_INDEX_FILE), which leaves the owner's index,
+//   HEAD and history alone.
+// - `turn`: elsewhere, what the turn's tools changed, with each file as it was before
+//   (turn-files.js), and which files its commands changed without a copy.
+// - `undo`: how files were right before something here put them back, so that it can be taken back.
+// - `fs`: a snapshot made by hand of the first 300 small files of a folder; until 0.43 every turn
+//   outside Git started with one.
+// Contents are kept once, by hash (blob-store.js); `collect` clears out what nothing refers to.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { BlobStore } from './blob-store.js';
+import { missingFolders, putBack, restoreProblem, sameState, stateOf } from './file-restore.js';
 import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
 import { HIDDEN_DIRS, SECRET_FILE } from './hostfiles.js';
 import { sanitizeChildEnv } from './proc.js';
 import { GIT_SAFE, isGitRepo } from './project-git.js';
+import { textDiff } from './text-diff.js';
 
 const execFileAsync = promisify(execFile);
-const MAX_CHECKPOINTS_PER_CONV = 30;
+// Entries kept per chat (AW_CHECKPOINTS). Undoing is for recent work, and every entry keeps its files
+// as they once were: a chat of hundreds of turns would keep hundreds of versions of the same file.
+export const KEEP_ENTRIES = 30;
+// What a snapshot made by hand may hold. It copies before anybody knows what will change, so it stays small.
 const MAX_SNAPSHOT_FILES = 300;
 const MAX_SNAPSHOT_FILE_BYTES = 2 * 1024 * 1024;
-const SKIP_DIRS = new Set([...HIDDEN_DIRS, 'node_modules', '.mambabot-trash', 'dist', 'build', '.next', '__pycache__']);
+const MAX_DIFF = 120000;
+/** Left out when a folder is walked: version control, credentials, and what tools make by themselves. */
+export const SKIP_DIRS = new Set([...HIDDEN_DIRS, 'node_modules', '.mambabot-trash', 'dist', 'build', '.next', '__pycache__']);
+
+const notFound = () => Object.assign(new Error('找不到该轮次的文件快照'), { status: 404 });
+const folderGone = () => Object.assign(new Error('这个文件夹已经不在了'), { status: 409 });
+const tracked = (cp) => cp.kind === 'turn' || cp.kind === 'undo';
+
+/** What happened to a file between two states of it. */
+const changeOf = ({ before, after }) => (!before ? 'created' : !after ? 'deleted' : before.hash === after.hash ? 'mode' : 'changed');
+
+/** The line in which git says what went wrong; warnings may stand before it. */
+const reasonIn = (text) => { const lines = text.trim().split('\n'); return lines.find((l) => /^(error|fatal):/.test(l)) || lines[0]; };
 
 async function git(cwd, args, extraEnv = {}) {
   // Snapshots are taken behind the owner's back, so they do not set off the project's hooks.
@@ -28,26 +50,42 @@ async function git(cwd, args, extraEnv = {}) {
     timeout: 15000,
     maxBuffer: 4 * 1024 * 1024,
     env: sanitizeChildEnv(process.env, { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', ...extraEnv }),
-  });
+  }).catch((err) => { throw new Error(err.killed ? 'git 太久没有回应' : reasonIn(String(err.stderr || err.message))); });
   return res.stdout.trim();
 }
 
 export class CheckpointStore {
-  constructor(dataDir) {
+  /** @param onChange  (convId) → its list of entries is another one now */
+  constructor(dataDir, { keepEntries = KEEP_ENTRIES, onChange = () => {} } = {}) {
+    this.keepEntries = keepEntries;
+    this.onChange = onChange;
     this.root = join(dataDir, 'checkpoints');
     this.blobsDir = join(this.root, 'blobs');
+    this.blobs = new BlobStore(this.blobsDir);
     this.inFlight = new Set();
     this.closed = false;
+    this.last = Promise.resolve();
   }
 
   async flush() {
     this.closed = true;
     await Promise.allSettled([...this.inFlight]);
+    await this.last;
   }
 
   async init() {
     await ensurePrivateDir(this.root);
     await ensurePrivateDir(this.blobsDir);
+  }
+
+  /**
+   * One at a time: whatever adds contents and then the entry that refers to them, and `collect`,
+   * which would otherwise take a content away between the two.
+   */
+  exclusive(fn) {
+    const mine = this.last.then(fn);
+    this.last = mine.catch(() => {});
+    return mine;
   }
 
   indexPath(convId) {
@@ -62,10 +100,37 @@ export class CheckpointStore {
 
   async saveList(convId, items) {
     await ensurePrivateDir(this.root);
-    await writeJsonAtomic(this.indexPath(convId), { items: items.slice(-MAX_CHECKPOINTS_PER_CONV) });
+    await writeJsonAtomic(this.indexPath(convId), { items: items.slice(-this.keepEntries) });
   }
 
-  /** Creates a non-polluting workspace snapshot tied to a conversation turn (`msgId`). */
+  /** Adds an entry, in place of one of the same id. Inside `exclusive`, with the contents it refers to. */
+  async append(convId, entry) {
+    await this.saveList(convId, [...(await this.list(convId)).filter((x) => x.msgId !== entry.msgId), entry]);
+    this.onChange(convId);
+  }
+
+  async find(convId, msgId) {
+    const cp = (await this.list(convId)).find((x) => x.msgId === msgId);
+    if (!cp) throw notFound();
+    return cp;
+  }
+
+  /** The entries for the page: what each is and which files it is about, without their contents. */
+  async overview(convId) {
+    return (await this.list(convId)).map((cp) => {
+      if (!tracked(cp)) return { ...cp, files: undefined };
+      const { touched, ...rest } = cp;
+      return {
+        ...rest, files: Object.entries(cp.files).map(([path, f]) => ({ path, change: changeOf(f), ...(f.base ? { base: f.base } : {}) })),
+        ...(touched ? { touched: { count: touched.count, shared: Boolean(touched.shared), unfinished: Boolean(touched.unfinished) } } : {}),
+      };
+    });
+  }
+
+  /**
+   * Creates a non-polluting workspace snapshot tied to a conversation turn (`msgId`). Null when the
+   * folder is not there; rejects with the reason when Git cannot take one.
+   */
   async capture({ convId, msgId, cwd, label = '' }) {
     if (this.closed || !convId || !msgId || !cwd) return null;
     const p = this._capture({ convId, msgId, cwd, label });
@@ -85,12 +150,14 @@ export class CheckpointStore {
     if (gitMode) {
       rec = await this.captureGit({ convId, msgId, cwd, label });
     } else {
-      rec = await this.captureFs({ convId, msgId, cwd, label });
+      rec = await this.exclusive(async () => {
+        const made = await this.captureFs({ convId, msgId, cwd, label });
+        if (!this.closed) await this.append(convId, made);
+        return made;
+      });
     }
     if (!rec || this.closed) return null;
-    const list = (await this.list(convId)).filter((x) => x.msgId !== msgId);
-    list.push(rec);
-    await this.saveList(convId, list);
+    if (gitMode) await this.exclusive(() => this.append(convId, rec));
     return rec;
   }
 
@@ -114,8 +181,6 @@ export class CheckpointStore {
         msgId, convId, cwd, kind: 'git', ref: refName, commit, tree,
         label: String(label || '').slice(0, 80), createdAt: new Date().toISOString(),
       };
-    } catch {
-      return null;
     } finally {
       await rm(tmp, { recursive: true, force: true }).catch(() => {});
     }
@@ -143,10 +208,7 @@ export class CheckpointStore {
           if (!st || st.size > MAX_SNAPSHOT_FILE_BYTES) continue;
           const buf = await readFile(full).catch(() => null);
           if (!buf) continue;
-          const hash = createHash('sha256').update(buf).digest('hex');
-          const blob = join(this.blobsDir, hash);
-          await stat(blob).catch(() => writeFile(blob, buf, { mode: 0o600 }));
-          files[relative(cwd, full).replace(/\\/g, '/')] = hash;
+          files[relative(cwd, full).replace(/\\/g, '/')] = (await this.blobs.put(buf)).hash;
           count += 1;
         }
       }
@@ -158,10 +220,29 @@ export class CheckpointStore {
     };
   }
 
-  /** Shows what changed in the workspace since checkpoint `msgId`. */
-  async diff(convId, msgId) {
-    const cp = (await this.list(convId)).find((x) => x.msgId === msgId);
-    if (!cp) throw Object.assign(new Error('找不到该轮次的文件快照'), { status: 404 });
+  /**
+   * One entry with how its files are now: `now` is 'same' (as the turn left them), 'before' (as they
+   * were before it: nothing to put back), 'since' (changed again) or 'other' (no file any more).
+   */
+  async detail(convId, msgId) {
+    const cp = await this.find(convId, msgId);
+    if (!tracked(cp)) return { ...cp, files: undefined };
+    const root = await realpath(cp.cwd).catch(() => cp.cwd);
+    const files = [];
+    for (const [path, f] of Object.entries(cp.files)) {
+      const now = await stateOf(resolve(root, path), f.after).catch(() => ({ other: true }));
+      files.push({
+        path, change: changeOf(f), ...(f.base ? { base: f.base } : {}), size: (f.after || f.before).size,
+        now: now?.other ? 'other' : sameState(now, f.before) ? 'before' : sameState(now, f.after) ? 'same' : 'since',
+      });
+    }
+    const list = cp.touched?.list && await this.blobs.read(cp.touched.list).then((data) => JSON.parse(data), () => []);
+    return { ...cp, files, ...(cp.touched ? { touched: { ...cp.touched, list } } : {}) };
+  }
+
+  /** What changed since checkpoint `msgId`; for a tracked turn what it did to the file `path`. */
+  async diff(convId, msgId, path = null) {
+    const cp = await this.find(convId, msgId);
     if (cp.kind === 'git') {
       const tmp = await mkdtemp(join(tmpdir(), 'mb-diff-'));
       try {
@@ -169,11 +250,12 @@ export class CheckpointStore {
         await git(cp.cwd, ['add', '-A'], env);
         const curTree = await git(cp.cwd, ['write-tree'], env);
         const diffText = await git(cp.cwd, ['diff', '--no-color', cp.tree, curTree], env);
-        return { checkpoint: cp, diff: diffText.slice(0, 120000), truncated: diffText.length > 120000 };
+        return { checkpoint: cp, diff: diffText.slice(0, MAX_DIFF), truncated: diffText.length > MAX_DIFF };
       } finally {
         await rm(tmp, { recursive: true, force: true }).catch(() => {});
       }
     }
+    if (tracked(cp)) return this.fileDiff(cp, path);
     const changed = [];
     for (const [rel, hash] of Object.entries(cp.files || {})) {
       const cur = await readFile(join(cp.cwd, rel)).catch(() => null);
@@ -183,25 +265,100 @@ export class CheckpointStore {
     return { checkpoint: cp, diff: changed.join('\n') || '（工作区文件与该快照一致）', truncated: false };
   }
 
-  /** Reverts the workspace back to checkpoint `msgId` after saving a safety pre-revert snapshot. */
+  async fileDiff(cp, path) {
+    const f = path && Object.hasOwn(cp.files, path) ? cp.files[path] : null;
+    if (!f) throw Object.assign(new Error('这一轮没有改过这个文件'), { status: 404 });
+    const file = resolve(await realpath(cp.cwd).catch(() => cp.cwd), path);
+    let after = null;
+    let since = false;
+    if (f.after) {
+      // How the turn left it is the file itself, or what a later turn found there; else what it is by now.
+      const now = await stateOf(file, f.after).catch(() => null);
+      after = file;
+      if (now?.hash !== f.after.hash) {
+        if (await this.blobs.has(f.after.hash)) after = this.blobs.path(f.after.hash);
+        else { since = true; if (!now?.hash) after = null; }
+      }
+    }
+    const { text = '', truncated = false, binary = false } = await textDiff(f.before && this.blobs.path(f.before.hash), after);
+    return {
+      path, change: changeOf(f), diff: text, truncated, binary, since,
+      sizes: [f.before?.size ?? null, f.after?.size ?? null], modes: [f.before?.mode ?? null, f.after?.mode ?? null],
+    };
+  }
+
+  /**
+   * Puts the files back as they were at checkpoint `msgId`. How they are now is kept first, as an
+   * entry of its own, so that this can be taken back as well.
+   */
   async revert(convId, msgId) {
-    const cp = (await this.list(convId)).find((x) => x.msgId === msgId);
-    if (!cp) throw Object.assign(new Error('找不到该轮次的文件快照'), { status: 404 });
-    // Safety net before reverting so the revert itself is reversible.
-    await this.capture({ convId, msgId: `pre-revert-${Date.now()}`, cwd: cp.cwd, label: `回滚前自动备份 (${cp.msgId.slice(0, 8)})` });
+    const cp = await this.find(convId, msgId);
     if (cp.kind === 'git') {
+      const kept = await this.capture({ convId, msgId: `pre-revert-${Date.now()}`, cwd: cp.cwd, label: `回滚前自动备份 (${cp.msgId.slice(0, 8)})` })
+        .catch((err) => { throw new Error(`现在的样子没能先留一份，所以没有回滚：${err.message}`); });
+      if (!kept) throw folderGone();
       await git(cp.cwd, ['read-tree', '--reset', '-u', cp.tree]);
       return { ok: true, restored: cp.msgId, kind: 'git' };
     }
-    let restoredFiles = 0;
-    for (const [rel, hash] of Object.entries(cp.files || {})) {
-      const buf = await readFile(join(this.blobsDir, hash)).catch(() => null);
-      if (!buf) continue;
-      const target = join(cp.cwd, rel);
-      await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, buf);
-      restoredFiles += 1;
+    const wanted = Object.entries(cp.files || {})
+      .map(([path, f]) => (tracked(cp) ? { path, want: f.before, dirs: f.dirs } : { path, want: { hash: f } }));
+    return this.exclusive(() => this.restore(cp, wanted));
+  }
+
+  async restore(cp, wanted) {
+    const root = await realpath(cp.cwd).catch(() => { throw folderGone(); });
+    const failed = [];
+    const plan = [];
+    for (const { path, want, dirs } of wanted) {
+      const file = resolve(root, path);
+      try {
+        const now = await stateOf(file);
+        if (now?.other) throw Object.assign(new Error('not a file'), { code: 'OTHER' });
+        if (sameState(now, want)) continue;
+        if (want && !(await this.blobs.has(want.hash))) throw Object.assign(new Error('no copy'), { code: 'ENOENT' });
+        plan.push({ path, file, now, want, dirs, makes: now ? 0 : await missingFolders(file) });
+      } catch (err) { failed.push({ path, why: restoreProblem(err) }); }
     }
-    return { ok: true, restored: cp.msgId, kind: 'fs', restoredFiles, partial: Boolean(cp.partial) };
+    let undo = null;
+    if (plan.length) {
+      undo = {
+        msgId: `undo-${Date.now().toString(36)}-${cp.msgId.slice(0, 8)}`, convId: cp.convId, cwd: cp.cwd, kind: 'undo',
+        of: { msgId: cp.msgId, kind: cp.kind, label: cp.label, createdAt: cp.createdAt }, label: cp.label, createdAt: new Date().toISOString(), files: {},
+        ...(cp.kind === 'undo' && !cp.redo ? { redo: true } : {}), // taking back an undo does the changes again
+      };
+      for (const { path, file, now, want, makes } of plan) {
+        if (now) Object.assign(now, await this.blobs.add(file)); // what is really kept, had it changed just now
+        undo.files[path] = { before: now, after: want, ...(makes ? { dirs: makes } : {}) };
+      }
+      await this.append(cp.convId, undo);
+    }
+    const done = { restoredFiles: 0, trashed: 0 };
+    for (const { path, file, want, dirs } of plan) {
+      try {
+        await putBack({ path: file, want, dirs }, { root, blobs: this.blobs });
+        done[want ? 'restoredFiles' : 'trashed'] += 1;
+      } catch (err) { failed.push({ path, why: restoreProblem(err) }); }
+    }
+    if (undo) this.onChange(cp.convId); // now the files are as the entry says
+    return { ok: true, restored: cp.msgId, kind: cp.kind, ...done, failed, undoId: undo?.msgId || null, partial: Boolean(cp.partial) };
+  }
+
+  /**
+   * Once a day: drops the entries of chats that are gone (`exists(convId)` tells) and every content
+   * whose hash is in no index. It goes by the text of the files, so one of an older format, or a
+   * damaged one that was set aside, still protects what it names. One that cannot be read stops it.
+   */
+  collect(exists) {
+    return this.exclusive(async () => {
+      const wanted = new Set();
+      for (const e of await readdir(this.root, { withFileTypes: true }).catch(() => [])) {
+        const at = e.isFile() ? e.name.indexOf('.json') : -1;
+        if (at < 0) continue;
+        const path = join(this.root, e.name);
+        if (!exists(e.name.slice(0, at))) await unlink(path);
+        else for (const hash of (await readFile(path, 'latin1')).match(/[0-9a-f]{64}/g) || []) wanted.add(hash);
+      }
+      return this.blobs.sweep(wanted);
+    });
   }
 }

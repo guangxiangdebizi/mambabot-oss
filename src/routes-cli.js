@@ -23,7 +23,10 @@ export async function createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskM
   };
   const settings = await new CliSettings({
     cfg, log,
-    hints: { 'codex:model_reasoning_effort': codexEfforts, 'agy:@defaultEffort': agyEfforts },
+    hints: {
+      'codex:model_reasoning_effort': codexEfforts, 'agy:@defaultEffort': agyEfforts,
+      'claude:language': () => ({ description: '用什么语言回复请在「AI 服务与记忆 › 回复语言」里设置，对所有 AI 都生效。这一项是 Claude Code 自己的，两处不一致时说明会互相矛盾。' }),
+    },
   }).load();
   catalog.agyDefaultEffort = () => settings.agyDefaultEffort();
   settings.onChange = (tool) => { if (tool === 'agy') events?.emit('models', { tool }); };

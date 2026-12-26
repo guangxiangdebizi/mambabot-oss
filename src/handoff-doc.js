@@ -144,6 +144,11 @@ export class HandoffDocStore {
     });
   }
 
+  /** Where handoff documents lie on this server, in every project and outside of them. */
+  localDirs(projects) {
+    return [DEFAULT_ROOT, ...projects.list().filter((p) => !p.remote).map((p) => p.id)].map((key) => join(projects.rootDir(key), this.config.dir));
+  }
+
   /**
    * Safely lists recent Markdown handoff docs under the local workspace's configured directory.
    * Returns an empty list if the folder does not exist yet; never triggers remote SFTP traffic.

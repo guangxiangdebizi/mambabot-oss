@@ -5,6 +5,7 @@ export const PROVIDER_LABELS = {
   claude: 'Claude',
   codex: 'Codex',
   gemini: 'Antigravity',
+  webhook: '外部智能体',
 };
 
 export function providerLabel(key) {

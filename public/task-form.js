@@ -7,13 +7,15 @@ import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
 import { drillGroup, drillRow } from './drilldown.js';
 import { scopeName, scopeSelect, wallTime, zoneSuffix } from './task-scope.js';
+import { runState } from './task-status.js';
+import { isAgentId, runtimeIdOf } from './runtime-id.js';
 
 export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra', persistent: '持续' };
 const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['once', '单次'], ['cron', '自定义'], ['after', '接力'], ['webhook', '外部']];
 const DAYS = [['1', '一'], ['2', '二'], ['3', '三'], ['4', '四'], ['5', '五'], ['6', '六'], ['0', '日']];
-export const STATUS_TEXT = { running: '运行中', done: '成功', ok: '成功', failed: '失败', error: '失败', timeout: '超时', stopped: '已停止', interrupted: '中断' };
 export const PERM_OPTS = [['inherit', '继承全局权限'], ['auto', '自动判断'], ['acceptEdits', '自动改文件'], ['manual', '逐条确认'], ['bypassPermissions', '完全放行']];
-const NOTIFY_OPTS = [['on_error', '仅失败/超时推送'], ['always', '每次完成都推送'], ['never', '不推送']];
+const NOTIFY_OPTS = [['on_error', '失败、超时或需要你处理时通知'], ['always', '每次执行完都通知'], ['never', '不通知']];
+const TRIGGER_TEXT = { after: '接力', webhook: '外部', manual: '手动', cron: '定时', rerun: '补跑' };
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -43,7 +45,7 @@ export function whenInZone(iso, tz) {
   return `${a.m}月${a.d}日 ${a.t}`;
 }
 
-export const taskRuntime = (t) => (t?.provider ? (t.machine ? `${t.provider}@${t.machine}` : t.provider === 'claude' && t.account ? `claude:${t.account}` : t.provider) : null);
+export const taskRuntime = runtimeIdOf;
 
 function findModel(h, value, rt = null) {
   const r = rt ? h.runtimes().find((x) => x.id === rt) : null;
@@ -61,6 +63,7 @@ function findModel(h, value, rt = null) {
 
 export function selText(h, model, effort, rt = null) {
   const r = rt ? h.runtimes().find((x) => x.id === rt) : null;
+  if (isAgentId(rt)) return r?.name || '外部智能体已移除，请编辑任务重新选择';
   const def = r ? r.defaultModel : h.prefs();
   const m = findModel(h, model || def?.model || 'default', rt);
   const name = m?.displayName || model || def?.model || 'default';
@@ -81,9 +84,19 @@ function btn(text, cls, onClick, iconName) {
   return b;
 }
 
+/** What the last run left for the owner; opens the chat it was said in. */
+function noteButton(text, onClick) {
+  const b = el('button', 'task-note');
+  b.type = 'button';
+  b.append(el('span', '', text), icon('chevron-right', 15));
+  b.addEventListener('click', onClick);
+  return b;
+}
+
 /* ---------------- L3 Task Detail View ---------------- */
 
-export function buildTaskDetail(t, { h, timezone, onEdit, onHook, onRun, onToggle, onDelete, onCloseDialog }) {
+/** @param known  { runs } the history as shown last, so that a refresh does not empty it first */
+export function buildTaskDetail(t, { h, timezone, known = {}, onEdit, onHook, onRun, onToggle, onSkipRerun, onDelete, onCloseDialog }) {
   const wrap = el('div', 'dd-detail');
 
   // 1. Prompt & status summary card
@@ -99,7 +112,16 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onHook, onRun, onToggl
     ...(t.enabled && t.nextRunAt ? [el('span', '', `下次：${whenInZone(t.nextRunAt, timezone)}${zoneSuffix(timezone)}`)] : []),
     ...(t.createdBy === 'claude' ? [el('span', '', '助理创建')] : []),
   );
-  card.append(head, schedLine, el('p', 'dd-detail-body', t.prompt || ''));
+  card.append(head, schedLine);
+  if (t.lastOutcome === 'needs_owner') {
+    card.append(noteButton(`需要你处理：${t.lastSummary}`, () => { closeDialogStack(onCloseDialog()); h.openConversation(t.lastConversationId); }));
+  }
+  if (t.rerun) {
+    const wait = el('div', 'task-wait');
+    wait.append(el('span', '', `${t.rerun.text}${zoneSuffix(timezone)}`), btn('不用再跑', 'btn btn-ghost btn-sm', () => onSkipRerun(t)));
+    card.append(wait);
+  }
+  card.append(el('p', 'dd-detail-body', t.prompt || ''));
 
   const acts = el('div', 'dd-detail-acts');
   acts.append(
@@ -121,57 +143,65 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onHook, onRun, onToggl
   const cfgCard = el('div', 'dd-detail-card');
   cfgCard.append(el('h4', 'dd-group-title', '执行配置'));
   const dl = el('dl', 'kv');
-  dl.append(el('dt', '', '模型与引擎'), el('dd', '', selText(h, t.model, t.effort, taskRuntime(t))));
+  const outside = isAgentId(taskRuntime(t)); // it has its own ways there: no permission, no limits of ours to speak of
+  dl.append(el('dt', '', outside ? '交给' : '模型与引擎'), el('dd', '', selText(h, t.model, t.effort, taskRuntime(t))));
   if (t.fallback) dl.append(el('dt', '', '额度用完时改用'), el('dd', '', selText(h, t.fallback.model, t.fallback.effort, t.fallback.runtime)));
   dl.append(el('dt', '', '目标对话'), el('dd', '', t.target === 'same' ? '写入同一个对话' : '每次新建对话'));
   dl.append(el('dt', '', '任务归属'), el('dd', '', scopeName(t.projectId, h.projects())));
-  dl.append(el('dt', '', '执行权限'), el('dd', '', PERM_OPTS.find(([k]) => k === (t.permissionMode || 'inherit'))?.[1] || t.permissionMode));
+  if (!outside) dl.append(el('dt', '', '执行权限'), el('dd', '', PERM_OPTS.find(([k]) => k === (t.permissionMode || 'inherit'))?.[1] || t.permissionMode));
+  dl.append(el('dt', '', '通知'), el('dd', '', NOTIFY_OPTS.find(([k]) => k === (t.notifyMode || 'on_error'))?.[1] || t.notifyMode));
   const next = h.tasks().filter(x => x.afterTaskId === t.id).map(x => x.name + (x.enabled ? '' : '（停用）'));
   if (next.length) dl.append(el('dt', '', '成功后接力'), el('dd', '', next.join('、')));
   if (t.dynamicPrompt) dl.append(el('dt', '', '动态指令'), el('dd', '', '已开启'));
   if (t.webhookHost) dl.append(el('dt', '', '结果发送至'), el('dd', '', t.webhookHost));
   const hardSec = t.timeoutSec ?? 3600;
   const stallSec = t.stallTimeoutSec ?? 600;
-  dl.append(el('dt', '', '超时策略'), el('dd', '', `最长 ${hardSec} 秒 · ${stallSec > 0 ? `无响应 ${stallSec} 秒终止` : '已关闭无响应终止'}`));
-  if (t.stats?.total) {
-    const rate = Math.round((t.stats.done / t.stats.total) * 100);
-    dl.append(el('dt', '', '历史统计'), el('dd', '', `近 ${t.stats.total} 次 · 成功率 ${rate}%`));
+  if (!outside) dl.append(el('dt', '', '超时策略'), el('dd', '', `最长 ${hardSec} 秒 · ${stallSec > 0 ? `无响应 ${stallSec} 秒终止` : '已关闭无响应终止'}`));
+  if (t.stats?.total || t.stats?.open) {
+    const { total, done, open = 0 } = t.stats;
+    dl.append(el('dt', '', '历史统计'), el('dd', '', [
+      total && `近 ${total} 次 · 成功率 ${Math.round((done / total) * 100)}%`, open && `${total ? '另有 ' : ''}${open} 次不知道结果`,
+    ].filter(Boolean).join('，')));
   }
   cfgCard.append(dl);
   wrap.append(cfgCard);
 
   // 3. Auto-loaded Run History
-  const runsHost = el('div', 'dd-group');
-  runsHost.append(el('h4', 'dd-group-title', '执行历史'), el('p', 'sheet-muted', '正在读取执行记录…'));
-  wrap.append(runsHost);
+  const history = el('div', 'dd-group');
+  wrap.append(history);
+  const says = (text) => history.replaceChildren(el('h4', 'dd-group-title', '执行历史'), el('p', 'sheet-muted', text));
+  const showRuns = (runs) => {
+    if (!runs.length) { says('还没有运行记录。'); return; }
+    const rows = runs.slice(0, 12).map((r) => {
+      const dur = r.durationMs ? `${Math.round(r.durationMs / 1000)}s` : '—';
+      const cost = r.costUsd ? ` · $${r.costUsd.toFixed(3)}` : '';
+      const { badge, tone } = runState(r);
+      const waiting = r.status === 'submitted' && (r.nextIds?.length || r.hookVersion) ? ' · 没有拿到结果，所以没有接力，也没有发送结果' : '';
+      const row = drillRow({
+        title: `${whenInZone(r.startedAt, timezone)}${zoneSuffix(timezone)}`,
+        subtitle: `${TRIGGER_TEXT[r.trigger] || ''} · ${dur}${cost}${r.delivery ? ' · Webhook ' + r.delivery : ''}${r.error ? ` · ${r.error}` : ''}${waiting}`,
+        badge,
+        badgeTone: tone,
+        chevron: Boolean(r.conversationId),
+        onClick: r.conversationId ? () => { closeDialogStack(onCloseDialog()); h.openConversation(r.conversationId); } : null,
+      });
+      const said = [r.summary, r.note && `${r.note}${zoneSuffix(timezone)}`].filter(Boolean);
+      row.querySelector('.dd-row-body').append(...said.map((line) => el('span', 'task-said', line)));
+      return row;
+    });
+    history.replaceChildren(drillGroup(`执行历史（近 ${rows.length} 次）`, rows));
+  };
+  if (known.runs) showRuns(known.runs);
+  else says('正在读取执行记录…');
 
   let alive = true;
-  (async () => {
-    try {
-      const { runs } = await h.api(`/api/tasks/${t.id}/runs`);
-      if (!alive) return;
-      if (!runs?.length) {
-        runsHost.replaceChildren(el('h4', 'dd-group-title', '执行历史'), el('p', 'sheet-muted', '还没有运行记录。'));
-        return;
-      }
-      const rows = runs.slice(0, 12).map((r) => {
-        const dur = r.durationMs ? `${Math.round(r.durationMs / 1000)}s` : '—';
-        const cost = r.costUsd ? ` · $${r.costUsd.toFixed(3)}` : '';
-        const tone = ['failed', 'error', 'timeout', 'interrupted'].includes(r.status) ? 'danger' : r.status === 'running' ? 'warn' : 'ok';
-        return drillRow({
-          title: `${whenInZone(r.startedAt, timezone)}${zoneSuffix(timezone)}`,
-          subtitle: `${({ after: '接力', webhook: '外部', manual: '手动', cron: '定时' })[r.trigger] || ''} · ${dur}${cost}${r.delivery ? ' · Webhook ' + r.delivery : ''}${r.error ? ` · ${r.error}` : ''}`,
-          badge: STATUS_TEXT[r.status] || r.status,
-          badgeTone: tone,
-          chevron: Boolean(r.conversationId),
-          onClick: r.conversationId ? () => { closeDialogStack(onCloseDialog()); h.openConversation(r.conversationId); } : null,
-        });
-      });
-      runsHost.replaceChildren(drillGroup(`执行历史（近 ${runs.length} 次）`, rows));
-    } catch (err) {
-      if (alive && err.status !== 401) runsHost.replaceChildren(el('p', 'sheet-error', err.message));
-    }
-  })();
+  h.api(`/api/tasks/${t.id}/runs`).then(({ runs = [] }) => {
+    if (!alive || JSON.stringify(runs) === JSON.stringify(known.runs)) return;
+    known.runs = runs;
+    showRuns(runs);
+  }).catch((err) => {
+    if (alive && err.status !== 401) history.replaceChildren(el('p', 'sheet-error', err.message));
+  });
 
   wrap._cleanup = () => { alive = false; };
   return wrap;
@@ -256,8 +286,9 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     clearTimeout(previewTimer);
     if (isEvent()) {
       preview.className = 'sched-preview';
+      const up = s.mode === 'after' && h.tasks().find((x) => x.id === parent.value);
       preview.textContent = s.mode === 'webhook' ? '保存后在任务详情的 n8n / Webhook 中生成密钥。仅外部或手动触发。'
-        : '上游成功后立即执行。开启动态指令，用 {{upstream.output}} 接收结果。';
+        : `上游成功后立即执行。开启动态指令，用 {{upstream.output}} 接收结果。${isAgentId(taskRuntime(up)) ? '上游交给外部智能体：它直接返回结果才会接力，只显示已提交时不会。' : ''}`;
       return;
     }
     if (s.mode === 'once') {
@@ -360,8 +391,10 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   for (const r of runtimes) runtime.append(Object.assign(el('option', '', r.available ? r.name : `${r.name}（不可用）`), { value: r.id }));
   const boundRuntime = taskRuntime(t);
   const missing = boundRuntime && !runtimeOf(boundRuntime);
-  if (missing) runtime.add(new Option(`${boundRuntime}（未接入，保留原设置）`, boundRuntime));
-  runtime.value = boundRuntime || h.currentRuntime()?.id || h.defaultRuntime() || runtimes[0]?.id || '';
+  if (missing) runtime.add(new Option(isAgentId(boundRuntime) ? '外部智能体（已移除，请重新选择）' : `${boundRuntime}（未接入，保留原设置）`, boundRuntime));
+  // A new task goes to an agent on another platform only when it is picked here.
+  const here = h.currentRuntime();
+  runtime.value = boundRuntime || (!here?.agent && here?.id) || h.defaultRuntime() || runtimes[0]?.id || '';
   const model = el('select');
   const effort = el('select');
   const defOf = () => runtimeOf(runtime.value)?.defaultModel || h.prefs();
@@ -393,6 +426,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     if (model.disabled) effort.disabled = true;
   };
   syncBinding();
+  parent.addEventListener('change', () => updatePreview());
   runtime.addEventListener('change', () => { changedModel = true; fillModels(model.value); fillEffort(effort.value); syncBinding(); });
   model.addEventListener('change', () => { changedModel = true; fillEffort(effort.value); });
   effort.addEventListener('change', () => { changedModel = true; });
@@ -432,6 +466,21 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   stallIn.type = 'number'; stallIn.min = '0'; stallIn.max = '3600'; stallIn.value = String(t?.stallTimeoutSec ?? 600);
   stallIn.placeholder = '0 表示不检测无响应';
 
+  // Fields that mean something only to an AI that works here.
+  const own = [field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'), field('权限模式', permSel, 'task-perm'),
+    field('最长运行上限（秒）', timeoutIn, 'task-timeout'), field('无响应超时（秒，0 为关闭）', stallIn, 'task-stall-timeout')];
+  const agentNote = el('p', 'sheet-muted');
+  const syncAgent = () => {
+    const agent = isAgentId(runtime.value);
+    for (const f of own) f.hidden = agent;
+    agentNote.hidden = !agent;
+    const { name = '', agent: at } = runtimeOf(runtime.value) || {};
+    agentNote.textContent = at ? `到点直接把指令的文字发给「${name}」（${at.host}），不再询问。它没有返回结果时，这次记为已提交，接力任务不会启动。`
+      : '原来的外部智能体已移除，不会自动换成别的服务。重新选一个再保存，不然到点会执行失败。';
+  };
+  runtime.addEventListener('change', syncAgent);
+  syncAgent();
+
   const target = el('fieldset', 'radios');
   target.append(el('legend', 'field-label', '结果发到'));
   for (const [v, l] of [['new', '每次新建对话'], ['same', '写入同一个对话']]) {
@@ -454,12 +503,10 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
 
   form.append(
     field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), dynamic.wrap, sched,
-    ...(runtimes.length > 1 || missing ? [field('AI 服务与账号', runtime, 'task-runtime')] : []),
-    field('模型', model, 'task-model'), field('推理强度', effort, 'task-effort'), fallback.wrap,
+    ...(runtimes.length > 1 || missing ? [field('AI 服务与账号', runtime, 'task-runtime')] : []), agentNote,
+    own[0], own[1], fallback.wrap,
     field('任务归属', projSel, 'task-project'),
-    field('权限模式', permSel, 'task-perm'),
-    field('最长运行上限（秒）', timeoutIn, 'task-timeout'),
-    field('无响应超时（秒，0 为关闭）', stallIn, 'task-stall-timeout'),
+    own[2], own[3], own[4],
     field('通知策略', notifySel, 'task-notify'),
     target, enabledLab, err, actions,
   );

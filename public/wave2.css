@@ -35,7 +35,18 @@
 .git-diff-pre { max-height: 340px; }
 .git-log summary { cursor: pointer; font-size: 13px; color: var(--text-2); }
 .git-log-list { list-style: none; padding: 6px 0 0; margin: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12px; min-width: 0; }
-.cp-info { display: flex; flex-direction: column; min-width: 0; font-size: 13px; }
+.cp-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cp-bar .btn { flex: none; }
+.cp-note { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-2); overflow-wrap: anywhere; }
+.cp-path .dd-row-title { font-size: 14px; }
+.cp-file-path { font-family: var(--mono); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.cp-more, .diff-more { display: block; width: 100%; min-height: 44px; border: 0; background: transparent; color: var(--accent); font: 500 13px var(--font); cursor: pointer; }
+.cp-more:hover, .diff-more:hover { background: var(--hover); }
+/* Read as a page, not as a window in one: the sheet scrolls, and long lines wrap under themselves. */
+.cp-diff .diff-body { max-height: none; }
+.cp-diff .diff-line { display: block; padding-left: 26px; text-indent: -16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cp-since { min-width: 0; }
+@media (pointer: coarse) { .git-top .btn, .cp-bar .btn, #git-body .dd-detail-acts .btn { min-height: 44px; } }
 
 /* --- Project Settings --- */
 .pc-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }

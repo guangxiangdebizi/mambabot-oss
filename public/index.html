@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="/context-meter.css">
   <link rel="stylesheet" href="/drilldown.css">
   <link rel="stylesheet" href="/failover.css">
+  <link rel="stylesheet" href="/agents.css">
   <link rel="stylesheet" href="/composer-aids.css">
   <link rel="stylesheet" href="/translate.css">
   <link rel="stylesheet" href="/project-browser.css">
@@ -34,6 +35,7 @@
   <link rel="stylesheet" href="/handoff-doc.css">
   <link rel="stylesheet" href="/takeover.css">
   <link rel="stylesheet" href="/team.css">
+  <link rel="stylesheet" href="/storage.css">
   <!-- Every module app.js imports, fetched at once instead of one import level at a time. -->
   <link rel="modulepreload" href="/icons.js">
   <link rel="modulepreload" href="/dom.js">
@@ -111,6 +113,10 @@
   <link rel="modulepreload" href="/term-pty.js">
   <link rel="modulepreload" href="/project-settings.js">
   <link rel="modulepreload" href="/git-panel.js">
+  <link rel="modulepreload" href="/file-snapshots.js">
+  <link rel="modulepreload" href="/diff-text.js">
+  <link rel="modulepreload" href="/attachment-view.js">
+  <link rel="modulepreload" href="/storage.js">
   <link rel="modulepreload" href="/carry-note.js">
   <link rel="modulepreload" href="/snippets.js">
   <link rel="modulepreload" href="/snippet-fill.js">
@@ -212,6 +218,7 @@
         <div id="slash-pop" class="slash-pop" role="listbox" aria-label="指令" hidden></div>
         <div id="mention-pop" class="mention-pop" role="listbox" aria-label="文件、对话与记忆引用" hidden></div>
         <div id="translate-strip" class="tr-strip" role="status" hidden></div>
+        <div id="voice-strip" class="tr-strip" role="status" hidden></div>
         <form id="composer" class="composer" novalidate>
           <div id="attach-list" class="attach-list" hidden></div>
           <label for="input" class="sr-only">消息</label>
@@ -568,6 +575,7 @@
   </dialog>
   <dialog id="git-dialog" class="dialog sheet" aria-labelledby="git-title">
     <div class="sheet-head">
+      <button id="git-back" type="button" class="nav-back dd-back" aria-label="返回文件快照" hidden><span data-icon="chevron-left" aria-hidden="true"></span><span>文件快照</span></button>
       <h2 id="git-title" class="dialog-title">Git 与文件快照</h2>
       <button type="button" class="icon-btn" data-close aria-label="关闭" data-icon="x"></button>
     </div>

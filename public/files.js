@@ -13,6 +13,7 @@ import { asDownload } from './download.js';
 import {
   closeFileEditor, deleteProjectItem, initFileEditor, isEditingFile, leaveFileEditor, openFileEditor, renameProjectItem,
 } from './file-editor.js';
+import { interruptedEdit } from './edit-keep.js';
 import { initFileSearch } from './file-search.js';
 import { focusWidget, setWidgetState } from './widget-registry.js';
 
@@ -188,6 +189,27 @@ export async function openSource(src) {
   if (!isFilesOpen()) openFiles();
   if (!(await leaveFileEditor())) return;
   await loadView(src, { browsed: false });
+}
+
+/** `path` in a project's folder, or in one on another computer, whatever the tree shows now. */
+const sourceAt = ({ key, remote }, path) => (remote ? remoteSource(remote.machineId, remote.root, path, remote.label) : projectSource(key, path));
+
+function editFile({ key, remote, path }, file) {
+  const whole = typeof file?.text === 'string' && !file.truncated;
+  return openFileEditor({ key, remote, path, text: whole ? file.text : null, mtimeMs: file?.mtimeMs ?? null, size: file?.size ?? null, format: file?.format });
+}
+
+/** An edit the last page did not get to save: this tab goes on with its own, an older one is offered. */
+export function resumeFileEdit() {
+  const { edit, mine } = interruptedEdit() || {};
+  if (!edit || isEditingFile()) return;
+  const goOn = async () => {
+    const src = sourceAt(edit, edit.path);
+    await openSource(src);
+    if (st.view?.src.id === src.id && !isEditingFile()) editFile(edit, st.view.file);
+  };
+  if (mine) goOn();
+  else hooks.toast(`“${edit.path.split('/').pop()}”有没保存的修改`, { actionLabel: '继续编辑', onAction: goOn, duration: 12000 });
 }
 
 /** The view's own back arrow. */
@@ -511,8 +533,8 @@ export function initFiles(h) {
     const v = st.view;
     // A full reload is about to replace this text (it was just saved, say); a quiet refresh is not.
     if (!v || (v.loading && !v.quiet) || !['project', 'remote'].includes(v.src.type) || typeof v.file?.text !== 'string') return;
-    const remote = v.src.type === 'remote' ? { machineId: v.src.machineId, root: v.src.root } : null;
-    openFileEditor({ key: v.src.key, remote, path: v.src.path, text: v.file.text, mtimeMs: v.file.mtimeMs ?? null, size: v.file.size ?? null });
+    const remote = v.src.type === 'remote' ? { machineId: v.src.machineId, root: v.src.root, label: v.src.label } : null;
+    editFile({ key: v.src.key, remote, path: v.src.path }, v.file);
   });
   ui.quote?.addEventListener('click', () => {
     const v = st.view;
@@ -521,10 +543,10 @@ export function initFiles(h) {
   });
   initFileEditor({
     api: hooks.api, toast: hooks.toast, confirm: hooks.confirm,
-    askName: (title, _ph, current) => new Promise((resolve) => {
+    askName: (title, _ph, current, { allowSame = false } = {}) => new Promise((resolve) => {
       if (!hooks.askName) { resolve(window.prompt(title, current || '') || ''); return; }
       let resolved = false;
-      hooks.askName(title, current || '', 160, (val) => { resolved = true; resolve(val); }, { allowSame: false });
+      hooks.askName(title, current || '', 4096, (val) => { resolved = true; resolve(val); }, { allowSame });
       const dlg = document.getElementById('rename-dialog');
       const prev = dlg?.onclose;
       if (dlg) dlg.onclose = async () => { await prev?.(); if (!resolved) resolve(''); };
@@ -532,6 +554,7 @@ export function initFiles(h) {
     getState: () => st,
     remoteWritable,
     openFilePath: (p) => loadView(treeSource(p), { browsed: true }),
+    openAt: (at, path) => loadView(sourceAt(at, path)),
     reloadTree: () => load({ force: true }),
     reloadCurrentFile: () => (st.view ? loadView(st.view.src) : Promise.resolve()),
     refreshCurrentFile: () => (st.view ? loadView(st.view.src, { quiet: true, keepScroll: true }) : Promise.resolve()),

@@ -19,6 +19,10 @@ const scopeLabel = (s) => {
   return parts.length ? parts.map(String).join(' · ') : null;
 };
 const pct = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.min(100, Math.round(Number(v)))) : null);
+/** What limit-reset.js needs to know of a window: how long it is and which models it counts. */
+const windowOf = (group, model = null) => ({
+  ...({ session: { windowMins: 5 * 60 }, weekly: { windowMins: 7 * 24 * 60 } }[group]), ...(model ? { models: [String(model)] } : {}),
+});
 
 /** Reduces the CLI's `get_usage` payload to what the page shows. */
 export function normalizeUsage(raw) {
@@ -26,12 +30,14 @@ export function normalizeUsage(raw) {
   let limits = Array.isArray(rl.limits) ? rl.limits.map((l) => ({
     kind: String(l.kind || ''), group: String(l.group || ''), scope: scopeLabel(l.scope),
     percent: pct(l.percent), severity: String(l.severity || 'normal'), resetsAt: isoOrNull(l.resets_at),
+    ...windowOf(l.group, l.scope?.model?.display_name || (typeof l.scope === 'string' && l.scope)),
   })) : [];
   if (!limits.length) {
     const legacy = [['five_hour', 'session', 'session'], ['seven_day', 'weekly_all', 'weekly'],
-      ['seven_day_opus', 'weekly_opus', 'weekly'], ['seven_day_sonnet', 'weekly_sonnet', 'weekly']];
-    limits = legacy.filter(([key]) => rl[key]).map(([key, kind, group]) => ({
+      ['seven_day_opus', 'weekly_opus', 'weekly', 'Opus'], ['seven_day_sonnet', 'weekly_sonnet', 'weekly', 'Sonnet']];
+    limits = legacy.filter(([key]) => rl[key]).map(([key, kind, group, model]) => ({
       kind, group, scope: null, percent: pct(rl[key].utilization), severity: 'normal', resetsAt: isoOrNull(rl[key].resets_at),
+      ...windowOf(group, model),
     }));
   }
   const xu = rl.extra_usage || {};

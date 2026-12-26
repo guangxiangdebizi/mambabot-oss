@@ -136,7 +136,7 @@ test('a message with a link: the AI is told which chat it is; what is shown and 
   const { tasks } = await c.api('POST', '/api/tasks', { name: '跟进', prompt: `echo 看 ${link(source.id)}`, cron: '0 9 1 1 *' });
   const ran = await ctx.app.scheduler.fire(tasks.find((t) => t.name === '跟进'));
   await c.follow(ran.conversationId, ran.runId);
-  assert.match(await c.text(ran.conversationId), new RegExp(`id：${source.id}$`));
+  assert.match(await c.text(ran.conversationId), new RegExp(`id：${source.id}\\n\\n\\[这是一次定时执行`));
   assert.equal((await c.conv(ran.conversationId)).messages[0].parts[0].text, `echo 看 ${link(source.id)}`);
 
   // Without a link nothing is added.

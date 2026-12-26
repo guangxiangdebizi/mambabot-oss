@@ -13,7 +13,10 @@ import { setContextMeter } from './context-meter.js';
 import { openGeminiLogin } from './gemini-login.js';
 import { openCodexLogin } from './codex-login.js';
 import { keepPlace } from './keep-place.js';
+import { writeAhead } from './optimistic.js';
 import { aliasRow, isEditingAlias, stopEditingAlias } from './runtime-alias.js';
+import { isAgentId, runtimeIdOf } from './runtime-id.js';
+import { agentRow, openAgents } from './agents-settings.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,8 +41,8 @@ export function initModelPicker(hooks) {
   if (!prefsBound) {
     prefsBound = true;
     window.addEventListener('mambabot:prefs', (e) => {
-      if (e.detail && h?.state) {
-        h.state.prefs = { ...(h.state.prefs || {}), ...e.detail };
+      if (e.detail && h?.state?.prefs) { // before they have been read, there is nothing to bring up to date
+        h.state.prefs = { ...h.state.prefs, ...e.detail };
         updatePermChip();
       }
     });
@@ -56,23 +59,20 @@ export function nearestEffort(effort, supported) {
   return null;
 }
 
-export const runtimeIdOf = (st) => {
-  if (!st?.provider) return null;
-  if (st.machine) return `${st.provider}@${st.machine}`;
-  return (st.provider === 'claude' || st.provider === 'codex' || st.provider === 'gemini') && st.account ? `${st.provider}:${st.account}` : st.provider;
-};
+export { runtimeIdOf };
 export const machineOf = (rt) => (rt?.machine ? { machine: rt.machine } : {});
 export const runtimeInfo = (id) => h.state.runtimes.find((r) => r.id === id) || null;
 
 export function currentRuntime() {
   const { state } = h;
-  const id = state.conv ? runtimeIdOf(state.conv.settings) : state.draftSel?.runtime;
-  // A removed workspace must never send the next turn to the default account.
-  if (state.conv && id?.startsWith('codex:')) return id;
+  // A chat that is being created has no settings yet: it is what was picked for it, default or not.
+  const id = state.conv && !state.conv.pending ? runtimeIdOf(state.conv.settings) : state.draftSel?.runtime;
+  // A removed workspace or agent must never send the next turn to the default account.
+  if (isAgentId(id) || (state.conv && id?.startsWith('codex:'))) return id;
   return runtimeInfo(id) ? id : (runtimeInfo(state.defaultRuntime) ? state.defaultRuntime : state.runtimes[0]?.id || null);
 }
 
-export const modelsOf = (id = currentRuntime()) => runtimeInfo(id)?.models || h.state.models;
+export const modelsOf = (id = currentRuntime()) => runtimeInfo(id)?.models || (isAgentId(id) ? [] : h.state.models);
 
 export function runtimeShort(id) {
   const r = runtimeInfo(id);
@@ -93,6 +93,7 @@ export function runtimeTag(id) {
   if (!r) return '';
   if (r.alias) return r.alias;
   if (r.machine) return r.machineName || r.name;
+  if (r.agent) return [r.agent.platform, r.agent.org].filter(Boolean).join(' · ');
   if (!['claude', 'codex', 'gemini'].includes(r.provider)) return r.name;
   const account = r.name.split('·').slice(1).join('·').trim();
   return PLAIN_ACCOUNTS.has(account) ? '' : account;
@@ -164,6 +165,28 @@ export function currentSel() {
   return { runtime, model: m?.value || null, effort, serviceTier: tierInfo?.id || null, contextLimit, tierInfo, info: m, rt };
 }
 
+/** What a reply ran on, for the line below it. */
+export function modelBadge(msg) {
+  if (msg.delivery) return el('span', 'model-badge', msg.delivery.to); // an agent on another platform: its model is not ours to know
+  const used = msg.modelUsed;
+  const reqRt = msg.requested ? runtimeIdOf(msg.requested) : currentRuntime();
+  const want = msg.requested?.model ? findModel(msg.requested.model, reqRt) : null;
+  const usedInfo = used ? modelByResolved(used) : null;
+  const name = usedInfo?.displayName || readableModelId(used) || (want ? (want.value === 'default' ? '默认模型' : want.displayName) : '');
+  if (!name) return null;
+  const effVal = msg.requested?.effort || want?.inferredEffort || usedInfo?.inferredEffort || '';
+  const effort = effVal ? ` · ${EFFORT_LABEL[effVal] || effVal}` : '';
+  const tierVal = msg.requested?.serviceTier ? (resolveTierFor(want, msg.requested.serviceTier)?.name || msg.requested.serviceTier) : '';
+  const tier = tierVal ? ` · ⚡ ${tierVal}` : '';
+  const stripEff = (s) => String(s || '').replace(/-(low|medium|high|xhigh|max)$/, '');
+  const sameGemini = (msg.provider === 'gemini' || msg.requested?.provider === 'gemini')
+    && want && (want.value.includes('orchestrator') || stripEff(want.resolvedModel) === stripEff(used));
+  const mismatch = Boolean(used && want && want.resolvedModel !== used && !sameGemini);
+  const b = el('span', `model-badge${mismatch ? ' mismatch' : ''}`, `${name}${effort}${tier}${mismatch ? '（与所选不同）' : ''}`);
+  b.title = used ? `运行时报告的模型：${used}` : '等待运行时确认模型';
+  return b;
+}
+
 export function effortText(sel) {
   if (!sel.info?.efforts?.length) return '';
   if (sel.effort) return EFFORT_LABEL[sel.effort] || sel.effort;
@@ -212,9 +235,9 @@ export function updateModelChrome() {
   const followsDefault = sel.info?.value === 'default';
   const model = sel.info
     ? ((followsDefault ? sel.info.description.split('·')[0].trim() : sel.info.displayName) || sel.info.displayName)
-    : '模型不可用';
+    : isAgentId(sel.runtime) ? '智能体已移除' : '模型不可用';
   const tag = state.runtimes.length > 1 && sel.runtime ? runtimeTag(sel.runtime) : '';
-  const name = state.runtimes.length > 1 && sel.runtime ? `${runtimeShort(sel.runtime)} · ${model}` : model;
+  const name = sel.rt?.agent ? sel.rt.name : state.runtimes.length > 1 && sel.rt ? `${runtimeShort(sel.runtime)} · ${model}` : model;
   ui.modelBtnName.textContent = model;
   ui.modelBtnTag.textContent = tag;
   ui.modelBtnEffort.textContent = sel.effort ? (EFFORT_LABEL[sel.effort] || sel.effort) : '';
@@ -222,10 +245,10 @@ export function updateModelChrome() {
     ui.modelBtnTier.textContent = sel.tierInfo ? `⚡ ${sel.tierInfo.name}` : '';
     ui.modelBtnTier.hidden = !sel.tierInfo;
   }
-  ui.modelBtn.setAttribute('aria-label', `模型：${name}${followsDefault ? '（跟随默认）' : ''}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort] || sel.effort}` : ''}${sel.tierInfo ? `，${sel.tierInfo.name} 模式` : ''}。点击更换`);
+  ui.modelBtn.setAttribute('aria-label', `${isAgentId(sel.runtime) ? '外部智能体' : '模型'}：${name}${followsDefault ? '（跟随默认）' : ''}${sel.effort ? `，推理强度 ${EFFORT_LABEL[sel.effort] || sel.effort}` : ''}${sel.tierInfo ? `，${sel.tierInfo.name} 模式` : ''}。点击更换`);
   const shortModel = sel.info ? model : '模型';
   setWidgetState('model', {
-    badge: sel.info ? `${name}${effortText(sel) ? ` · ${effortText(sel)}` : ''}${sel.tierInfo ? ` · ⚡ ${sel.tierInfo.name}` : ''}` : '模型不可用',
+    badge: sel.info ? `${name}${effortText(sel) ? ` · ${effortText(sel)}` : ''}${sel.tierInfo ? ` · ⚡ ${sel.tierInfo.name}` : ''}` : model,
     shortBadge: sel.tierInfo ? `${shortModel} ⚡` : shortModel,
     tip: `切换模型：${name}${sel.tierInfo ? ` · ⚡ ${sel.tierInfo.name}` : ''}`,
   });
@@ -264,7 +287,7 @@ function renderRuntimes(sel, { canAddGemini, canAddCodex }) {
     const from = r.alias ? [r.baseName] : [];
     const desc = !r.available ? [...from, (r.provider === 'gemini' || r.provider === 'codex') && r.detail, r.message].filter(Boolean).join(' · ') : [...from, r.detail].filter(Boolean).join(' · ');
     // How much of the plan is left, where the owner picks a service (read lazily, see usage.js).
-    const glance = r.available ? getCachedUsageGlance(r.id) : null;
+    const glance = r.features?.quota === false ? { level: 'ok', label: '：未知' } : r.available ? getCachedUsageGlance(r.id) : null;
     if (desc || glance) {
       const d = el('span', 'model-opt-desc', desc || '');
       if (glance) d.append(el('span', `model-opt-quota${glance.level === 'ok' ? '' : ` is-${glance.level}`}`, `${desc ? ' · ' : ''}额度${glance.label}`));
@@ -273,6 +296,7 @@ function renderRuntimes(sel, { canAddGemini, canAddCodex }) {
     const check = el('span', 'model-opt-check');
     check.append(icon('check', 18));
     b.append(text, check);
+    if (r.agent) return agentRow(r, b, () => closePopsRef?.());
     return aliasRow(r, b, { api: h.api, reload: loadModels, toast: h.toast, rerender: renderModelPop });
   }));
   // Another Google account is added right here (gemini-login.js), no config or restart.
@@ -298,6 +322,11 @@ function renderRuntimes(sel, { canAddGemini, canAddCodex }) {
     });
     ui.runtimeList.append(add);
   }
+  const outside = el('button', 'model-opt model-opt-add');
+  outside.type = 'button';
+  outside.append(icon('plus', 18), el('span', 'model-opt-name', '添加外部智能体'));
+  outside.addEventListener('click', (e) => { e.stopPropagation(); closePopsRef?.(); openAgents(); });
+  ui.runtimeList.append(outside);
 }
 
 /** Finds a control of the menu again after it was rebuilt. An empty value is the 「默认」 choice. */
@@ -331,13 +360,20 @@ export function renderModelPop() {
   };
   const canAddGemini = Boolean(state.serverFeatures?.geminiLogin && state.runtimes.some((r) => r.provider === 'gemini' && !r.machine));
   const canAddCodex = Boolean(state.serverFeatures?.codexLogin && state.runtimes.some((r) => r.provider === 'codex' && !r.machine));
-  ui.runtimeBox.hidden = state.runtimes.length < 2 && !canAddGemini && !canAddCodex;
-  if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available).map((r) => r.id));
+  // An agent on another platform is one choice in itself: no model, no effort, never the default. One
+  // that was removed leaves nothing else to choose from than the services.
+  const agent = isAgentId(sel.runtime);
+  ui.runtimeBox.hidden = state.runtimes.length < 2 && !canAddGemini && !canAddCodex && !agent;
+  if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available && r.features?.quota !== false).map((r) => r.id));
   // A name being typed is not swept away by a quota figure arriving.
   if (!isEditingAlias()) renderRuntimes(sel, { canAddGemini, canAddCodex });
 
+  ui.modelPop.classList.toggle('is-agent', agent); // agents.css leaves the services
   ui.runtimeNote.replaceChildren();
-  if (state.conv) {
+  if (agent) {
+    ui.runtimeNote.textContent = !sel.rt ? '这个外部智能体已移除，消息不会改发给别的服务。请选一个 AI 服务再继续。'
+      : `每次只把这一条消息的文字发给它，没有模型可选。只用于${state.conv ? '这个对话' : '这个新对话，不会成为默认'}。`;
+  } else if (state.conv) {
     ui.runtimeNote.append(document.createTextNode(!runtimeInfo(sel.runtime)
       ? '原空间已不可用，请重新选择服务。'
       : canAddCodex && sel.rt?.provider === 'codex'
@@ -433,60 +469,64 @@ export async function setSelection(model, effort, runtime = currentRuntime(), se
   const rawTier = serviceTier === undefined ? was.serviceTier : serviceTier;
   const tierInfo = rawTier ? resolveTierFor(m, rawTier) : null;
   const rt = runtimeInfo(runtime);
-  const prev = { conv: state.conv?.settings, draft: state.draftSel, prefs: state.prefs, def: state.defaultRuntime };
+  const standard = rt?.features?.standard !== false; // may become what new chats start with
   const moved = runtime !== currentRuntime();
   const sel = { runtime, model, effort: effort || null, serviceTier: tierInfo?.id || null };
   // Another model may have other sizes: the server checks a chat's limit, a draft asks itself.
   const recheck = contextLimit === undefined && was.contextLimit && (moved || was.model !== model);
   const limit = recheck ? null : contextLimit === undefined ? was.contextLimit : contextLimit;
 
-  if (state.conv) {
-    state.conv.settings = { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort, serviceTier: sel.serviceTier, contextLimit: limit };
-  } else {
-    state.draftSel = { ...sel, contextLimit: limit };
-    state.prefs = { ...state.prefs, model, effort: sel.effort, serviceTier: sel.serviceTier };
-    state.defaultRuntime = runtime;
-  }
+  // The change is this chat's (or the new-chat page's), and stays so when another one is open by the time it is answered.
+  const chat = state.conv;
+  const shown = () => (chat ? state.conv?.id === chat.id : !state.conv);
+  const changes = chat ? [
+    writeAhead(chat, 'settings', { provider: rt?.provider, account: rt?.account ?? null, ...machineOf(rt), model, effort: sel.effort, serviceTier: sel.serviceTier, contextLimit: limit }),
+  ] : [
+    writeAhead(state, 'draftSel', { ...sel, contextLimit: limit }),
+    ...(standard ? [
+      writeAhead(state, 'prefs', { ...state.prefs, model, effort: sel.effort, serviceTier: sel.serviceTier }),
+      writeAhead(state, 'defaultRuntime', runtime),
+    ] : []),
+  ];
   updateModelChrome();
   let gone = false;
   try {
-    if (state.conv) {
-      const { id } = state.conv;
+    if (chat) {
       saves += 1;
       const mine = saves;
-      const res = await h.api(`/api/conversations/${id}`, { method: 'PATCH', body: { settings: { ...sel, contextLimit } } });
+      const res = await h.api(`/api/conversations/${chat.id}`, { method: 'PATCH', body: { settings: { ...sel, contextLimit } } });
       const saved = res?.conversation?.settings;
+      changes[0].taken(saved);
       // The chat may have been loaded again meanwhile, from before this was saved.
-      if (saved && mine === saves && state.conv?.id === id) state.conv.settings = saved;
+      if (saved && mine === saves && shown()) state.conv.settings = saved;
       gone = recheck && !saved?.contextLimit;
-      if (res?.contextMeter !== undefined && state.conv?.id === id) {
+      if (res?.contextMeter !== undefined && shown()) {
         state.conv.contextMeter = res.contextMeter;
         setContextMeter(res.contextMeter);
       }
-    } else if (contextLimit === undefined) {
-      await h.api('/api/prefs', { method: 'PUT', body: sel });
-      renderAccountTrigger();
+    } else {
+      if (contextLimit === undefined && standard) await h.api('/api/prefs', { method: 'PUT', body: sel });
+      for (const c of changes) c.taken();
+      if (contextLimit === undefined) renderAccountTrigger();
       if (recheck) {
         const kept = await h.keepLimit(was.contextLimit, sel);
         gone = !kept;
         if (kept && state.draftSel?.model === model && state.draftSel.runtime === runtime) state.draftSel.contextLimit = kept;
       }
     }
+    if (!shown()) return true;
     const name = m.value === 'default' ? '默认模型' : m.displayName;
     h.announce(`已选择 ${moved ? `${rt?.name} · ` : ''}${name}${sel.effort ? `，${EFFORT_LABEL[sel.effort] || sel.effort}强度` : ''}${tierInfo ? `，${tierInfo.name} 模式` : ''}`);
     if (gone) h.toast(`${m.displayName} 没有刚才那一档上下文额度，已恢复模型默认`);
-    else if (moved && state.conv) h.toast(`这个对话改用 ${rt?.name}，从下一条回复开始；其他对话与默认设置不变`);
+    else if (moved && chat) h.toast(`这个对话改用 ${rt?.name}，从下一条回复开始；其他对话与默认设置不变`);
     else if (h.isLive()) h.toast(`${name}${tierInfo ? ` ⚡ ${tierInfo.name}` : ''}将用于下一条回复`);
     return true;
   } catch (err) {
-    if (state.conv) state.conv.settings = prev.conv;
-    else {
-      state.draftSel = prev.draft;
-      state.prefs = prev.prefs;
-      state.defaultRuntime = prev.def;
-    }
+    const undone = changes.filter((c) => c.undo()).length > 0;
     updateModelChrome();
-    if (err.status !== 401) h.toast(`保存失败：${err.message}`);
+    if (err.status === 401) return false;
+    if (!shown()) h.toast(`${chat ? `「${chat.title || '刚才的对话'}」` : '新对话'}的模型选择没有保存：${err.message}`);
+    else if (undone) h.toast(`保存失败：${err.message}`); // else a newer choice, or a message sent with this one, has taken its place
     return false;
   }
 }

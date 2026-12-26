@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
 import { whenInZone as when } from './tasks.js';
+import { uploadsEntry } from './storage.js';
 import { analyticsBlock, setPendingAnalyticsTab } from './usage-analytics-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -232,6 +233,12 @@ async function loadUsage(force, targetRuntime = state.runtime) {
   const rt = targetRuntime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   state.runtime = rt;
   const my = ++state.seq;
+  if (runtimeOf(rt)?.features?.quota === false) { // nothing to read: see unknownQuota
+    state.ctrl?.abort();
+    Object.assign(state, { data: null, loading: false, error: '' });
+    renderUsage();
+    return;
+  }
   state.reads.set(rt, (state.reads.get(rt) || 0) + 1);
   state.ctrl?.abort();
   const ctrl = new AbortController();
@@ -257,6 +264,16 @@ async function loadUsage(force, targetRuntime = state.runtime) {
       renderUsage();
     }
   }
+}
+
+/** An agent on another platform: what it costs is settled there, and nothing here can read it. */
+function unknownQuota(rt) {
+  const box = el('div', 'us-identity');
+  const main = el('div', 'us-id-main');
+  main.append(el('strong', 'us-id-title', rt.name), el('span', 'us-id-sub', '额度：未知'),
+    el('p', 'sheet-muted', '用量在对方那边结算，也没有可以查询的接口。用了多少、还剩多少，到对方的后台看。'));
+  box.append(main);
+  return box;
 }
 
 function renderUsage() {
@@ -302,6 +319,8 @@ function renderUsage() {
     const current = bar.querySelector('[aria-selected="true"]');
     if (current) bar.scrollLeft = current.offsetLeft - bar.offsetLeft - (bar.clientWidth - current.offsetWidth) / 2;
   }
+
+  if (selectedRt?.features?.quota === false) { body.append(unknownQuota(selectedRt)); return; }
 
   // 2. Identity + CLI + Refresh strip (fixes 2200px Gestalt proximity break!)
   const idCard = el('div', 'us-identity');
@@ -427,7 +446,7 @@ export function usagePane(nav = null) {
     h.openStatus?.();
   });
   footBar.append(statusBtn);
-  body.append(quotaZone, analyticsEl, footBar);
+  body.append(quotaZone, analyticsEl, ...(nav ? [uploadsEntry(h, nav)] : []), footBar);
   const rt = wantRuntime || state.runtime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   wantRuntime = null;
   const hit = state.cache.get(rt);

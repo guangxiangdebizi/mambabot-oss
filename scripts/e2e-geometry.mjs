@@ -104,6 +104,7 @@ const surfaces = ({ root, share }) => ({
   chat: '0', 'plus menu': click('attach-btn'), 'chat menu': click('conv-menu-btn'), models: click('model-btn'), drawer: click('menu'),
   commands: type('/'), 'mention in a long draft': type(`${'一行\n'.repeat(8)}@d`),
   settings: call('extras', 'openSettings'), security: call('extras', 'openSettings', 'security'), usage: call('extras', 'openUsage'), 'layout editor': call('extras', 'openSettings', 'layout-editor'),
+  'ai settings': call('extras', 'openSettings', 'ai'), 'ai titles': call('extras', 'openSettings', 'auto-title'),
   todos: call('center', 'openCenter', 'todos'), tasks: call('extras', 'openTasks'), memory: call('memory', 'openMemory'), monitor: call('monitor', 'openMonitor'), palette: call('palette', 'openPalette'),
   files: call('files', 'openFiles'), table: call('files', 'openPath', `${root}/data.csv`, null), terminal: call('terminal', 'openTerminal'), side: call('side', 'openSide'), browser: call('browser', 'open'),
   'share page': `location.assign('/s/${share}')`,

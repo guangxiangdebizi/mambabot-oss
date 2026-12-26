@@ -14,7 +14,7 @@ import { forgetChatTitle, noteChatTitle } from './chat-link.js';
 export function createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, startTurn,
   openConversation, reloadCurrent, refreshList, renderList, render,
-  byId, isLive, addFiles, updateContextMeter,
+  byId, isLive, addFiles, takesFiles, updateContextMeter, updateChrome,
 }) {
   async function forkConversation(convId = state.conv?.id, messageId = null) {
     if (!convId) { toast('当前还没有打开对话'); return; }
@@ -93,7 +93,7 @@ export function createChatActions({
     for (const rt of (state.runtimes || []).filter((r) => r.available)) {
       const top = (rt.models || []).slice(0, 3);
       for (const m of top) {
-        const label = state.runtimes.length > 1 ? `换用 ${rt.short || rt.name} · ${m.displayName}` : `换用 ${m.displayName}`;
+        const label = rt.agent ? `换用 ${rt.name}` : state.runtimes.length > 1 ? `换用 ${rt.short || rt.name} · ${m.displayName}` : `换用 ${m.displayName}`;
         items.push({
           icon: 'sparkles',
           label,
@@ -143,7 +143,7 @@ export function createChatActions({
       return true;
     }
     const text = e.clipboardData?.getData('text/plain') || '';
-    if (text.length > longPasteLimit()) {
+    if (takesFiles() && text.length > longPasteLimit()) {
       e.preventDefault();
       addFiles([pastedFile(text, 'txt')]);
       toast(`超长文本（${text.length.toLocaleString()} 字）已自动转为附件上传`);
@@ -202,7 +202,7 @@ export function createChatActions({
     if (!hit || c.scheduledTask) scheduleListSync();
 
     if (state.conv?.id === c.id) {
-      if (c.title && c.title !== state.conv.title) state.conv.title = c.title;
+      if (c.title && c.title !== state.conv.title) { state.conv.title = c.title; updateChrome(); }
       state.conv.scheduledTask = c.scheduledTask;
       // Another tab started or settled a run on this open chat -> catch up seamlessly.
       if (c.running && !isLive()) reloadCurrent();
@@ -243,6 +243,6 @@ export function createChatActions({
 
   return {
     forkConversation, deleteMessage, archiveConversation, moveConversationProject,
-    openRegenerateMenu, jumpToMessage, handleLongPaste, pasteAsMarkdown, onConvEvent, markCurrentRead, syncMeter,
+    openRegenerateMenu, regenerateWith, jumpToMessage, handleLongPaste, pasteAsMarkdown, onConvEvent, markCurrentRead, syncMeter,
   };
 }

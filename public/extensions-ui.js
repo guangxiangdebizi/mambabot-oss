@@ -40,7 +40,7 @@ export function extensionsSection(section, h) {
   const sec = section('扩展、MCP 与技能');
   const box = el('div', 'eco-box mc-form');
   const source = takeSource();
-  const runtimes = h.runtimes?.() || [];
+  const runtimes = (h.runtimes?.() || []).filter(r => !r.agent);
   const runtime = selector('运行服务与电脑', runtimes.map(rt => [rt.id, rt.name]), source?.runtime ||
     h.currentRuntime?.()?.id || h.defaultRuntime?.() || runtimes[0]?.id || '');
   const project = selector('工作空间', [['', '无工作空间'], ...activeProjects(h.projects?.()).map(p => [p.id, p.name])],

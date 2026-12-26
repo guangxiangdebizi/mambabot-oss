@@ -7,6 +7,7 @@ export const PROVIDER_META = {
   claude: { label: 'Claude', cls: 'p-claude' },
   codex: { label: 'Codex', cls: 'p-codex' },
   gemini: { label: 'Antigravity', cls: 'p-gemini' },
+  webhook: { label: '外部智能体', cls: 'p-other' },
 };
 
 export function providerCls(key) {

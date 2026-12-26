@@ -1,7 +1,7 @@
 import { resumePlan } from './store.js';
 import { conversationSummary as summary } from './conversation-view.js';
 import { historyText } from './gemini.js';
-import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
+import { catalogKey, idOfRuntime, isAgent, machineField, parseRuntime } from './runtimes.js';
 import { progressText, sideHistoryText } from './sidequestion.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { clientIdOf } from './idempotency.js';
@@ -10,6 +10,10 @@ import { readTranslation } from './translate-meta.js';
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 const MAX_MESSAGE = 20000;
 const IDEM_TTL_MS = 30 * 1000;
+// Nothing joins what an agent on another platform is at, and what goes to one is confirmed first
+// (routes-chat.js): both need the reply before to be over, and the composer.
+const ONE_AT_A_TIME = '外部智能体一次只收一条。等这条有回应，或先点停止，再发送';
+const FROM_THE_COMPOSER = '发给外部智能体要先确认。点「放回输入框」，再发送';
 
 export function createSteerRoutes({
   store, catalog, uploads, runs, projects, side, sends,
@@ -45,6 +49,7 @@ export function createSteerRoutes({
   async function addFollowup(conv, body, clientId) {
     const NOT_RUNNING = '这条回复已经结束，请直接发送';
     if (!runs.isRunning(conv.id)) throw new HttpError(409, NOT_RUNNING);
+    if (isAgent(runs.active.get(conv.id)?.msg.requested)) throw new HttpError(409, ONE_AT_A_TIME);
     const { text, files, translation } = await readInput(body);
     if (COMPACT_RE.test(text)) throw new HttpError(400, '压缩上下文要等当前回复结束');
     const entry = {
@@ -122,6 +127,8 @@ export function createSteerRoutes({
         await store.saveNow(conv);
       };
       const hasInline = Boolean((typeof body.text === 'string' && body.text.trim()) || (Array.isArray(body.attachments) && body.attachments.length));
+      const to = typeof body.runtime === 'string' && body.runtime ? parseRuntime(body.runtime) : runtimeOf(conv);
+      if (isAgent(to) && (!liveRun || hasInline || liveRun.msg.queued?.length)) throw new HttpError(409, liveRun ? ONE_AT_A_TIME : FROM_THE_COMPOSER); // before anything is stopped
 
       if (liveRun) {
         pulled = runs.drainQueued(conv.id);

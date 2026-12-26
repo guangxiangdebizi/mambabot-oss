@@ -4,6 +4,7 @@ import { claudeEnv } from './claude-accounts.js';
 import { summarizeTool } from './stream.js';
 import { CodexClient } from './codex.js';
 import { AcpClient, normalizeAcpTool, resolveGeminiSelection } from './gemini.js';
+import { languageRule } from './reply-language.js';
 
 const TIMEOUT_MS = 3 * 60 * 1000;
 const MAX_PROGRESS = 24000;
@@ -14,15 +15,15 @@ const MAX_TOOLS_SHOWN = 12;
 const MAX_PER_CHAT = 50;
 const MAX_ACTIVE = 2;
 
-const PROMPT_READONLY = [
+const readOnlyPrompt = (language) => [
   '这是所有者在 MambaBot 网页上的旁路提问（/btw）。主任务可能正在另一个进程里运行，你不能影响主任务，也不要替主任务做修改。',
-  '直接回答当前问题，默认使用简体中文。当前为「只读查文件」模式：不要修改任何文件，不要运行命令；需要时可用 Read、Grep、Glob 查看文件。',
+  `直接回答当前问题，${languageRule(language, { verb: '' })}当前为「只读查文件」模式：不要修改任何文件，不要运行命令；需要时可用 Read、Grep、Glob 查看文件。`,
   '这次问答不会写进主任务的上下文。',
 ];
 
-const PROMPT_INSPECT = [
+const inspectPrompt = (language) => [
   '这是所有者在 MambaBot 网页上的旁路提问（/btw）。主任务可能正在另一个进程里运行，你绝不能改动主任务的文件或状态。',
-  '直接回答当前问题，默认使用简体中文。当前为「可跑检查命令」模式：你可以读取文件，也可以运行只读检查命令（如 ps、ss、lsof、df、free、tail、grep、find、git status、git diff、git log 等）来核查状态；严禁修改、创建、删除任何文件或停止/重启进程。',
+  `直接回答当前问题，${languageRule(language, { verb: '' })}当前为「可跑检查命令」模式：你可以读取文件，也可以运行只读检查命令（如 ps、ss、lsof、df、free、tail、grep、find、git status、git diff、git log 等）来核查状态；严禁修改、创建、删除任何文件或停止/重启进程。`,
   '这次问答不会写进主任务的上下文。',
 ];
 
@@ -132,6 +133,7 @@ export class SideQuestions {
   constructor({ cfg, log = console, spawnImpl = spawn }) {
     Object.assign(this, { cfg, log, spawnImpl });
     this.claudeDir = () => undefined;
+    this.replyLanguage = () => undefined; // prefs.replyLanguage; set by the server
     this.active = new Map(); // btw id -> { child, entry, conv, convId, client?, timer }
     this.onUpdate = null;
   }
@@ -152,10 +154,9 @@ export class SideQuestions {
       allowTools: Boolean(allowTools), tools: [],
     };
     conv.btw = [...(conv.btw || []), entry].slice(-MAX_PER_CHAT);
-    const basePrompt = allowTools ? PROMPT_INSPECT : PROMPT_READONLY;
     const kernelText = this.systemKernel?.(provider) || '';
     const system = [
-      ...basePrompt,
+      ...(allowTools ? inspectPrompt : readOnlyPrompt)(this.replyLanguage()),
       ...(kernelText ? ['', kernelText] : []),
       ...(progress ? ['', '主任务当前这一轮还在进行，已经完成的进度如下：', progress] : []),
       ...(sideHistory ? ['', '同一旁路面板里前序的问答记录（供连续追问参考）：', sideHistory] : []),
@@ -163,6 +164,9 @@ export class SideQuestions {
     if (provider === 'codex') return this.askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, history, system, allowTools });
     if (provider === 'gemini') return this.askGemini(conv, entry, { question, cwd, model, effort, gemini, geminiDir, history, system, allowTools });
 
+    // A session that goes on keeps the system prompt it began with and ignores a new one (live-rules.js),
+    // the main task's: there, all a side question must know goes with the question.
+    const goesOn = Boolean(resume?.sessionId);
     const args = [
       ...this.cfg.claudePrefixArgs,
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -171,9 +175,9 @@ export class SideQuestions {
         ? ['--permission-mode', 'manual', '--permission-prompt-tool', 'stdio', '--tools', 'Read,Grep,Glob,Bash', '--disallowedTools', 'Write,Edit,MultiEdit,NotebookEdit']
         : ['--permission-mode', 'dontAsk', '--tools', 'Read,Grep,Glob']),
       '--strict-mcp-config',
-      '--append-system-prompt', system,
+      ...(goesOn ? [] : ['--append-system-prompt', system]),
     ];
-    if (resume?.sessionId) {
+    if (goesOn) {
       args.push('--resume', resume.sessionId, '--fork-session');
       if (resume.at) args.push('--resume-session-at', resume.at);
     }
@@ -261,7 +265,8 @@ export class SideQuestions {
       clearTimeout(timer);
       this.active.delete(entry.id);
     });
-    const fullQuestion = !resume?.sessionId && history ? `以下是当前对话的可见历史：\n${history}\n\n问题：${question}` : question;
+    const fullQuestion = goesOn ? `${system}\n\n问题：${question}`
+      : history ? `以下是当前对话的可见历史：\n${history}\n\n问题：${question}` : question;
     child.stdin.write(`${JSON.stringify({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: fullQuestion }, parent_tool_use_id: null, session_id: 'default' })}\n`);
     this.log.info(`旁路提问开始 conv=${conv.id} btw=${entry.id} pid=${child.pid ?? '-'} tools=${allowTools}`);
     return entry;
@@ -359,7 +364,7 @@ export class SideQuestions {
         await client.request('session/set_model', { sessionId: session.sessionId, modelId: resolved.modelId });
       }
       const prefix = [];
-      if (!client.systemAppended) prefix.push(system);
+      if (!client.systemAppended || client.forked) prefix.push(system); // a fork keeps the main task's, as above
       if (!client.forked && history) prefix.push(`以下是当前对话的可见历史：\n${history}`);
       const text = prefix.length ? `${prefix.join('\n\n')}\n\n问题：${question}` : question;
       await client.request('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text }] }, TIMEOUT_MS);

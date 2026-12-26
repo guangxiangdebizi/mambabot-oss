@@ -96,7 +96,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 - **CLIs kept on their latest release**: a new model often shows up only in a newer CLI. Every 6 hours MambaBot checks Claude Code, Codex and Antigravity (also on your connected computers), puts a new version beside the old one, and lets new replies use it only after it starts and lists its models; otherwise the old one stays. Models seen for the first time are marked 「新」 in the menu, and if you were on the CLI's default model, new chats follow its new default (existing chats keep theirs). CLIs without a configured path are found on PATH.
 - **Each CLI's own settings**: Settings › AI 服务 › CLI 设置 changes auto-compaction, when to compact, the default reasoning effort and more. Which settings exist comes from the CLI itself (the schema Claude Code and Antigravity publish, generated from the installed version for Codex), so settings a new CLI version adds show up on their own; or just tell the AI "from now on compact at 80%". Only MambaBot's replies are affected, not your terminal; permission, login and key settings are not offered. A supported CLI missing here or on a connected computer installs from the same page in one tap.
 - **Branches**: editing any message or regenerating any reply forks a new branch from that point (`‹ 1/2 ›`); switch back any time.
-- **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break.
+- **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break. Old ones can be cleaned up under Settings › 额度与用量 › 上传的文件.
 - **Instant sending**: your message shows at once and is retried by itself when the network drops; every message carries its own id, so nothing is sent twice. Each chat has its own composer, so unsent text and attachments stay with their chat, even across reloads.
 - **Add / Ask (补充 / 提问)**: while a reply runs, "add" goes into the running task and says which step the AI will see it after; "ask" or `/btw question` starts a separate read-only AI that answers right away with the current progress, without interrupting the task or entering its context.
 - **Quoting**: select text in a reply and press 引用 to add it to the composer as a quote; code stays a code block.
@@ -134,11 +134,14 @@ File links and back-quoted paths in replies, your attachments, delivered file ca
 <br>
 
 - **Projects**: each project is a directory on the server. Its chats run there and share its files, its project `CLAUDE.md` and its memory, so you do not repeat the background every time.
-- **File panel**: the project's tree; tap a file to open it in the reader. It refreshes after the AI changes files. Read-only; `.env`, private keys, `.ssh` and `.git` are hidden.
+- **File panel**: the project's tree; tap a file to open it in the reader. It refreshes after the AI changes files. Text files can be edited in place; saving touches only the lines you changed and keeps encoding and permissions. `.env`, private keys, `.ssh` and `.git` are hidden.
+- **Undo what a reply did**: a file is copied right before the AI changes it. Git 与文件快照 lists what each reply made, changed and deleted, and undoes all of it at once; the undo can be undone too. Files changed by commands are listed as not covered.
 - **Terminal panel**: run your own commands in the project directory with live output; `cd` sticks, Ctrl+C stops. Every command the AI ran in the chat is listed too, with its full output.
 - **Slash commands**: type `/` for the CLI's own commands and the web ones; `/compact` frees context, `/status` shows context use and spend.
 - **Prompt templates**: save what you type often, insert it with `/p` plus its name or from Ctrl/⌘ + K, with `{{selection}}`, `{{clipboard}}` and `{{date}}`; or tell the AI "save this as a template".
-- **Voice input**: a microphone in the composer types as you speak (shown where the browser has speech recognition).
+- **Voice input**: a microphone in the composer types as you speak. Many phone browsers cannot recognise speech (the feature is missing, its service is out of reach, or the page was opened from an iPhone's home screen); then it records instead, and Antigravity on the server, or a speech service you set up, writes it down. The recording is deleted right after. Settings › AI 服务与记忆 › 语音输入 picks the way and the model.
+- **Titles by AI**: turned on under Settings › AI 服务与记忆, a small model of your choice gives each new chat a short title after its first message. Off by default.
+- **Reply language**: Simplified Chinese by default; pick another language or "follow my message", for every AI and every connected computer.
 
 </details>
 
@@ -150,6 +153,7 @@ File links and back-quoted paths in replies, your attachments, delivered file ca
 - **Claude**: with several of your own Claude accounts signed in on the server, each chat can pick its account; the accounts share chat history.
 - **Codex · ChatGPT**: your ChatGPT subscription through the official Codex app-server, with resume, fork, `/compact`, `/btw` and `/status`.
 - **Antigravity / Gemini**: the Antigravity CLI (`agy`) or the official `gemini` CLI, listing every model your plan offers.
+- **Agents on other platforms**: Feishu aily, Doubao AI coworkers and any other webhook service can be picked in chats and scheduled tasks. Only the text of that one message is sent; see [docs/external-agents.md](docs/external-agents.md) (Chinese).
 - **Switch over when a quota runs out**: order your services under Settings › AI 服务 › 额度用完时自动换用. When one runs out of quota, is logged out or its computer cannot be reached, the reply moves on to the next and opens by saying what moved and why; this can be limited to scheduled tasks. You are warned once at 85% and once at 95%.
 - **Context travels with a switch**: when a chat moves to another service, account or computer, the new one gets the commands run, files changed, errors and recent pictures of each earlier turn, within a fixed budget that drops the oldest turns first.
 - Every chat and every scheduled task keeps its own service and account; the model picker at the top of a chat decides where new chats start. Each service's 5-hour and weekly usage is under Settings › 额度与用量.
@@ -166,6 +170,7 @@ See [Configuration](#configuration).
 - Under Settings › 远程机器, add SSH aliases from the server's `~/.ssh/config` (say, a home PC reached over Tailscale or a reverse tunnel) and the folders you allow. The file panel then switches between the server and those folders, with the same browsing, preview and download; large files stream straight from that computer without filling the server. Read-only until you turn on 允许写入 for a machine; then you can edit, create and rename there, and a save checks first that nobody else changed the file. MambaBot stores no passwords and creates or exports no keys.
 - **Remote projects**: a project can live in a folder on one of those machines. The AI runs on the server and is told which computer holds the files and which SSH alias reaches it. You are asked first when the machine is offline.
 - **Running on another computer**: Claude Code, Codex and Antigravity can run on another machine, held by a run host there that resumes byte by byte after a dropped connection; MambaBot's tools (scheduled tasks, to-dos, memory, `show_file`) still work through a tunnel. The CLIs there are updated too, never while they reply.
+- **Two lines**: some networks cut SSH. A computer can keep a second line over port 443, so that losing one changes nothing; see [docs/links.md](docs/links.md) (Chinese).
 - **Device monitor**: one page shows which computers are online, which AI tools run on each (Claude Code, Codex, Gemini CLI, Cursor…) and what they are doing.
 
 </details>
@@ -389,6 +394,7 @@ After signing in, just say what you want. A few to start with:
 More:
 
 - **Workspace schedules**: open a project's sidebar menu and select 工作空间定时任务. You can also create a workspace in the task editor. Global tasks use the default directory. A project supplies its directory, instructions and memory. Moving a task starts a new conversation on its next run and preserves the old history. Move or remove linked tasks before deleting a project. Converting a to-do opens a draft for review.
+- **Tasks that call you**: when a sign-in has expired, something has to be paid or you have to decide, the task sends a notification that says what to do. One stopped by a usage limit goes on by itself after the reset. Many tasks can be searched by name and content, and filtered by workspace and by on or off.
 - **Scheduling API**: `GET /api/tasks` lists all tasks. Filter with `?projectId=global` or `?projectId=<id>`. The MCP tool `list_scheduled_tasks` includes `projects`, `currentProjectId` and `timezone`. Use a project ID or explicit `null` for global. Omitting `projectId` on create defaults to global; on update it preserves the existing scope.
 - **Extensions and services**: inspect local Codex MCP settings by workspace, preview compatible Claude tool configurations, or import plain-text skills in Settings. Remote activity is historical, not a live availability check. Qwen Code, Kimi, CodeBuddy and Qoder are opt-in experiments; see [ACP adapters and compatibility](docs/acp-adapters.md).
 - **Use your ChatGPT / Codex subscription**: sign in on the server with `CODEX_HOME=~/.config/mambabot-codex codex login`, set `AW_CODEX_BIN` in `site.env` (not needed when `codex` is on PATH), restart, and pick "Codex · ChatGPT" in the model menu. From then on MambaBot keeps Codex up to date.
@@ -434,11 +440,15 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_BROWSER_LANG` / `AW_BROWSER_TZ` | `zh-CN` / host | Language and time zone of the built-in browser |
 | `AW_REMOTE_IMAGES_FAKE_IP` | `0` | Set to `1` when the server's DNS goes through a local fake-ip proxy (names resolve to 198.18.x.x) |
 | `AW_REMOTE_MAX_MB` | `20` | Largest single file previewed or downloaded from a remote machine (MB) |
+| `AW_STT_URL` / `AW_STT_MODEL` / `AW_STT_KEY_FILE` | — / `whisper-1` / — | Your own speech service for voice input: an OpenAI-compatible base address (`/audio/transcriptions`, e.g. `https://api.openai.com/v1`), the model and a file with the key. Faster than Antigravity |
+| `AW_SSH_PORT` | `22` | Port of this host's SSH server, for [a second line over 443](docs/links.md) |
+| `AW_AGENT_ANSWER_MB` | `1` | Largest answer of an external agent that is read (MB) |
 | `AW_MONITOR` / `AW_MONITOR_INTERVAL` | `1` / `120` | Device monitor on/off; seconds between scans of each machine (min 30, only while the panel is open) |
 | `AW_MONITOR_HOSTS` / `AW_MONITOR_EXCLUDE` | — | SSH aliases to monitor only / never connect to (comma-separated) |
 | `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | Workbench › daily tasks: your planner service and its bearer token file; hidden when unset |
 | `TZ` | `UTC` in `serve.sh` | Scheduled tasks run in this time zone |
 | `AW_SNAPSHOT_DAYS` | `7` | Daily data snapshots kept, in `…-snapshots` next to the data directory; `0` turns them off |
+| `AW_CHECKPOINTS` | `30` | File snapshot entries kept per chat; older ones can no longer be undone |
 | `AW_CONV_CACHE_MB` | 1% of memory | Whole conversations kept in memory, by size on disk; the others are read when opened |
 | `AW_CASEBOOK` | `~/.claude/casebook/cases.jsonl` | Your past corrections, one JSON object per line; the closest few go along with each message, whichever AI answers. Nothing is added without the file; empty turns it off |
 

@@ -2,6 +2,7 @@
 // server, and the line a message gets when it links to a chat. Only replies the owner started hold
 // a token for that server (run-tools.js); the members of a shared project have a server of their
 // own (team-mcp.js) without this tool, because chats are never part of what is shared.
+import { withMarks } from './cleaned-files.js';
 import { pathTo } from './store.js';
 
 export const CONVERSATION_TOOL = 'read_conversation';
@@ -53,7 +54,7 @@ const sizeOf = (value) => Buffer.byteLength(JSON.stringify(value, null, 2));
  * `key` stays the same while a reply is still being written, so a cursor does too.
  */
 function entriesOf(message) {
-  const files = (list) => ((list || []).length ? { attachments: list.map((a) => a.name) } : {});
+  const files = (list) => ((list || []).length ? { attachments: list.map((a) => (a.cleaned ? `${a.name}（文件已清理）` : a.name)) } : {});
   if (message.role === 'user') {
     const text = message.parts.filter((p) => p.type === 'text').map((p) => p.text || '').join('');
     return [{ key: `${message.id}.0`, role: 'user', at: message.createdAt, text, ...files(message.attachments) }];
@@ -72,7 +73,8 @@ function entriesOf(message) {
   // How a reply ended belongs to its end; one without a word still has it.
   if (message.status !== 'done') {
     if (out.at(-1)?.role !== 'assistant') out.push({ role: 'assistant', at: message.createdAt, text: '' });
-    Object.assign(out.at(-1), { status: message.status, ...(message.error ? { error: message.error } : {}) });
+    const note = message.delivery?.note; // of an agent on another platform (agent-runner.js)
+    Object.assign(out.at(-1), { status: message.status, ...(message.error ? { error: message.error } : note ? { note } : {}) });
   }
   return out.map((e, i) => ({ key: `${message.id}.${i}`, ...e }));
 }
@@ -94,11 +96,11 @@ function tailStart(text, room) {
  * One page of the branch on show, newest first in pages and oldest first within one: { messages,
  * before }. `before` is `<message>.<entry>`, with `:<characters>` when that entry was cut there.
  */
-export function conversationPage(conv, before = null, room = PAGE_BYTES) {
+export function conversationPage(conv, before = null, room = PAGE_BYTES, cleaned = () => null) {
   const cursor = before ? /^(([\w-]+)\.\d+)(?::(\d+))?$/.exec(before) : null;
   if (before && !(cursor && conv.messages.some((m) => m.id === cursor[2]))) throw new Error('before 无效：请用上一次返回的值，或不填从最新的开始');
   // A cursor stays on the branch it was given for, even if another one is on show by now.
-  const entries = pathTo(conv, cursor ? cursor[2] : conv.leafId).flatMap(entriesOf);
+  const entries = pathTo(conv, cursor ? cursor[2] : conv.leafId).flatMap((m) => entriesOf(withMarks(m, cleaned)));
   let end = entries.length;
   let cut = null;
   if (cursor) {
@@ -136,14 +138,14 @@ export function conversationPage(conv, before = null, room = PAGE_BYTES) {
   return { messages, before: end > 0 ? entries[end].key : null };
 }
 
-/** @param ctx  { get(id), projectName(id), serviceName(conv), isRunning(id) } */
-export function conversationToolCall({ get, projectName, serviceName, isRunning }, args = {}) {
+/** @param ctx  { get(id), projectName(id), serviceName(conv), isRunning(id), cleaned(uploadId) } */
+export function conversationToolCall({ get, projectName, serviceName, isRunning, cleaned }, args = {}) {
   const id = idIn(args.id);
   if (!id) throw new Error('请给出对话链接，或链接里 # 后面的 id');
   const conv = get(id);
   if (!conv) throw new Error('没有这个对话：可能已被删除，或者链接不是这个 MambaBot 的');
   const leaf = conv.messages.find((m) => m.id === conv.leafId);
-  const { messages, before } = conversationPage(conv, args.before ? String(args.before) : null);
+  const { messages, before } = conversationPage(conv, args.before ? String(args.before) : null, PAGE_BYTES, cleaned);
   return {
     note: REFERENCE,
     id: conv.id, title: titleOf(conv), project: projectName(conv.projectId), service: serviceName(conv),

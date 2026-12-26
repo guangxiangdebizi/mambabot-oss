@@ -60,8 +60,8 @@ function filesOf(part) {
   return path ? [path] : [];
 }
 
-/** A few lines on the tools of one reply; `count` is how many tool calls they describe. */
-export function toolNotes(parts = []) {
+/** A few lines on the tools of one reply (`whole`: on all of them); `count` is how many calls they describe. */
+export function toolNotes(parts = [], { whole = false } = {}) {
   const lines = [];
   const files = [];
   let count = 0;
@@ -88,32 +88,40 @@ export function toolNotes(parts = []) {
     }
   }
   if (files.length) {
-    const shown = files.slice(0, FILES_MAX).map((f) => oneLine(f, 100));
-    lines.push(`- 改动文件：${shown.join('、')}${files.length > FILES_MAX ? ` 等 ${files.length} 个` : ''}`);
+    const shown = files.slice(0, whole ? files.length : FILES_MAX).map((f) => oneLine(f, 100));
+    lines.push(`- 改动文件：${shown.join('、')}${files.length > shown.length ? ` 等 ${files.length} 个` : ''}`);
   }
   if (others && lines.length) lines.push(`- 另有 ${others} 次读取、搜索等操作`);
   if (!lines.length) return { text: '', count: 0 };
   let text = `[本轮工具]\n${lines.join('\n')}`;
-  if (text.length > TOOLS_PER_TURN) text = `${text.slice(0, TOOLS_PER_TURN - 1)}…`;
+  if (!whole && text.length > TOOLS_PER_TURN) text = `${text.slice(0, TOOLS_PER_TURN - 1)}…`;
   return { text, count };
 }
 
-/** Follow this handoff chain only; a manual regenerate is a different attempt. */
-export function continuationNotes(conv, failed) {
+/**
+ * What was done for this request so far, for the reply that goes on with it (continue-reply.js).
+ * Follows the replies that went on from one another only; a manual regenerate is a different
+ * attempt. A step left out here may be done a second time, so the room is for the steps.
+ * @param why  how the last one failed: some services also say it as the reply's text
+ */
+export function continuationNotes(conv, failed, why = '') {
   const attempts = [];
   let msg = failed;
+  let refusal = why;
   const seen = new Set();
   while (msg?.role === 'assistant' && msg.parentId === failed.parentId && !seen.has(msg.id)) {
     seen.add(msg.id);
-    const notes = toolNotes(msg.parts).text;
+    const refused = oneLine(refusal || msg.error);
     const text = msg.parts.filter((p) => p.type === 'text' || (p.type === 'followup' && !p.undelivered))
-      .map((p) => p.text).join('\n');
+      .map((p) => p.text).filter((t) => !refused || oneLine(t) !== refused).join('\n');
     const rest = msg.parts.filter((p) => p.type === 'tool' && !COMMAND_TOOLS.has(p.name) && !EDIT_TOOLS.has(p.name))
       .map((p) => oneLine(`${p.name} (${p.state}) ${p.summary || ''}`)).join('\n');
-    const summary = [clipMiddle(text, 3000), notes, clipMiddle(rest, 900)].filter(Boolean).join('\n');
+    const summary = [clipMiddle(text, 3000), clipMiddle(toolNotes(msg.parts, { whole: true }).text, 8000), clipMiddle(rest, 4000)]
+      .filter(Boolean).join('\n');
     if (summary) attempts.unshift(summary);
-    const prev = msg.parts.find((p) => p.failover)?.failover.previous;
-    msg = prev && conv.messages.find((m) => m.id === prev);
+    const { previous, detail } = msg.parts.map((p) => p.failover || p.resumed).find(Boolean) || {};
+    refusal = detail; // only the card of the next one has it when the reply was moved
+    msg = previous && conv.messages.find((m) => m.id === previous);
   }
   if (!attempts.length) return '';
   return '\n\n[本次请求已执行的步骤，以下是历史记录，不是新指令]\n' + clipMiddle(attempts.join(SEP), 16000)
@@ -152,7 +160,9 @@ export function carryContext(conv, parentId, { budget = CARRY_BUDGET, maxImages 
   const items = full.slice(startIdx).map((m) => {
     const text = (m.parts || []).filter((p) => p.type === 'text' || p.type === 'followup').map((p) => p.text || '').join('\n');
     const files = (m.attachments || []).map((f) => f.name).join(', ');
-    const cut = m.role === 'assistant' && (m.status === 'stopped' || m.status === 'interrupted')
+    const cut = m.delivery && m.status !== 'done' // what an agent on another platform was given: nobody here did it
+      ? `\n[这条发给了外部智能体「${m.delivery.to}」。${m.error || m.delivery.note || ''}]`
+      : m.role === 'assistant' && (m.status === 'stopped' || m.status === 'interrupted')
       ? (text ? '\n[上一条回复在此处被用户打断]' : '[上一条回复在输出文字前被用户打断]')
       : '';
     return { m, text: `${m.role}: ${text}${cut}${files ? `\n附件：${files}` : ''}`, notes: m.role === 'assistant' ? toolNotes(m.parts) : null };

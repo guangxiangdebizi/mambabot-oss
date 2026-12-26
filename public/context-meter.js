@@ -10,7 +10,7 @@ const R = 8.5;
 const CIRC = 2 * Math.PI * R; // ~53.407
 const $ = (id) => document.getElementById(id);
 
-const PROVIDER_LABELS = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Antigravity' };
+const PROVIDER_LABELS = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Antigravity', webhook: '外部智能体' };
 
 let currentMeter = null;
 const listeners = new Set();

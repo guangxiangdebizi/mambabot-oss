@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { LinkWatch, readExtra, summarize } from '../src/link-watch.js';
-import { createLineProbe, readBanner } from '../src/link-probe.js';
+import { createLineProbe, pathPorts, readBanner } from '../src/link-probe.js';
 import { makeDirs } from './helpers.js';
 
 const MIN = 60 * 1000;
@@ -161,4 +161,46 @@ test('the probe asks ssh where an alias leads, and another computer about a stan
     hosts.spawn = () => spawn(process.execPath, ['-e', 'process.exit(255)'], { stdio: ['pipe', 'pipe', 'pipe'] });
     assert.equal((await probe({ via: 'pc', host: '127.0.0.1', port })).stage, 'via');
   } finally { server.close(); }
+});
+
+test('a computer with two lines is there while one holds, and the loss of the other is told', async () => {
+  const p = await played(() => true);
+  try {
+    let second = true;
+    let first = true;
+    const path = (port, up) => ({ port, ...(up ? { up } : refused) });
+    p.watch.probe = async () => ({ ...(first || second ? { up: true } : refused), paths: [path(23671, first), path(23681, second)] });
+    await p.run(10);
+    assert.deepEqual(p.watch.view().map((l) => [l.name, l.online]), [['电脑', true], ['电脑 · 主线路', true], ['电脑 · 备用线路', true]]);
+    second = false;
+    await p.run(7);
+    assert.equal(p.notices.length, 1);
+    assert.match(p.notices[0].title, /^线路断开：电脑 · 备用线路$/);
+    assert.match(p.notices[0].body, /只剩另一条线路/);
+    assert.equal(p.notices[0].severity, 'high');
+    assert.deepEqual(p.watch.view().map((l) => l.online), [true, true, false]);
+    assert.equal(p.watch.patience('pc'), 3 * MIN);
+    // Switched off: one notice, about the computer.
+    first = false;
+    await p.run(10);
+    assert.deepEqual(p.notices.slice(1).map((n) => n.title), ['线路断开：电脑']);
+  } finally { await p.cleanup(); }
+});
+
+test('the lines of a computer are read from its entry in the ssh configuration', async () => {
+  assert.deepEqual(pathPorts('/opt/mb/scripts/link/link-path.py 23671 23681'), [23671, 23681]);
+  assert.deepEqual(pathPorts("python3 '/opt/my app/link-path.py' 23671"), [23671]);
+  assert.equal(pathPorts('nc -X connect proxy 3128'), null);
+  assert.equal(pathPorts('none'), null);
+  const alive = createServer((c) => c.end('SSH-2.0-test\r\n')).listen(0, '127.0.0.1');
+  const dead = createServer(() => {}).listen(0, '127.0.0.1');
+  await Promise.all([once(alive, 'listening'), once(dead, 'listening')]);
+  try {
+    const ports = [dead.address().port, alive.address().port];
+    const script = `console.log('hostname 127.0.0.1\\nport 22\\nproxycommand /x/link-path.py ${ports.join(' ')}')`;
+    const probe = createLineProbe({ hosts: { sshBin: process.execPath, sshPrefixArgs: ['-e', script, '--'], spawnImpl: (await import('node:child_process')).spawn }, bannerMs: 300 });
+    const seen = await probe({ ssh: 'pc' });
+    assert.equal(seen.up, true);
+    assert.deepEqual(seen.paths.map((x) => [x.port, x.up, x.stage]), [[ports[0], false, 'handshakeTimeout'], [ports[1], true, undefined]]);
+  } finally { alive.close(); dead.close(); dead.closeAllConnections?.(); }
 });

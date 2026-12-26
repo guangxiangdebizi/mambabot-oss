@@ -151,6 +151,19 @@
 .mc-form .ui-switch input { min-height: 0; padding: 0; border: 0; }
 .mc-rw { align-self: center; font-size: 12px; color: var(--text-2); }
 
+/* One choice, or a few that belong together (回复语言, 会话标题) */
+.set-stack { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.set-select, .set-fields select {
+  width: 100%; min-width: 0; min-height: 44px; padding: 0 10px; border-radius: 10px;
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+}
+@media (min-width: 768px) { .set-select { max-width: 280px; } }
+.set-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.set-fields .field { min-width: 0; }
+.set-fields .field:first-child { grid-column: 1 / -1; }
+.set-fields .field-label { font-size: 13px; color: var(--text-2); }
+.set-warn { margin: 0; font-size: 13px; line-height: 1.5; color: var(--warn); overflow-wrap: anywhere; }
+
 /* 5. Version & Changelog Panel (strict flex column + min-width: 0 -> zero horizontal overflow!) */
 .ver-slot { display: flex; flex-direction: column; gap: 18px; min-width: 0; max-width: 100%; }
 .ver-hero {

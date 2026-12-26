@@ -15,6 +15,7 @@ import { initSnippets, slashSnippetRows } from './snippets.js';
 import { snippetQuery } from './snippet-fill.js';
 import './voice.js';
 import { ownText } from './translate-view.js';
+import { ENDS } from './agent-reply.js';
 
 export { openSettings, openTasks, openUsage };
 
@@ -64,16 +65,17 @@ export async function exportMarkdown(id) {
   const title = conv.title || '新对话';
   const out = [`# ${title}`, '', `导出于 ${new Date().toLocaleString('zh-CN', { hour12: false })}`, ''];
   for (const m of path) {
-    const who = m.role === 'user' ? '我' : (m.provider === 'codex' ? 'Codex' : m.provider === 'gemini' ? 'Antigravity' : 'Claude');
+    const who = m.role === 'user' ? '我' : m.delivery ? m.delivery.to : (m.provider === 'codex' ? 'Codex' : m.provider === 'gemini' ? 'Antigravity' : 'Claude');
     out.push(`## ${who}`, '');
-    for (const a of m.attachments || []) out.push(`> 附件：${a.name}`);
+    for (const a of m.attachments || []) out.push(`> 附件：${a.name}${a.cleaned ? '（文件已清理）' : ''}`);
     for (const p of m.parts) {
       if (p.type === 'text' && p.text) out.push(ownText(m, p.text), '');
-      else if (p.type === 'file' && p.attachment) out.push(`> 展示的文件：${p.attachment.name}${p.caption ? `（${p.caption}）` : ''}`, '');
+      else if (p.type === 'file' && p.attachment) out.push(`> 展示的文件：${p.attachment.name}${p.attachment.cleaned ? '（文件已清理）' : ''}${p.caption ? `（${p.caption}）` : ''}`, '');
       else if (p.type === 'compact' && p.state === 'done') out.push('*（上下文已压缩）*', '');
       else if (p.type === 'notice') out.push(`> ${p.text}`, '');
       else if (p.type === 'followup') out.push(`**我（追加${p.undelivered ? '，未送达' : ''}）：** ${ownText(p, p.text) || ''}`, '');
     }
+    if (m.delivery && m.status !== 'done') out.push(`> ${[ENDS[m.status]?.[0], m.delivery.taskId && `任务编号 ${m.delivery.taskId}`, m.delivery.note].filter(Boolean).join('。')}`, '');
     if (m.error) out.push(`> ${m.error}`, '');
   }
   const blob = new Blob([`${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`], { type: 'text/markdown;charset=utf-8' });
@@ -242,6 +244,11 @@ function renderStatusSheet() {
     return;
   }
   const { data, error, loading } = status;
+  const outside = runtimeOf(data?.runtime);
+  if (outside?.agent) {
+    body.append(el('p', 'sheet-muted', `这个对话交给「${outside.name}」。它只收到你发的每一条文字，没有上下文可看；花费由对方结算，额度：未知。`));
+    return;
+  }
   const refresh = button(loading ? '读取中…' : '刷新', 'link-btn', () => loadStatus());
   refresh.disabled = loading;
   const ctxSec = section('上下文', el('span', 'sheet-meta', data ? `更新于 ${when(data.fetchedAt)}` : ''), refresh);
@@ -347,7 +354,7 @@ const WEB_COMMANDS = [
   { name: 'fast', argumentHint: '[on|off]', description: '切换当前模型的 ⚡ Fast 快速模式', when: () => Boolean(h.currentSel?.()?.info?.serviceTiers?.length), run: () => h.toggleFastMode?.() },
   { name: 'btw', argumentHint: '<问题>', description: '旁路提问：在右侧“提问”面板马上回答，不打断当前任务', needs: 'btw', mod: 'side', run: () => h.setComposer('/btw ') },
   { name: 'compact', description: '压缩当前对话上下文，释放空间', needs: 'compact', run: () => h.sendCommand('/compact') },
-  { name: 'handoff', argumentHint: '[主题]', description: '一键让当前 AI 写交接文档存到项目目录，方便换对话/换号/换模型接手', run: () => h.openHandoff?.() },
+  { name: 'handoff', argumentHint: '[主题]', description: '一键让当前 AI 写交接文档存到项目目录，方便换对话/换号/换模型接手', when: () => h.currentRuntime()?.features?.session !== false, run: () => h.openHandoff?.() },
   { name: 'status', description: '查看当前对话上下文占用和花费', run: () => openStatus() },
   { name: 'context', description: '同 /status：上下文占用明细', needs: 'context', run: () => openStatus() },
   { name: 'cost', description: '同 /status：本对话花费', run: () => openStatus() },

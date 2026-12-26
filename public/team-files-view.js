@@ -102,7 +102,8 @@ export function createTeamFiles(hooks) {
   });
 
   function startEdit() {
-    st.edit = { text: st.file.text || '', was: st.file.text || '' };
+    const text = (st.file.text || '').replace(/\r\n?/g, '\n'); // as the box will give it back
+    st.edit = { text, was: text };
     hooks.changed();
   }
   async function saveEdit(go) {

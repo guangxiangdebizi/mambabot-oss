@@ -11,11 +11,13 @@ import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
 import { APP_VERSION } from './version.js';
 import { carryOver } from './handoff.js';
 import { runtimeId } from './runtimes.js';
+import { LIMIT_REACHED } from './remote-meta.js';
 import { appendMain, noteSubAgents, ofSubAgent, updateSubAgent } from './codex-agents.js';
 import { pathTo } from './store.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { buildContextMeter, createMeterEmitter, extractCodexLastTokens } from './context-meter.js';
 import { codexInput, codexMcpConfig, codexProcessConfig } from './codex-config.js';
+import { filesOfItem, noteCodexItem } from './codex-files.js';
 import {
   approvalOf, clip, codexCommands, codexContext, codexModels, codexPermissions,
   codexThreadPlan, safeJson, sumUsage,
@@ -212,7 +214,7 @@ export class CodexService {
   noteFailure(error) {
     if (this.custom) return this.setAvailability('error', 'Codex 服务商检查失败，请核对配置、模型和 API Key');
     if (AUTH_ERROR.test(error.message)) return this.setAvailability('authentication_required', 'Codex 登录已失效，请通过官方 ChatGPT 登录重新授权');
-    if (/usage limit|hit your (?:\w+ )?limit|quota (?:exceeded|exhausted)|out of credits/i.test(error.message)) return this.setAvailability('limit', 'Codex 额度已用完');
+    if (LIMIT_REACHED.test(error.message)) return this.setAvailability('limit', 'Codex 额度已用完');
     return this.setAvailability('error', this.remote ? `Codex 暂不可用：${error.message}` : 'Codex 连接未通过检查');
   }
   async read(client) {
@@ -445,7 +447,8 @@ export class CodexRunner {
     rejoinSteered(this.manager, run, client, steered);
     for (const { id, ...a } of approvals) {
       client.serverRequests.add(a.requestId);
-      this.hold(run, id, a, (result) => client.answer(a.requestId, result));
+      const paths = filesOfItem(run.items.get(a.params.itemId));
+      this.hold(run, id, a, (result) => this.giveHeld(run, a.requestId, run.held.after(a.requestId, paths, result)));
     }
     this.follow(run, this.turns(run, client.rejoin(was, run.turnEnd)));
   }
@@ -496,6 +499,7 @@ export class CodexRunner {
     }
     if (method === 'item/started' || method === 'item/completed') {
       const item = params.item; const completed = method === 'item/completed';
+      noteCodexItem(this.manager.turnFiles, run, item, { completed, at: params.completedAtMs || Date.now() });
       if (completed) run.items.delete(item.id); else run.items.set(item.id, item);
       if (item.type === 'userMessage') {
         handleUserMessageEcho(this.manager, run, item);
@@ -571,8 +575,13 @@ export class CodexRunner {
       const index = run.translator.pushPart({ type: 'approval', id, tool: command ? 'Codex command' : file ? 'Codex file change' : mcpApproval ? `${params.serverName} · ${params._meta.tool_name}` : 'Codex permission',
         summary: clip(params.command || params.reason || params.message || questions.map((q) => q.question).join(' ')).slice(0, 240),
         detail: clip(safeJson({ ...params, ...(item ? { item } : {}) })), state: 'pending', canAllowForRun: false });
-      this.hold(run, id, { index, requestId, method, params }, resolve);
+      this.hold(run, id, { index, requestId, method, params }, (answer) => resolve(run.held.after(requestId, filesOfItem(item), answer)));
     });
+  }
+  /** An answer from before a restart: the client was not asked for it, so it does not wait for it by itself. */
+  giveHeld(run, requestId, answer) {
+    run.client.serverRequests.add(requestId);
+    Promise.resolve(answer).then((result) => run.client.answer(requestId, result));
   }
   hold(run, id, approval, resolve) {
     const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.manager.cfg.approvalTimeoutMs);

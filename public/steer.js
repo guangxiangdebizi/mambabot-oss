@@ -121,7 +121,7 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
 }
 
 export function attachmentsToComposerItems(attachments = [], makeKey = () => `${Date.now()}-${Math.random()}`) {
-  return (attachments || []).filter((a) => a && a.id).map((a) => ({
+  return (attachments || []).filter((a) => a && a.id && !a.cleaned).map((a) => ({
     key: makeKey(), id: a.id, name: a.name || '附件', type: a.type || 'application/octet-stream',
     size: a.size || 0, image: Boolean(a.image), status: 'ready',
     url: a.image ? `/api/uploads/${encodeURIComponent(a.id)}` : null,

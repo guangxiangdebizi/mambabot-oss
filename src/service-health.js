@@ -3,6 +3,7 @@
 // stalled and pages that went blank for a moment, for no visible reason.
 
 import { statfs } from 'node:fs/promises';
+import { diskReserve } from './fsutil.js';
 
 const STABLE_MS = 60 * 1000; // a start that lasts this long is one that worked
 
@@ -67,8 +68,7 @@ export function watchDisk({ dir, notifications, log = console, stat = statfs, ev
   const check = async () => {
     const s = await stat(dir);
     const free = s.bavail * s.bsize;
-    // What shared projects keep free as well (team-files.js); a tenth of a small disk.
-    const low = free < Math.min(3 * GB, s.blocks * s.bsize * 0.1);
+    const low = free < diskReserve(s); // what shared projects keep free as well (team-files.js)
     if (low && !told) {
       log.warn(`磁盘快满了 剩余=${(free / GB).toFixed(1)}GB`);
       await notifications.dispatch({ kind: 'disk_low', severity: 'high', title: `服务器磁盘只剩 ${(free / GB).toFixed(1)} GB`, body: '写满以后对话和文件会存不进去。请清理不用的大文件，或扩容磁盘。' });

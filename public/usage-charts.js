@@ -276,12 +276,15 @@ export function renderOverviewTab(data, uiState, { onJumpTab, onStateChange }) {
   // Legend row for stacked engine bars
   const leg = el('div', 'ua-legend-inline');
   if (chartMode === 'bar' && metricDef.id !== 'active') {
-    for (const pk of provOrder) {
-      if (!(data.byProvider || []).some((p) => p.key === pk)) continue;
+    const there = data.byProvider || [];
+    const named = (cls, text) => {
       const item = el('span', 'ua-leg-item');
-      item.append(el('span', `ua-dot ${providerCls(pk)}`), el('span', '', providerName(pk)));
+      item.append(el('span', `ua-dot ${cls}`), el('span', '', text));
       leg.append(item);
-    }
+    };
+    for (const pk of provOrder) if (there.some((p) => p.key === pk)) named(providerCls(pk), providerName(pk));
+    const others = there.filter((p) => !provOrder.includes(p.key)); // they share one colour
+    if (others.length) named('p-other', others.map((p) => providerName(p.key, p.label)).join('、'));
   }
   trendCard.append(svg);
   if (leg.childElementCount) trendCard.append(leg);

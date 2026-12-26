@@ -18,7 +18,7 @@ export function runnerKey(provider, cfg, remote) {
   if (acpAdapter(provider)) {
     const enabled = remote ? cfg.remoteAcpProviders : cfg.acpProviders;
     if (!enabled?.includes(provider)) throw new Error('该 ACP 服务未启用');
-  } else if (!['claude', 'codex', 'gemini'].includes(provider)) throw new Error('未知 AI 服务');
+  } else if (!['claude', 'codex', 'gemini', 'webhook'].includes(provider)) throw new Error('未知 AI 服务');
   return provider;
 }
 export const adapterField = (key) => Object.fromEntries(ACP_ADAPTERS.map((a) => [a.id, a[key]]));

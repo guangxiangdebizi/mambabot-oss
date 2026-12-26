@@ -26,7 +26,7 @@ export function remoteFilePath(raw, cwd) {
 
 /**
  * The file at `raw` on the computer of `remote` (a run's: host, name, cwd), copied into a new
- * directory under `dir`. Resolves to { path, size, cleanup }; throws with the reason to tell the AI.
+ * directory under `dir`. Resolves to { path, size, cleanup, from }; throws with the reason to tell the AI.
  */
 export async function fetchRemoteFile(hosts, remote, raw, dir) {
   const p = remoteFilePath(raw, remote.cwd);
@@ -60,7 +60,7 @@ export async function fetchRemoteFile(hosts, remote, raw, dir) {
     await cleanup();
     throw new Error(why(res, `从「${remote.name || remote.host}」取回 ${shown} 失败`));
   }
-  return { path: local, size, cleanup };
+  return { path: local, size, cleanup, from: { path: shown, machine: remote.name || remote.host } };
 }
 
 /** For MediaMcp: a run's file when it runs on another computer, null when it runs here. */

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isSafeTaskTool } from './task-tool-policy.js';
+import { isRunReport, isSafeTaskTool } from './task-tool-policy.js';
 import { AcpClient } from './acp-client.js';
 import { AcpError } from './acp-errors.js';
 import { acpDiagnosticsFor } from './acp-diagnostics.js';
@@ -9,15 +9,18 @@ import { buildContextMeter, createMeterEmitter, extractGeminiContext } from './c
 import { pathTo } from './store.js';
 import {
   VERIFICATION_ERROR, VERIFICATION_REQUIRED, acpContent, acpToolOutput, clipStr, geminiSessionPlan,
-  historyText, normalizeAcpTool, resolveGeminiMode, resolveGeminiSelection, safeAcpJson,
+  historyText, limitNotice, normalizeAcpTool, resolveGeminiMode, resolveGeminiSelection, safeAcpJson,
 } from './gemini-protocol.js';
+import { usedUp } from './limit-reset.js';
 import { killProcessTree } from './proc.js';
+import { filesOfCall, noteAcpTool } from './acp-files.js';
 import { throughTunnel } from './run-link.js';
 import { followOutput, startCheckpoint } from './run-recovery.js';
 import { carryOver } from './handoff.js';
+import { FOLLOW, languageWord, replyLanguage } from './reply-language.js';
 
 const MODEL_NOT_FOUND = /\b404\b|model.*not found|unsupported model|unknown model/i;
-const COMPACT_PROMPT = '请将以上对话历史整理为一份精炼、信息无损的中文上下文交接摘要（保留目标、已确定结论、关键文件与代码改动、待办事项，禁止调用任何工具），供后续对话直接续接。';
+const compactPrompt = (language) => `请将以上对话历史整理为一份精炼、信息无损的${replyLanguage(language) === FOLLOW ? '、和对话同一种语言的' : languageWord(language)}上下文交接摘要（保留目标、已确定结论、关键文件与代码改动、待办事项，禁止调用任何工具），供后续对话直接续接。`;
 
 /** Replies by Antigravity (or the Gemini CLI); part of RunManager. */
 export class GeminiRunner {
@@ -152,7 +155,7 @@ export class GeminiRunner {
       await client.request('session/set_mode', { sessionId: session.sessionId, modeId: 'plan' }).catch(() => {});
     }
     if (opts.model) await this.selectModel(run, session, opts);
-    return this.begin(run, [{ type: 'text', text: `${history}\n\n${COMPACT_PROMPT}` }]);
+    return this.begin(run, [{ type: 'text', text: `${history}\n\n${compactPrompt(this.manager.replyLanguage())}` }]);
   }
 
   async selectModel(run, session, opts) {
@@ -296,7 +299,7 @@ export class GeminiRunner {
       compact: run.compact, attemptedModelId: run.attemptedModelId,
       pendingSteer: run.pendingSteer ? { id: run.pendingSteer.id, entry: run.pendingSteer.entry, prompt: run.pendingSteer.prompt } : null,
       steerUnsupported: Boolean(run.steerUnsupported),
-      approvals: [...run.approvals].map(([id, { index, options, autoKey, requestId }]) => ({ id, index, options, autoKey, requestId })),
+      approvals: [...run.approvals].map(([id, { index, options, autoKey, requestId, paths }]) => ({ id, index, options, autoKey, requestId, paths })),
     };
   }
 
@@ -309,7 +312,7 @@ export class GeminiRunner {
     const client = this.connect(run, { child });
     client.sessionId = run.sessionId;
     run.images = state.images;
-    for (const { id, ...a } of state.approvals) this.hold(run, id, a, (result) => client.answer(a.requestId, result));
+    for (const { id, ...a } of state.approvals) this.hold(run, id, a, (result) => this.giveHeld(run, a.requestId, run.held.after(a.requestId, a.paths || [], result)));
     const turn = client.rejoinWithId(state.client);
     run.activeTurn = { id: turn.id, promise: turn.promise, entry: run.pendingSteer?.id === turn.id ? run.pendingSteer.entry : null };
     this.follow(run, this.turns(run));
@@ -335,12 +338,20 @@ export class GeminiRunner {
     // Antigravity reports a blocked account as message text, but the model can also just talk about
     // verification (e.g. a site's captcha). Only the fixed no-tool probe can tell the two apart.
     if (!this.adapter && VERIFICATION_REQUIRED.test(text) && await this.accountBlocked(run)) throw new Error(VERIFICATION_ERROR);
+    // A turn cut off by a limit also ends as if done. Its usage tells that from an answer about limits.
+    const limit = !this.adapter && limitNotice(text);
+    if (limit && !run.stopRequested && await this.atLimit(run)) throw new Error(limit);
     if (result?.stopReason !== 'end_turn' && !run.stopRequested) throw new Error(`${this.name} 本轮未完成，请检查连接或模型限制`);
   }
 
   async accountBlocked(run) {
     const svc = run.geminiService;
     return svc ? (await svc.check({ force: true, probe: true })).state === 'verification_required' : true;
+  }
+
+  async atLimit(run) {
+    const usage = await run.geminiService?.probeUsage?.({ force: true });
+    return usedUp(usage, run.msg.modelUsed || run.msg.requested?.model).length > 0;
   }
 
   update(run, u) {
@@ -388,6 +399,7 @@ export class GeminiRunner {
     }
     if (norm.summary) part.summary = norm.summary;
     if (norm.detail && !part.detail) part.detail = norm.detail;
+    noteAcpTool(this.manager.turnFiles, run, u, part.name);
     const nextState = u.status === 'completed' ? 'done' : u.status === 'failed' ? 'error' : 'running';
     if (part.state === 'running' || nextState !== 'running') part.state = nextState;
     if (u.content) {
@@ -406,10 +418,11 @@ export class GeminiRunner {
     const call = params.toolCall || {};
     const norm = normalizeAcpTool(call);
     const autoKey = norm.name || call.kind || call.title || 'tool';
-    const safeTask = this.key === 'gemini' && (!call.kind || call.kind === 'other')
-      && !call.rawInput?.command && !call.rawInput?.CommandLine && isSafeTaskTool(norm.name);
+    const safeTask = (this.adapter ? isRunReport : isSafeTaskTool)(norm.name) && (!call.kind || call.kind === 'other')
+      && !call.rawInput?.command && !call.rawInput?.CommandLine;
+    const paths = filesOfCall(call, norm.name);
     if (allowOpt && (safeTask || run.autoAllow.has(autoKey))) {
-      return { outcome: { outcome: 'selected', optionId: allowOpt.optionId } };
+      return run.held.after(requestId, paths, { outcome: { outcome: 'selected', optionId: allowOpt.optionId } });
     }
     return new Promise((resolve) => {
       const id = randomUUID();
@@ -417,9 +430,12 @@ export class GeminiRunner {
         type: 'approval', id, tool: norm.name, summary: norm.summary || call.title || '',
         detail: norm.detail || clipStr(safeAcpJson(call), 12000), state: 'pending', canAllowForRun: Boolean(allowOpt),
       });
-      this.hold(run, id, { index, options, autoKey, requestId }, resolve);
+      this.hold(run, id, { index, options, autoKey, requestId, paths }, (answer) => resolve(run.held.after(requestId, paths, answer)));
     });
   }
+
+  /** An answer from before a restart. */
+  giveHeld(run, requestId, answer) { Promise.resolve(answer).then((result) => run.client.answer(requestId, result)); }
 
   /** Waits for the owner's answer, for a limited time. */
   hold(run, id, approval, resolve) {

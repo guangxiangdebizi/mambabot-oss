@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { typeOf } from './preview.js';
@@ -15,6 +15,7 @@ export const MAX_INLINE_IMAGE = 5 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 8;
 const PARTIAL_KEEP_MS = 24 * 60 * 60 * 1000; // an upload nobody has come back to
 const MAX_PARTIALS = 32;
+const UPLOAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
 // Type of a file Claude shows from disk, by extension; unknown types download as binary.
@@ -53,6 +54,16 @@ export class UploadStore {
       const st = await stat(join(this.partialDir, name)).catch(() => null);
       if (st && Date.now() - st.mtimeMs > PARTIAL_KEEP_MS) await rm(join(this.partialDir, name), { force: true });
     }
+    await this.#takeAway([...this.items.values()].filter((u) => u.leaving));
+    // A clean-up or its undoing was cut short: where the file is there whole, it was not cleaned.
+    let back = 0;
+    for (const u of this.items.values()) {
+      if (!u.cleaned) continue;
+      if ((await stat(u.path).catch(() => null))?.size !== u.size) { await this.#deleteFile(u); continue; }
+      delete u.cleaned;
+      back += 1;
+    }
+    if (back) await this.persist();
   }
 
   persist() {
@@ -60,7 +71,107 @@ export class UploadStore {
   }
 
   get(id) {
-    return this.items.get(id) || null;
+    const u = this.items.get(id);
+    return u && !u.leaving && !u.cleaned ? u : null;
+  }
+
+  /** What is still known of an upload whose file was cleaned away: `cleaned` is when. Else null. */
+  cleaned(id) {
+    const u = this.items.get(id);
+    return u?.cleaned ? u : null;
+  }
+
+  /** The uploads whose files are there, and the entries of those that were cleaned away. */
+  list() { return [...this.items.keys()].map((id) => this.get(id)).filter(Boolean); }
+  listCleaned() { return [...this.items.values()].filter((u) => u.cleaned); }
+
+  /** Files that have a folder here but no entry: an upload the server ended in the middle of. */
+  async strays() {
+    const found = [];
+    for (const id of await readdir(this.root).catch(() => [])) {
+      if (!UPLOAD_ID.test(id) || this.items.has(id)) continue;
+      const [name] = await readdir(join(this.root, id)).catch(() => []);
+      const path = name && join(this.root, id, name);
+      const st = path && await stat(path).catch(() => null);
+      if (st?.isFile()) found.push({ id, name, type: EXT_TYPES[extname(name).toLowerCase()] || 'application/octet-stream', size: st.size, path, createdAt: st.mtime.toISOString() });
+    }
+    return found;
+  }
+
+  /** Gives strays an entry, so that they can be cleaned and taken back like the rest. */
+  adopt(strays) { for (const s of strays) if (!this.items.has(s.id)) this.items.set(s.id, s); }
+
+  /* ---------- taking files away ----------
+   * The index always says it first, and `load` sorts out what a crash left half done. So there is
+   * never an entry that promises a file which is gone, nor a file left behind that no entry names. */
+
+  /** Deletes one finished upload, its file and its entry. Resolves to the bytes it took, 0 when it is not there. */
+  async remove(id) {
+    const u = this.get(id);
+    if (!u) return 0;
+    u.leaving = true;
+    await this.persist();
+    await this.#takeAway([u]);
+    return u.size;
+  }
+
+  /**
+   * Takes the files of these uploads away and keeps their entries, marked, for the messages that show
+   * them (cleaned-files.js) and for `restore`. `origins`: id → where a file came from, for entries that
+   * do not say. Resolves to { files, bytes, failed }: how much went, and how many files would not go.
+   */
+  async clean(ids, { at = new Date().toISOString(), origins = new Map() } = {}) {
+    const going = ids.map((id) => this.get(id)).filter(Boolean);
+    if (!going.length) return { files: 0, bytes: 0, failed: 0 };
+    for (const u of going) Object.assign(u, { cleaned: at }, u.from || !origins.get(u.id) ? {} : { from: origins.get(u.id) });
+    try { await this.persist(); } catch (err) {
+      for (const u of going) delete u.cleaned; // nothing has happened yet
+      throw err;
+    }
+    let failed = 0;
+    for (const u of going) await this.#deleteFile(u).catch(() => { failed += 1; }); // one that stays is found by the next start
+    return { files: going.length, bytes: going.reduce((n, u) => n + u.size, 0), failed };
+  }
+
+  /** Puts cleaned files back. `copyOf(u)`: path of a copy, or null. Resolves to { files, bytes, missing }. */
+  async restore(ids, copyOf) {
+    const back = [];
+    try {
+      for (const u of ids.map((id) => this.cleaned(id)).filter(Boolean)) {
+        const copy = await copyOf(u);
+        if (!copy) continue;
+        back.push(u);
+        await mkdir(dirname(u.path), { recursive: true, mode: 0o700 });
+        await copyFile(copy, u.path, constants.COPYFILE_FICLONE);
+      }
+    } catch (err) { // the disk is full, say: all or nothing
+      for (const u of back) await this.#deleteFile(u).catch(() => {});
+      throw err;
+    }
+    for (const u of back) delete u.cleaned;
+    if (back.length) await this.persist();
+    return { files: back.length, bytes: back.reduce((n, u) => n + u.size, 0), missing: ids.length - back.length };
+  }
+
+  /** Drops the entries of cleaned files, once nothing shows them and nothing can bring them back. */
+  async forget(ids) {
+    const gone = ids.filter((id) => this.cleaned(id) && this.items.delete(id));
+    if (gone.length) await this.persist();
+  }
+
+  /** Every upload has a folder named by its id. Of a file that lies elsewhere only itself goes. */
+  #deleteFile(u) {
+    const folder = dirname(u.path);
+    return rm(basename(folder) === u.id ? folder : u.path, { recursive: true, force: true });
+  }
+
+  async #takeAway(items) {
+    if (!items.length) return;
+    for (const u of items) {
+      await this.#deleteFile(u);
+      this.items.delete(u.id);
+    }
+    await this.persist();
   }
 
   /** Streams the request body to disk; rejects bodies over MAX_UPLOAD. */
@@ -194,8 +305,11 @@ export class UploadStore {
     await rm(`${p.file}.json`, { force: true });
   }
 
-  /** Copies a file from this host into the store (for files Claude shows the owner). */
-  async importFile(src) {
+  /**
+   * Copies a file from this host into the store (for files Claude shows the owner). `from`: where it
+   * really came from, { path, machine? }: all that is left to go by once the copy has been cleaned away.
+   */
+  async importFile(src, { from = { path: src } } = {}) {
     const id = randomUUID();
     const dir = join(this.root, id);
     await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -210,7 +324,7 @@ export class UploadStore {
     const { size } = await stat(file);
     return this.add({
       id, name, type: EXT_TYPES[extname(name).toLowerCase()] || typeOf(name) || 'application/octet-stream',
-      size, path: file, source: 'claude',
+      size, path: file, source: 'claude', from,
     });
   }
 

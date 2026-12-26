@@ -23,12 +23,12 @@ export const SLOT_ALIASES = {
 
 const ALL_SLOTS = [...SLOT_IDS];
 export const WIDGET_DEFS = [
-  { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'paperclip', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['upload_file', 'attach', 'attachment'] },
+  { id: 'upload', label: '上传文件或图片', short: '上传', icon: 'paperclip', category: 'composer', displayKind: 'action', runtimeFeature: 'files', allowedSlots: ALL_SLOTS, aliases: ['upload_file', 'attach', 'attachment'] },
   { id: 'slash', label: '插入指令 (/)', short: '指令', icon: 'slash', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['slash_cmd', 'commands'] },
-  { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', allowedSlots: ALL_SLOTS, aliases: ['permission_mode', 'permission', 'permissions'] },
-  { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', allowedSlots: ALL_SLOTS, aliases: ['context_meter', 'ctx', 'status'] },
+  { id: 'perm', label: '权限模式', short: '权限', icon: 'shield', category: 'composer', displayKind: 'state', runtimeFeature: 'session', allowedSlots: ALL_SLOTS, aliases: ['permission_mode', 'permission', 'permissions'] },
+  { id: 'context', label: '上下文与花费', short: '上下文', icon: 'gauge', category: 'composer', displayKind: 'metric', runtimeFeature: 'session', allowedSlots: ALL_SLOTS, aliases: ['context_meter', 'ctx', 'status'] },
   { id: 'compact', label: '压缩上下文', short: '压缩', icon: 'collapse', category: 'composer', displayKind: 'action', runtimeFeature: 'compact', supportsRule: true, defaultWhen: 'conditional', defaultConditions: [{ fact: 'context_pct', op: '>=', value: 75 }, { fact: 'can_compact', op: '==', value: true }], allowedSlots: ALL_SLOTS, aliases: ['compact_action', 'compress'] },
-  { id: 'handoff', label: '写交接文档', short: '交接', icon: 'file-text', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['handoff_doc', 'write_handoff', '交接文档'] },
+  { id: 'handoff', label: '写交接文档', short: '交接', icon: 'file-text', category: 'composer', displayKind: 'action', runtimeFeature: 'session', allowedSlots: ALL_SLOTS, aliases: ['handoff_doc', 'write_handoff', '交接文档'] },
   { id: 'model', label: '模型与推理强度', short: '模型', icon: 'sliders', category: 'composer', displayKind: 'state', allowedSlots: ALL_SLOTS, aliases: ['model_picker', 'composer_model'] },
   { id: 'translate', label: '发送前翻译', short: '翻译', icon: 'languages', category: 'composer', displayKind: 'toggle', allowedSlots: ALL_SLOTS, aliases: ['translate_on_send', 'translation', '翻译'] },
   { id: 'voice', label: '语音输入', short: '语音', icon: 'mic', category: 'composer', displayKind: 'action', allowedSlots: ALL_SLOTS, aliases: ['mic', 'microphone', 'speech', 'dictation'] },

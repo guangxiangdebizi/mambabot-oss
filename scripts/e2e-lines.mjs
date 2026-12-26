@@ -2,7 +2,9 @@
 // 设备监控 › 线路, and a reply that waits for a computer that just dropped, on two phones and a desktop.
 //   node scripts/e2e-lines.mjs [folder for screenshots]   (PLAYWRIGHT_PATH, CHROME_BIN as for e2e-geometry.mjs)
 import path from 'node:path';
+import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { client, makeDirs, startApp, until } from '../test/helpers.js';
 
@@ -15,7 +17,7 @@ const SCREENS = {
 };
 const HOUR = 3600 * 1000;
 
-/** Four lines: steady, down now, coming and going, and a standby nobody has looked at yet. */
+/** Three computers and a standby: steady (over two lines), down now, coming and going, not looked at yet. */
 async function seed(dirs) {
   const now = Date.now();
   await mkdir(dirs.dataDir, { recursive: true });
@@ -51,8 +53,12 @@ async function onScreen(name, screen) {
   const dirs = await makeDirs();
   await seed(dirs);
   const ssh = path.join(dirs.root, 'ssh_config');
-  await writeFile(ssh, '');
-  const ctx = await startApp(dirs, { sshConfigPath: ssh });
+  const ends = [1, 2].map(() => createServer((s) => { s.on('error', () => {}); s.end('SSH-2.0-test\r\n'); }).listen(0, '127.0.0.1'));
+  await Promise.all(ends.map((s) => once(s, 'listening')));
+  await writeFile(ssh, `Host desk\n  HostName 127.0.0.1\n  ProxyCommand /opt/link-path.py ${ends.map((s) => s.address().port).join(' ')}\n`);
+  const ctx = await startApp(dirs, { sshConfigPath: ssh, remoteSshPrefixArgs: ['-F', ssh] });
+  const { linkWatch } = ctx.app;
+  await linkWatch.look(linkWatch.lines().find((l) => l.id === 'desk'));
   const c = await client(ctx);
   const context = await browser.newContext(screen);
   context.setDefaultTimeout(8000);
@@ -95,8 +101,9 @@ async function onScreen(name, screen) {
       over: r.getBoundingClientRect().right > innerWidth + 1,
     })));
     const by = (n) => rows.find((r) => r.text.startsWith(n)) || {};
-    check('four lines', rows.length === 4, rows);
+    check('four lines, and the two one of them has', rows.length === 6, rows);
     check('steady', by('书房台式机').badge === '连通' && /连通 100%.*没有断过/.test(by('书房台式机').text), by('书房台式机'));
+    check('over two lines', ['主线路', '备用线路'].every((n, i) => rows[i + 1].text.startsWith(`书房台式机 · ${n}`) && rows[i + 1].badge === '连通'), rows);
     check('down now', by('笔记本').badge === '断开' && /SSH 连接被拒绝，已断 12 分钟/.test(by('笔记本').text), by('笔记本'));
     check('coming and going', by('办公室电脑 ').badge === '时断时续' && /断过 \d+ 次，最长 5 分钟 · 多为 SSH 连接超时/.test(by('办公室电脑 ').text), by('办公室电脑 '));
     check('the standby', by('办公室电脑（经笔记本）').badge === '还没检查', by('办公室电脑（经笔记本）'));
@@ -111,6 +118,7 @@ async function onScreen(name, screen) {
   } finally {
     await context.close();
     await ctx.app.close();
+    for (const s of ends) s.close();
     await dirs.cleanup().catch(() => {}); // Windows may still hold the folder of a process that just ended
   }
 }

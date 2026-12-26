@@ -3,7 +3,7 @@
 import { GitError, gitCommit, gitDiff, gitDiscard, gitStage, gitStatus, gitUnstage } from './project-git.js';
 import { HttpError, readBody, sendJson } from './http.js';
 
-export function createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf }) {
+export function createGitRoutes({ projects, projectConfig, checkpoints, turnFiles, runs, cwdOf }) {
   async function handleProject(req, res, url, method, key, action, sub) {
     try {
       if (action === 'config') {
@@ -51,24 +51,31 @@ export function createGitRoutes({ projects, projectConfig, checkpoints, store, r
     }
   }
 
-  async function handleCheckpoints(req, res, method, conv, msgId, sub) {
+  async function handleCheckpoints(req, res, method, conv, msgId, sub, path = null) {
+    const wrap = async (fn) => {
+      try { return sendJson(res, 200, await fn()); }
+      catch (err) { throw new HttpError(err.status || 400, err.message); }
+    };
+    await turnFiles.settled(conv.id); // what the reply that just ended changed is still being written down
     if (!msgId && method === 'GET') {
-      return sendJson(res, 200, { checkpoints: await checkpoints.list(conv.id) });
+      return sendJson(res, 200, {
+        checkpoints: await checkpoints.overview(conv.id), keep: checkpoints.keepEntries,
+        elsewhere: conv.messages.some((m) => m.role === 'assistant' && m.machine), // on another computer: nothing is kept of those
+      });
     }
     if (!msgId && method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
-      const id = String(body.msgId || conv.leafId || `manual-${Date.now()}`);
-      const cp = await checkpoints.capture({ convId: conv.id, msgId: id, cwd: cwdOf(conv), label: body.label || '手动快照' });
+      // An id of its own: under that of a reply it would take the place of what the reply changed.
+      const cp = await checkpoints.capture({ convId: conv.id, msgId: `manual-${Date.now().toString(36)}`, cwd: cwdOf(conv), label: body.label || '手动快照' })
+        .catch((err) => { throw new HttpError(500, `没有拍成快照：${err.message}`); });
+      if (!cp) throw new HttpError(409, '这个对话的文件夹不在了，没有拍成快照');
       return sendJson(res, 201, { checkpoint: cp });
     }
-    if (msgId && sub === 'diff' && method === 'GET') {
-      try { return sendJson(res, 200, await checkpoints.diff(conv.id, msgId)); }
-      catch (err) { throw new HttpError(err.status || 400, err.message); }
-    }
+    if (msgId && !sub && method === 'GET') return wrap(async () => ({ checkpoint: await checkpoints.detail(conv.id, msgId) }));
+    if (msgId && sub === 'diff' && method === 'GET') return wrap(() => checkpoints.diff(conv.id, msgId, path));
     if (msgId && sub === 'revert' && method === 'POST') {
-      if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，请先停止再回滚文件快照');
-      try { return sendJson(res, 200, await checkpoints.revert(conv.id, msgId)); }
-      catch (err) { throw new HttpError(err.status || 400, err.message); }
+      if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，请先停止再撤销');
+      return wrap(() => checkpoints.revert(conv.id, msgId));
     }
     throw new HttpError(405, '不支持的请求方法');
   }

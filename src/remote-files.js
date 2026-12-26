@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { rename, rm, stat, utimes } from 'node:fs/promises';
+import { readFile, rename, rm, stat, utimes } from 'node:fs/promises';
 import { extname, join, posix } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { TRASH_DIR } from './file-ops.js';
@@ -253,6 +253,7 @@ export class RemoteFiles {
       return await this.with(m, async (sess) => {
         const { rootReal } = await this.roots(sess, m, scope);
         const b = new SftpBackend(sess, m, rootReal, isWindowsPath(scope.base));
+        b.copy = (f) => this.cached(sess, m, f);
         b.onWrite = (path) => {
           this.written.set(`${m.host}\0${fold(path)}`, Date.now());
           if (this.written.size > 500) this.written.delete(this.written.keys().next().value);
@@ -323,6 +324,9 @@ export class SftpBackend {
     if (a.type === 'link') throw new MachineError(403, '不能修改符号链接');
     return { file: a.type === 'file', dir: a.type === 'dir', size: a.size, mtimeMs: a.mtimeMs, perm: a.perm };
   }
+
+  /** The version `st` describes: most often still in the cache, from when it was opened. */
+  async read(target, st) { return readFile(await this.copy({ path: target, name: posix.basename(target), size: st.size, mtimeMs: st.mtimeMs })); }
 
   /** Creates the missing folders of `dir` (inside the root) one by one. */
   async mkdirp(dir) {

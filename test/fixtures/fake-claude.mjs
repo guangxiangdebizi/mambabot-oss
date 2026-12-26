@@ -1,7 +1,9 @@
 // Stand-in for `claude -p --input-format stream-json --output-format stream-json`.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, resolve as fullPath } from 'node:path';
+import { START_MS, change, pathOf, sleep, stepsIn } from './fake-files.mjs';
 import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
+import { fakeTitle, isTitlePrompt } from './fake-title.mjs';
 // Behaviour is chosen by the user prompt: slow | steps | background | tool | crash | args | echo | (default).
 // A user message that arrives mid-turn is queued and taken in at the next step, as the CLI does.
 import { randomUUID } from 'node:crypto';
@@ -30,6 +32,7 @@ let busy = false;
 let wake = null;
 let backgroundRunning = false;
 let stdinEnded = false;
+let hooks = []; // PreToolUse matchers registered with `initialize`
 
 const textOf = (content) => (typeof content === 'string' ? content
   : content.map((b) => (b.type === 'text' ? b.text : `[${b.type}:${b.source?.media_type}]`)).join(' '));
@@ -85,10 +88,46 @@ function askPermission(toolName, input) {
   return new Promise((resolve) => pending.set(requestId, resolve));
 }
 
+/** Asks the hooks for a tool and waits, as the real CLI does; false when one gives no answer in time. */
+async function hooksPass(name, input, toolUseId) {
+  for (const { matcher, hookCallbackIds, timeout } of hooks) {
+    if (matcher && !new RegExp(`^(?:${matcher})$`).test(name)) continue;
+    for (const callback_id of hookCallbackIds) {
+      const requestId = randomUUID();
+      out({ type: 'control_request', request_id: requestId, request: { subtype: 'hook_callback', callback_id, tool_use_id: toolUseId,
+        input: { hook_event_name: 'PreToolUse', cwd: process.cwd(), tool_name: name, tool_input: input } } });
+      const answered = new Promise((resolve) => pending.set(requestId, () => resolve(true)));
+      if (!await Promise.race([answered, sleep(timeout * 1000)])) return false;
+    }
+  }
+  return true;
+}
+
+async function fileStep(step, i) {
+  if (step.wait) { await sleep(step.wait); return; }
+  const file_path = step.run ? null : fullPath(pathOf(step));
+  const [name, input] = step.run ? ['Bash', { command: step.run }] : step.read ? ['Read', { file_path }]
+    : step.edit ? ['Edit', { file_path, old_string: step.from, new_string: step.to }] : ['Write', { file_path, content: step.text }];
+  const id = `toolu_f${i}`;
+  const parent = step.sub ? { parent_tool_use_id: 'toolu_agent' } : {};
+  if (step.late) change(step);
+  out({ type: 'assistant', ...parent, message: { id: `msg_f${i}`, content: [{ type: 'tool_use', id, name, input }] } });
+  const go = await hooksPass(name, input, id);
+  if (step.run) await sleep(START_MS);
+  if (go && !step.late) change(step);
+  out({ type: 'user', ...parent, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: !go, content: go ? 'ok' : 'hook timed out' }] } });
+}
+
 /** Resolves true while the turn keeps running in the background (slow). */
 async function onUser(content) {
   const text = textOf(content);
   out({ type: 'system', subtype: 'init', session_id: sessionId, model: runtimeModel });
+  if (has('--safe-mode') && isTitlePrompt(text)) {
+    const answer = await fakeTitle(text, { by: 'claude', args, cwd: process.cwd(), system: flag('--system-prompt') });
+    if (answer.text) result(answer.text);
+    else if (answer.error) out({ type: 'result', subtype: 'success', is_error: true, result: answer.error, session_id: sessionId, permission_denials: [] });
+    return !answer.text && !answer.error;
+  }
   if (has('--safe-mode')) { // 发送前翻译 (translate.js): "translates" by tagging what is between the tags
     const source = text.replace(/^<source-[0-9a-f]+>\n|\n<\/source-[0-9a-f]+>$/g, '');
     if (process.env.FAKE_TRANSLATE_LOG) appendFileSync(process.env.FAKE_TRANSLATE_LOG, `${JSON.stringify({ args, cwd: process.cwd(), source })}\n`);
@@ -99,6 +138,13 @@ async function onUser(content) {
     }
     if (source.includes('translate-delay')) await new Promise((r) => setTimeout(r, 1500));
     result(`EN: ${source}`);
+    return;
+  }
+  const steps = stepsIn(text);
+  if (steps) {
+    for (const [i, step] of steps.entries()) await fileStep(step, i);
+    streamText('msg_files', ['files done']);
+    result('files done');
     return;
   }
   if (text.includes('crash')) process.exit(3);
@@ -118,7 +164,8 @@ async function onUser(content) {
     out({ type: 'result', subtype: 'success', is_error: true, result: s, session_id: sessionId, permission_denials: [] });
     return;
   }
-  if (text.includes('claude-limit')) {
+  // With FAKE_CLAUDE_USAGE the limit lasts for as long as that file says one is used up.
+  if (text.includes('claude-limit') && !(process.env.FAKE_CLAUDE_USAGE && JSON.parse(readFileSync(process.env.FAKE_CLAUDE_USAGE, 'utf8')).every((l) => l.percent < 100))) {
     if (text.includes('after-work')) {
       for (const [id, name, input] of [['step1', 'Bash', { command: 'npm test' }], ['step2', 'Edit', { file_path: 'notes.md' }]]) {
         out({ type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name, input }] } });
@@ -261,6 +308,7 @@ process.stdin.on('data', (chunk) => {
     if (!line.trim()) continue;
     const m = JSON.parse(line);
     if (m.type === 'control_request' && m.request.subtype === 'initialize') {
+      hooks = m.request.hooks?.PreToolUse || [];
       const unlogged = (process.env.FAKE_UNLOGGED_DIRS || '').split(',').filter(Boolean).includes(process.env.CLAUDE_CONFIG_DIR || '');
       out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {
         models: MODELS,

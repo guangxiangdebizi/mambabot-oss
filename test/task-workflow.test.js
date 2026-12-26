@@ -206,7 +206,8 @@ test('a task with its own backup moves the moment its account runs out, then han
   // Listings cut long prompts; one task by id has all of it.
   await call('update_scheduled_task', { id: own.id, prompt: '长'.repeat(2000), fallback: null });
   const row = (await call('list_scheduled_tasks', {})).tasks.find((x) => x.id === own.id);
-  assert.deepEqual([row.prompt, row.promptPreview.length, row.promptLength, row.fallback], [undefined, 300, 2000, null]);
-  assert.equal((await call('list_scheduled_tasks', { id: own.id })).task.prompt.length, 2000);
+  assert.deepEqual([row.prompt, row.promptPreview.length, row.promptLength, 'fallback' in row], [undefined, 300, 2000, false]);
+  const { task } = await call('list_scheduled_tasks', { id: own.id });
+  assert.deepEqual([task.prompt.length, task.fallback], [2000, null]);
   await assert.rejects(call('list_scheduled_tasks', { id: 'missing' }), /不存在/);
 });

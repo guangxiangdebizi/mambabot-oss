@@ -1,5 +1,6 @@
 import { allowsHook, requestKey } from './task-webhooks.js';
 import { inputObject } from './task-workflow.js';
+import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { checkHost, checkOrigin } from './auth.js';
 import { ID_RE } from './store.js';
@@ -64,7 +65,10 @@ export function createPanelRoutes({
     if (path === '/api/tasks') {
       if (method === 'GET') {
         const scope = params?.get('projectId') ?? undefined;
-        return sendJson(res, 200, tasksPayload(scope === 'global' ? null : scope));
+        const { now, ...body } = tasksPayload(scope === 'global' ? null : scope);
+        // The open list asks every few seconds, and hundreds of instructions are a lot for a phone: only when something changed.
+        const rev = createHash('sha1').update(JSON.stringify(body)).digest('base64url');
+        return sendJson(res, 200, params?.get('rev') === rev ? { unchanged: true, rev, now } : { ...body, rev, now });
       }
       if (method === 'POST') {
         const body = await readBody(req);
@@ -401,6 +405,7 @@ export function createPanelRoutes({
   }
 
   async function serveUpload(req, res, id, action, url) {
+    if (uploads.cleaned(id)) throw new HttpError(410, '文件已清理');
     const u = uploads.get(id);
     if (!u) throw new HttpError(404, '附件不存在');
     const st = await stat(u.path).catch(() => null);

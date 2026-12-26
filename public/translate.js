@@ -2,6 +2,7 @@
 // by the service chosen for this (src/translate.js), then sends it. The text stays in the composer
 // until it has gone, so nothing is lost by cancelling, failing, reloading or switching chats.
 import { el } from './dom.js';
+import { callAccounts, field, modelChoice, option } from './model-choice.js';
 import { openMenu } from './popover-ui.js';
 import { registerWidgetRunners, setWidgetState } from './widget-registry.js';
 import { untilAborted } from './request.js';
@@ -9,10 +10,8 @@ import { TRANSLATE_LANGS, langName } from './translate-view.js';
 
 const CHATS_KEY = 'aw.translate.chats';
 const TOLD_KEY = 'aw.translate.told';
-const ENGINES = new Set(['claude', 'codex', 'gemini']); // those this server can call without tools
 const COMMAND_RE = /^\/[A-Za-z][\w:.-]*(?:\s|$)/;
 const MAX_CHATS = 200;
-const EFFORTS = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra' };
 
 const newId = () => globalThis.crypto?.randomUUID?.()
   || `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -28,7 +27,6 @@ const done = new Map(); // (setup, text) → translation: a failed delivery is n
 
 const config = () => h.prefs().translate || null;
 const targetLang = () => config()?.lang || 'en';
-const eligible = () => h.runtimes().filter((r) => !r.machine && ENGINES.has(r.provider));
 
 function keep(key, value) {
   on = stored();
@@ -86,48 +84,17 @@ function pressed(anchor) {
 
 /* ---------------- setup dialog ---------------- */
 
-const option = (value, text) => Object.assign(el('option', '', text), { value });
-
-function field(label, control, id) {
-  const wrap = el('div', 'field');
-  const l = el('label', 'field-label', label);
-  l.htmlFor = control.id = id;
-  wrap.append(l, control);
-  return wrap;
-}
-
 export function openTranslateSettings({ enable = false, onClose = null } = {}) {
-  const list = eligible();
-  if (!list.length) { h.toast('没有可用于翻译的账号：需要服务器上的 Claude、Codex 或 Antigravity'); return; }
+  const accounts = callAccounts(h.runtimes());
+  if (!accounts.length) { h.toast('没有可用于翻译的账号：需要服务器上的 Claude、Codex 或 Antigravity'); return; }
   const saved = config() || {};
   const dlg = el('dialog', 'dialog tr-dialog');
   dlg.setAttribute('aria-label', '发送前翻译');
   const lang = el('select');
-  const runtime = el('select');
-  const model = el('select');
-  const effort = el('select');
   lang.append(...TRANSLATE_LANGS.map(([code, name]) => option(code, name)));
   lang.value = saved.lang || 'en';
-  runtime.append(...list.map((r) => option(r.id, r.available ? r.name : `${r.name}（不可用）`)));
-  const current = h.currentRuntime();
-  runtime.value = [saved.runtime, current].find((id) => list.some((r) => r.id === id)) || list.find((r) => r.available)?.id || list[0].id;
-
-  const chosen = () => list.find((r) => r.id === runtime.value);
-  const fillEffort = (keepEffort) => {
-    const levels = chosen()?.models.find((m) => m.value === model.value)?.efforts || [];
-    effort.replaceChildren(...(levels.length ? levels.map((e) => option(e, EFFORTS[e] || e)) : [option('', '模型默认')]));
-    effort.value = [keepEffort, 'low', levels[0]].find((e) => levels.includes(e)) || '';
-    effort.disabled = !levels.length;
-  };
-  const fillModels = (keepModel, keepEffort) => {
-    const models = chosen()?.models || [];
-    model.replaceChildren(...models.map((m) => option(m.value, m.displayName)));
-    model.value = models.some((m) => m.value === keepModel) ? keepModel : (chosen()?.defaultModel?.model || models[0]?.value || '');
-    fillEffort(keepEffort);
-  };
-  fillModels(saved.runtime === runtime.value ? saved.model : null, saved.effort);
-  runtime.addEventListener('change', () => fillModels());
-  model.addEventListener('change', () => fillEffort(effort.value));
+  const choice = modelChoice({ accounts, id: 'tr' });
+  choice.show(saved, h.currentRuntime());
 
   const error = el('p', 'tr-dialog-error');
   error.setAttribute('role', 'alert');
@@ -144,14 +111,14 @@ export function openTranslateSettings({ enable = false, onClose = null } = {}) {
   form.append(
     el('h2', 'dialog-title', '发送前翻译'),
     el('p', 'dialog-text', '开启后，发送时先把这条消息的正文交给下面选的模型翻译，再发给当前对话的 AI。每条多一次调用，会多花一点时间和用量。附件、对话历史和项目文件不会交给翻译模型。'),
-    field('译为', lang, 'tr-lang'), field('套餐 / 账号', runtime, 'tr-runtime'), field('模型', model, 'tr-model'), field('推理强度', effort, 'tr-effort'),
+    field('译为', lang, 'tr-lang'), ...choice.fields,
     error, actions,
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     ok.disabled = true;
     try {
-      await save({ lang: lang.value, runtime: runtime.value, model: model.value, effort: effort.value || null });
+      await save({ lang: lang.value, ...choice.value() });
       try { localStorage.setItem(TOLD_KEY, '1'); } catch { /* asked again next time */ }
       dlg.close();
       if (enable) turn(true);

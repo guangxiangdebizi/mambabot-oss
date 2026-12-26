@@ -5,10 +5,11 @@
 // part of it themselves (`snapshot` and `rejoin` in codex.js and gemini-runner.js).
 
 import { attachRunWatchdog } from './run-watchdog.js';
+import { OPEN_ENDS } from './agent-kinds.js';
 
 const CHECKPOINT_BYTES = 2 * 1024 * 1024; // output without visible changes that is worth a save
 const LIVE = new Set(['running', 'stopping']);
-const SETTLED = new Set(['done', 'stopped', 'error', 'timeout', 'interrupted']);
+const SETTLED = new Set(['done', 'stopped', 'error', 'timeout', 'interrupted', ...OPEN_ENDS]);
 // Event numbers jump at a restart, so a page that was following asks for the reply afresh.
 const SEQ_JUMP = 1e6;
 
@@ -37,6 +38,7 @@ export class Checkpoint {
       offset: run.offset, seq: run.seq, cwd: run.cwd, translator: run.translator.snapshot(),
       ...(run.watchdog?.snapshot() ? { watchdog: run.watchdog.snapshot() } : {}),
       ...(run.child.unsent?.() ? { input: run.child.unsent() } : {}),
+      ...(run.held.waiting.size ? { held: run.held } : {}),
       ...(run.backend ? { backend: run.backend.key, state: run.backend.snapshot(run) } : claudeState(run)),
     };
   }
@@ -82,7 +84,7 @@ export async function recoverRuns(manager, { remoteOf, serviceOf = () => null, r
     await restoreTools(live.runId, conv.id);
     const remote = live.machine ? remoteOf(conv, msg) : null;
     const backend = live.backend ? manager[live.backend] : null;
-    const run = (backend || manager).newRun({ id: live.runId, conv, msg, cwd: live.cwd, remote });
+    const run = (backend || manager).newRun({ id: live.runId, conv, msg, cwd: live.cwd, remote, resumed: true });
     Object.assign(run, { seq: live.seq + SEQ_JUMP, baseSeq: live.seq + SEQ_JUMP, offset: live.offset });
     run.translator.restore(live.translator);
     const at = { id: live.runId, version: live.version, from: live.offset, input: live.input || null, autoAck: false };
@@ -97,6 +99,10 @@ export async function recoverRuns(manager, { remoteOf, serviceOf = () => null, r
       });
       for (const { id, ...a } of live.approvals || []) manager.holdApproval(run, id, a);
       manager.drive(run, child);
+    }
+    for (const { id, paths, answer } of live.held || []) {
+      if (backend) backend.giveHeld(run, id, run.held.after(id, paths, answer));
+      else manager.goOn(run, { id, paths });
     }
     if (msg.status === 'stopping') {
       run.stopRequested = true;
@@ -119,7 +125,7 @@ export function leftoverOutcome(conv, rec) {
   const msg = replies[at];
   if (!msg || !SETTLED.has(msg.status)) return { status: 'interrupted', error: '服务在执行过程中重启，这次没有做完。' };
   const output = (msg.parts || []).filter((p) => p.type === 'text').map((p) => p.text).join('\n');
-  return { status: msg.status, error: msg.error || null, output };
+  return { status: msg.status, error: msg.error || null, output, replyId: msg.id };
 }
 
 /** Why a process of this server never started or could not be found again, from its host's words. */

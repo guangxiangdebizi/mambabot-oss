@@ -5,6 +5,9 @@
 // and optional AI deep semantic consolidation on user request.
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { MAX_BODY_BYTES } from './memory-hub.js';
+import { isOwnTitle, memoryTexts } from './memory-texts.js';
+import { isAgent } from './runtimes.js';
 import { ownParts } from './translate-meta.js';
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -31,9 +34,9 @@ export function redactSecrets(text) {
   return out;
 }
 
-function cleanUserText(raw) {
+function cleanUserText(raw, texts) {
   const s = redactSecrets(raw)
-    .replace(/```[\s\S]*?```/g, ' [代码片段] ')
+    .replace(/```[\s\S]*?```/g, ` ${texts.code} `)
     .replace(/<[^>]{1,40}>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -53,7 +56,7 @@ function extractTextOfMessage(msg) {
  * Produces structured user-question highlights, preference cues, active topics,
  * and cross-provider activity metrics without consuming any LLM quota.
  */
-export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.now(), projectsById = new Map() } = {}) {
+export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.now(), projectsById = new Map(), texts = memoryTexts() } = {}) {
   const cutoff = sinceMs > 0 ? sinceMs : nowMs - DEFAULT_WINDOW_DAYS * 86400 * 1000;
   const recent = (Array.isArray(conversations) ? conversations : [])
     .filter((c) => c && Date.parse(c.updatedAt || c.createdAt || 0) >= cutoff)
@@ -71,7 +74,7 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
     const userMsgs = msgs.filter((m) => m?.role === 'user');
     if (!userMsgs.length) continue;
     evidence.push(conv.id);
-    const prov = conv.settings?.provider || 'claude';
+    const prov = isAgent(conv.settings) ? '外部智能体' : conv.settings?.provider || 'claude';
     providers[prov] = (providers[prov] || 0) + 1;
     if (conv.projectId) {
       const pName = projectsById.get(conv.projectId)?.name || conv.projectId.slice(0, 8);
@@ -80,11 +83,11 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
 
     for (const m of userMsgs) {
       totalUserTurns += 1;
-      const clean = cleanUserText(extractTextOfMessage(m));
+      const clean = cleanUserText(extractTextOfMessage(m), texts);
       if (!clean || clean.length < 6 || META_PROMPT_RE.test(clean)) continue;
       const ts = m.createdAt || conv.updatedAt || '';
       if (PREF_RE.test(clean) && preferences.length < MAX_PREFS) {
-        preferences.push({ convId: conv.id, title: conv.title || '未命名对话', text: clean.slice(0, 180), at: ts });
+        preferences.push({ convId: conv.id, title: conv.title || texts.untitled, text: clean.slice(0, 180), at: ts });
       }
       if ((QUESTION_RE.test(clean) || clean.length >= 16) && questions.length < MAX_QUESTIONS) {
         questions.push({
@@ -126,54 +129,52 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
   };
 }
 
-function renderQuestionsCard(digest) {
-  const dateStr = digest.analyzedAt.slice(0, 10);
-  const lines = [
-    `> 自动蒸馏窗口：${digest.windowFrom.slice(0, 10)} ~ ${dateStr} · 扫描 ${digest.conversationsScanned} 个对话 / ${digest.totalUserTurns} 条提问`,
-    '',
-  ];
-  if (digest.preferences.length) {
-    lines.push('### 近期明确提到的偏好与要求');
-    for (const p of digest.preferences) {
-      lines.push(`- ${p.text}（来源：${p.title}）`);
-    }
-    lines.push('');
-  }
-  lines.push('### 近期关注与高频提问摘要');
-  if (digest.questions.length) {
-    for (const q of digest.questions) {
-      lines.push(`- **[${q.provider}] ${q.title}**：${q.text}`);
-    }
-  } else {
-    lines.push('- 当前窗口内暂无新的实质提问。');
-  }
+function renderQuestionsCard(digest, t) {
+  const lines = [t.window(digest.windowFrom.slice(0, 10), digest.analyzedAt.slice(0, 10), digest.conversationsScanned, digest.totalUserTurns), ''];
+  if (digest.preferences.length) lines.push(t.preferences, ...digest.preferences.map((p) => t.preference(p.text, p.title)), '');
+  lines.push(t.questions, ...(digest.questions.length ? digest.questions.map((q) => t.question(q.provider, q.title, q.text)) : [t.noQuestions]));
   return lines.join('\n');
 }
 
-function renderPulseCard(digest) {
-  const provText = Object.entries(digest.providers)
-    .sort((a, b) => b[1] - a[1])
-    .map(([k, v]) => `${k} × ${v}`)
-    .join('、') || '暂无';
-  const lines = [
-    `> 更新时间：${digest.analyzedAt.slice(0, 16).replace('T', ' ')} UTC · 活跃对话 ${digest.conversationsScanned} 个`,
-    '',
-    `- **跨模型/厂商使用分布**：${provText}`,
-  ];
-  if (digest.topProjects.length) {
-    lines.push(`- **近期活跃项目**：${digest.topProjects.map((p) => `${p.name}（${p.count}）`).join('、')}`);
-  }
-  lines.push('- **协作提示**：多端或切换 AI 厂商时可先查阅 `distilled-user-questions` 与相关项目卡片，保持上下文连贯。');
-  return lines.join('\n');
+function renderPulseCard(digest, t) {
+  const services = Object.entries(digest.providers).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} × ${v}`);
+  return [
+    t.updated(digest.analyzedAt.slice(0, 16).replace('T', ' '), digest.conversationsScanned), '',
+    t.services(services), ...(digest.topProjects.length ? [t.projects(digest.topProjects)] : []), t.hint,
+  ].join('\n');
+}
+
+/**
+ * What somebody else wrote into `card` before and after its digest, whose text at the last run was
+ * `written`. Lines put into the digest itself count as standing after it.
+ */
+function additions(card, written) {
+  const body = card?.body || '';
+  // Cards from before this was kept track of: the distiller's own if it was the last to write them.
+  const was = written ?? (card?.provenance?.source === 'distill' ? body : '');
+  const at = was ? body.indexOf(was) : -1;
+  if (at >= 0) return [body.slice(0, at), body.slice(at + was.length)];
+  const digest = new Set(was.split('\n'));
+  const added = body.split('\n').filter((l) => l.trim() && !digest.has(l));
+  return ['', added.length ? `\n\n${added.join('\n')}` : ''];
+}
+
+/** As many whole lines of `text` as go into `bytes`. */
+function fit(text, bytes) {
+  const lines = text.trim().split('\n');
+  while (lines.length && Buffer.byteLength(lines.join('\n')) > bytes) lines.pop();
+  return lines.join('\n').trim();
 }
 
 export class MemoryDistiller {
-  constructor({ dataDir, store, projects, hub, getMemoryConfig, onChange = () => {}, log = console, now = () => Date.now() }) {
+  /** @param texts  () => memoryTexts of the reply language set now */
+  constructor({ dataDir, store, projects, hub, getMemoryConfig, texts = () => memoryTexts(), onChange = () => {}, log = console, now = () => Date.now() }) {
     this.statePath = join(dataDir, 'memory', 'distill-state.json');
     this.store = store;
     this.projects = projects;
     this.hub = hub;
     this.getMemoryConfig = getMemoryConfig;
+    this.texts = texts;
     this.onChange = onChange;
     this.log = log;
     this.now = now;
@@ -183,6 +184,7 @@ export class MemoryDistiller {
       totalRuns: 0,
       lastStats: null,
       aiReviewPending: false,
+      cards: {}, // id -> the digest last written into that card
     };
     this.timer = null;
     this.running = false;
@@ -202,13 +204,34 @@ export class MemoryDistiller {
     const nextDueAt = cfg.enabled !== false && cfg.autoDistill !== false && days > 0 && this.state.lastDistilledAt
       ? new Date(this.state.lastDistilledAt + days * 86400 * 1000).toISOString()
       : null;
+    const { cards, ...state } = this.state;
     return {
-      ...this.state,
+      ...state,
       running: this.running,
       autoDistill: cfg.enabled !== false && cfg.autoDistill !== false,
       distillDays: days,
       nextDueAt,
     };
+  }
+
+  /**
+   * Writes one distilled card: its digest is new each time, and in the language set now. The id
+   * stays, so there is one card whatever the language, and so does what the owner made of it: a
+   * title of their own, whom it is shared with, tags, and text added to it, which the digest makes
+   * room for.
+   */
+  async write(id, titleKey, digest, { tags, links, evidence }, trigger) {
+    this.hub.refreshNative();
+    const card = this.hub.get(id);
+    const [before, after] = additions(card, this.state.cards?.[id]);
+    const text = fit(digest, MAX_BODY_BYTES - Buffer.byteLength(before + after));
+    await this.hub.upsert({
+      id, title: card && !isOwnTitle(titleKey, card.title) ? card.title : this.texts()[titleKey],
+      kind: 'distilled', status: 'active', body: `${before}${text}${after}`, evidence, ...(card ? {} : { scope: 'shared', tags, links }),
+    }, { source: 'distill', actor: `distill:${trigger}`, provider: 'mambabot', device: this.hub.nodeId });
+    this.state.cards = { ...this.state.cards, [id]: text };
+    await this.saveState();
+    return id;
   }
 
   /** Runs local structural distillation and writes/updates distilled cards in MemoryHub. */
@@ -223,38 +246,18 @@ export class MemoryDistiller {
       const nowMs = this.now();
       const projectsById = new Map((this.projects?.list?.() || []).map((p) => [p.id, p]));
       const sinceMs = force ? nowMs - DEFAULT_WINDOW_DAYS * 86400 * 1000 : Math.max(this.state.lastDistilledAt || 0, nowMs - DEFAULT_WINDOW_DAYS * 86400 * 1000);
-      const digest = analyzeConversations(this.store?.list?.() || [], { sinceMs, nowMs, projectsById });
+      const texts = this.texts();
+      const digest = analyzeConversations(this.store?.list?.() || [], { sinceMs, nowMs, projectsById, texts });
       if (!force && digest.totalUserTurns === 0) {
         return { skipped: true, reason: 'no_new_turns', status: this.status() };
       }
 
       const written = [];
       if (digest.totalUserTurns > 0 || force) {
-        const qCard = await this.hub.upsert({
-          id: 'distilled-user-questions',
-          title: '近期用户提问与偏好蒸馏',
-          kind: 'distilled',
-          scope: 'shared',
-          status: 'active',
-          tags: ['auto-distill', 'questions', 'preferences'],
-          body: renderQuestionsCard(digest),
-          evidence: digest.evidence,
-        }, { source: 'distill', actor: `distill:${trigger}`, provider: 'mambabot', device: this.hub.nodeId });
-        written.push(qCard.card.id);
-
+        const { evidence } = digest;
+        written.push(await this.write('distilled-user-questions', 'questionsTitle', renderQuestionsCard(digest, texts), { tags: ['auto-distill', 'questions', 'preferences'], evidence }, trigger));
         if (digest.conversationsScanned > 0) {
-          const pCard = await this.hub.upsert({
-            id: 'distilled-workspace-pulse',
-            title: '跨模型工作脉络与项目摘要',
-            kind: 'distilled',
-            scope: 'shared',
-            status: 'active',
-            tags: ['auto-distill', 'workspace', 'multi-agent'],
-            links: ['distilled-user-questions'],
-            body: renderPulseCard(digest),
-            evidence: digest.evidence,
-          }, { source: 'distill', actor: `distill:${trigger}`, provider: 'mambabot', device: this.hub.nodeId });
-          written.push(pCard.card.id);
+          written.push(await this.write('distilled-workspace-pulse', 'pulseTitle', renderPulseCard(digest, texts), { tags: ['auto-distill', 'workspace', 'multi-agent'], links: ['distilled-user-questions'], evidence }, trigger));
         }
       }
 
@@ -270,6 +273,7 @@ export class MemoryDistiller {
           written,
         },
         aiReviewPending: digest.questions.length > 0 || digest.preferences.length > 0,
+        cards: this.state.cards,
       };
       await this.saveState();
       this.onChange();

@@ -5,13 +5,16 @@
 // every path inside its root and refuses secret files and symlink escapes. Zero HTTP imports.
 //
 // A FileBackend has `root` (set once a path is resolved) and:
-//   resolve(raw, { mustExist }) -> { target, rel }   stat(target) -> { file, dir, size, mtimeMs } | null
-//   mkdirp(dir)   writeAtomic(target, buffer, { like })   rename(from, to) (to does not exist)
+//   resolve(raw, { mustExist }) -> { target, rel }   stat(target) -> { file, dir, size, mtimeMs, perm } | null
+//   read(target, st) -> buffer   mkdirp(dir)   rename(from, to) (to does not exist)
+//   writeAtomic(target, buffer, { like }): `like` is the stat of the file it replaces, whose permissions stay
 //   parent(p)   join(...p)   base(p)   inside(p, root)
-import { mkdir, rename, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, realpath, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HIDDEN_DIRS, SECRET_FILE, secretParts, within } from './hostfiles.js';
 import { FileError } from './projects.js';
+import { TextFormatError, applyEdit, encodeText } from './text-format.js';
 
 export const MAX_EDIT_BYTES = 2 * 1024 * 1024; // 2 MB inline text edit ceiling
 const MAX_DIRECT_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB direct folder upload
@@ -36,12 +39,7 @@ export class LocalBackend {
     const joined = resolve(root, cleaned);
     if (!within(joined, root) || joined === root) throw new FileError(403, '只能操作项目目录内的文件');
 
-    const rel = relative(root, joined);
-    const parts = rel.split(sep).filter(Boolean);
-    if (!parts.length || parts.some((p) => p === '.' || p === '..')) throw new FileError(400, '路径不合法');
-    if (parts.some((p) => p === TRASH_DIR || HIDDEN_DIRS.has(p)) || secretParts(parts) || SECRET_FILE.test(parts[parts.length - 1])) {
-      throw new FileError(403, '不能修改隐藏目录或敏感凭据文件');
-    }
+    const parts = this.openParts(joined);
     const guarded = await projects.guardedReal();
     if (guarded.some((g) => within(joined, g))) throw new FileError(403, '不能修改系统敏感目录');
 
@@ -66,20 +64,47 @@ export class LocalBackend {
     return { target: joined, rel: parts.join('/') };
   }
 
+  /** The steps from the root to `path`, none of them hidden or a credential file. */
+  openParts(path) {
+    const parts = relative(this.root, path).split(sep).filter(Boolean);
+    if (!parts.length || parts.some((p) => p === '.' || p === '..')) throw new FileError(400, '路径不合法');
+    if (parts.some((p) => p === TRASH_DIR || HIDDEN_DIRS.has(p)) || secretParts(parts) || SECRET_FILE.test(parts[parts.length - 1])) {
+      throw new FileError(403, '不能修改隐藏目录或敏感凭据文件');
+    }
+    return parts;
+  }
+
+  /** `real`: the file a symbolic link leads to, which is the one to write. */
   async stat(target) {
     const st = await stat(target).catch(() => null);
     if (!st) return null;
-    if (st.isFile() && !within(await realpath(target), this.root)) throw new FileError(403, '不能修改指向项目外部的符号链接');
-    return { file: st.isFile(), dir: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs };
+    let real = target;
+    if (st.isFile()) {
+      real = await realpath(target);
+      if (!within(real, this.root)) throw new FileError(403, '不能修改指向项目外部的符号链接');
+      this.openParts(real);
+    }
+    return { file: st.isFile(), dir: st.isDirectory(), real, perm: st.mode & 0o777, size: st.size, mtimeMs: st.mtimeMs };
   }
+
+  read(target) { return readFile(target); }
 
   mkdirp(dir) { return mkdir(dir, { recursive: true }); }
 
-  async writeAtomic(target, data) {
-    const tmp = `${target}.mambabot-tmp-${process.pid}-${Date.now()}`;
+  async writeAtomic(target, data, { like = null } = {}) {
+    const dest = like?.real || target;
+    const tmp = join(dirname(dest), `.mambabot-tmp-${randomUUID()}`);
     try {
-      await writeFile(tmp, data);
-      await rename(tmp, target);
+      // Nobody else can read it before it has the permissions of the file it replaces.
+      const handle = await open(tmp, 'wx', like ? 0o600 : 0o666);
+      try {
+        await handle.writeFile(data);
+        if (like) await handle.chmod(like.perm);
+        await handle.datasync(); // or a power cut may leave the new name on an empty file
+      } finally {
+        await handle.close();
+      }
+      await rename(tmp, dest);
     } catch (err) {
       await unlink(tmp).catch(() => {});
       throw err;
@@ -110,12 +135,16 @@ async function describe(b, target, rel) {
   return { path: rel, size: st.size, mtime: new Date(st.mtimeMs).toISOString(), mtimeMs: Math.floor(st.mtimeMs) };
 }
 
-/** Atomic text file save/create with an optimistic check of the date and size the editor read. */
-export async function saveText(b, rawPath, content, { expectedMtimeMs = null, expectedSize = null, createOnly = false } = {}) {
+const given = (v) => v !== null && v !== undefined && v !== '';
+
+/**
+ * Atomic text file save/create with an optimistic check of the date and size the editor read.
+ * A file that exists keeps its encoding, line ends and permissions (text-format.js); `format` says
+ * how to write a new one.
+ */
+export async function saveText(b, rawPath, content, { expectedMtimeMs = null, expectedSize = null, createOnly = false, format = null } = {}) {
   if (typeof content !== 'string') throw new FileError(400, '文件内容必须是文本');
   if (content.includes('\0')) throw new FileError(400, '不支持编辑二进制内容');
-  const data = Buffer.from(content, 'utf8');
-  if (data.length > MAX_EDIT_BYTES) throw new FileError(413, `在线编辑限制 ${MAX_EDIT_BYTES / 1048576} MB 以内`);
 
   const { target, rel } = await b.resolve(rawPath);
   const existing = await b.stat(target);
@@ -125,9 +154,20 @@ export async function saveText(b, rawPath, content, { expectedMtimeMs = null, ex
     if (changedSince(existing, expectedMtimeMs, expectedSize)) {
       throw new FileError(409, '文件刚被 AI 或其他进程修改，请刷新后再保存以防覆盖');
     }
-  } else {
-    await b.mkdirp(b.parent(target));
+  } else if (!createOnly && (given(expectedMtimeMs) || given(expectedSize))) {
+    // It was there when it was opened: writing it again would bring back a file somebody moved or deleted.
+    throw Object.assign(new FileError(409, '文件已经不在原来的位置（被移动、改名或删除），没有保存'), { gone: true });
   }
+  let data;
+  try {
+    // Nothing larger than this can have been opened in the editor: such a file is replaced, not edited.
+    data = existing && existing.size <= MAX_EDIT_BYTES ? applyEdit(await b.read(target, existing), content) : encodeText(content, existing ? null : format);
+  } catch (err) {
+    if (err instanceof TextFormatError) throw new FileError(422, err.message);
+    throw err;
+  }
+  if (data.length > MAX_EDIT_BYTES) throw new FileError(413, `在线编辑限制 ${MAX_EDIT_BYTES / 1048576} MB 以内`);
+  if (!existing) await b.mkdirp(b.parent(target));
   await b.writeAtomic(target, data, { like: existing });
   return describe(b, target, rel);
 }
@@ -150,15 +190,22 @@ export async function moveItem(b, fromPath, toPath) {
   return { from: src.rel, to: dst.rel };
 }
 
-/** Soft-deletes a file or folder into `<root>/.mambabot-trash/` so mistakes stay recoverable. */
-export async function trashItem(b, rawPath) {
-  const { target, rel } = await b.resolve(rawPath, { mustExist: true });
+/** Moves a file or folder into `<root>/.mambabot-trash/`, under a name of its own; returns that name. */
+export async function moveToTrash(b, target) {
   const trashRoot = b.join(b.root, TRASH_DIR);
   await b.mkdirp(trashRoot);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const dest = b.join(trashRoot, `${stamp}-${b.base(target)}`);
-  await b.rename(target, dest);
-  return { path: rel, trashedTo: `${TRASH_DIR}/${b.base(dest)}` };
+  let name = `${stamp}-${b.base(target)}`;
+  // Two files of one name can go in the same millisecond: the second must not replace the first.
+  for (let n = 2; await b.stat(b.join(trashRoot, name)); n += 1) name = `${stamp}-${n}-${b.base(target)}`;
+  await b.rename(target, b.join(trashRoot, name));
+  return name;
+}
+
+/** Soft-deletes a file or folder into `<root>/.mambabot-trash/` so mistakes stay recoverable. */
+export async function trashItem(b, rawPath) {
+  const { target, rel } = await b.resolve(rawPath, { mustExist: true });
+  return { path: rel, trashedTo: `${TRASH_DIR}/${await moveToTrash(b, target)}` };
 }
 
 /** Direct binary/file upload into a chosen folder inside the root. */

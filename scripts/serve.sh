@@ -31,12 +31,19 @@ echo "MambaBot: logs -> $LOG"
 # A start costs memory and CPU. One that keeps dying soon after waits longer each time, so that it
 # does not hold down a machine that is short of memory; one that lasted starts again at once.
 STEADY=60
+# Every AW_* setting the server reads goes along as it is set here, whatever is in it; the lines at
+# `env` below only add defaults.
+set --
+for name in $(grep -ohE 'env\.AW_[A-Z0-9_]+' src/*.js | sort -u); do
+  name=${name#env.}
+  if eval "[ -n \"\${$name+set}\" ]"; then eval "set -- \"\$@\" \"$name=\$$name\""; fi
+done
 wait=3
 times=0
 last=
 while :; do
   begun=$(date +%s)
-  env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/bash \
+  env -i "$@" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/bash \
     PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     LANG=C.UTF-8 NODE_ENV=production TZ="${TZ:-UTC}" \
     AW_HOST="${AW_HOST:-127.0.0.1}" AW_PORT="$PORT" AW_DATA_DIR="$DATA" \

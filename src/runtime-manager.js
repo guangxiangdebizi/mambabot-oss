@@ -10,7 +10,7 @@ import { CodexService } from './codex.js';
 import {
   AUTH_FILE, CodexLogin, baseCodexAccounts, codexAccountLabel, codexIdentity, codexProfilesRoot, insideCodexProfiles, scanCodexProfiles,
 } from './codex-accounts.js';
-import { PROVIDERS, catalogKey, idOfRuntime, machineField, parseRuntime, runtimeId, withAlias } from './runtimes.js';
+import { AGENT_PROVIDER, PROVIDERS, catalogKey, idOfRuntime, isAgent, machineField, parseRuntime, runtimeId, withAlias } from './runtimes.js';
 import { REMOTE_FEATURES, RemoteHosts, RemoteServices, TOOL_NAME, shortVersion } from './remote-runtimes.js';
 import { AccountService } from './account.js';
 import { sharesProjects } from './claude-accounts.js';
@@ -27,9 +27,17 @@ export const FEATURES = {
   claude: { compact: true, btw: true, context: true, commands: true, liveSteer: true },
   codex: { compact: true, btw: true, context: true, commands: true, liveSteer: true },
   gemini: { compact: true, btw: true, context: true, commands: true, liveSteer: true },
+  // One text out, one answer back. What the others all have is named here because this one has not: a
+  // model to choose, files, a message while it runs, a session here (context, spend, permissions, a
+  // handoff document), a quota that can be read, new chats by default.
+  [AGENT_PROVIDER]: {
+    compact: false, btw: false, context: false, commands: false, liveSteer: false,
+    model: false, files: false, followup: false, session: false, quota: false, standard: false,
+  },
 };
 
-export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
+/** @param agents  WebhookAgents: the owner's agents on other platforms, each a service of its own */
+export async function createRuntimeManager({ cfg, log, catalog, getPrefs, agents }) {
   // Antigravity accounts (gemini-accounts.js): the primary profile (id null) plus every signed-in
   // profile found on disk. `cfg.geminiAccounts` becomes this live list, read by hostfiles.js,
   // cli-settings.js and extension-catalog.js, and grows when an account is added at runtime.
@@ -205,15 +213,17 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     const s = String(id || '');
     if (s === 'gemini' || s.startsWith('gemini:')) return geminiService(s.startsWith('gemini:') ? s.slice(7) : null);
     if (s === 'codex' || s.startsWith('codex:')) return codexService(s.startsWith('codex:') ? s.slice(6) : null);
+    if (s.startsWith(`${AGENT_PROVIDER}:`)) return agents.service(s.slice(AGENT_PROVIDER.length + 1));
     return external.get(s);
   };
-  const providerName = (id = provider()) => id === 'gemini' ? geminiBrand : TOOL_NAME[id];
+  const providerName = (id = provider()) => id === 'gemini' ? geminiBrand : id === AGENT_PROVIDER ? '外部智能体' : TOOL_NAME[id];
 
   catalog.provider = provider;
   catalog.gemini = gemini;
   catalog.geminiOf = (accountId) => geminiService(accountId);
   catalog.codex = codex;
   catalog.codexOf = (accountId) => codexService(accountId);
+  catalog.agentOf = (id) => agents.service(id);
 
   const remoteHosts = new RemoteHosts(cfg, log);
   await remoteHosts.load();
@@ -296,6 +306,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     const rt = parseRuntime(id);
     if (!rt) return null;
     if (rt.machine) return remoteHosts.get(rt.machine)?.tools?.includes(rt.provider) ? rt : null;
+    if (isAgent(rt)) return agents.view(rt.account) ? rt : null;
     if (!configured.includes(rt.provider)) return null;
     if (rt.provider === 'gemini') {
       // `gemini` without an account is the primary profile; the default for new chats is defaultRuntime's.
@@ -324,6 +335,15 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
   };
 
   const serviceOf = (key) => (/^[^:]+@/.test(key) ? remoteSvcs.service(key) : providerService(key));
+
+  /** The limit a runtime ran into has reset: it may take replies again, without waiting for its next check. */
+  async function limitOver(id) {
+    const rt = resolveRuntime(id);
+    if (!rt) return;
+    if (rt.machine) { await remoteSvcs.refresh(catalogKey(rt), { force: true, manual: true }); return; }
+    const svc = serviceOf(catalogKey(rt));
+    if (['limit', 'quota_exhausted'].includes(svc?.availability.state)) await svc.setAvailability('unknown', '额度已重置，等待重新检查');
+  }
   const featuresOf = (rt) => {
     const base = (rt?.machine ? REMOTE_FEATURES[rt.provider] : FEATURES[rt?.provider]) || FEATURES.claude;
     if (!rt) return base;
@@ -476,7 +496,17 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
         features: featuresOf({ provider: e.provider, account: null, machine: e.host }), defaultModel: defaultSel(e.key), models: withFresh(catalog.modelsFor(e.key)),
       });
     }
-    return list.map((r) => withAlias(r, aliasOf(r.id)));
+    return [...list.map((r) => withAlias(r, aliasOf(r.id))), ...agents.list().map(agentEntry)];
+  }
+
+  /** `agent`: what the page says of it before and after a message is sent; never its address or token. */
+  function agentEntry({ id, runtime, label, name, org, platform, kind, kindName, host, link }) {
+    const svc = agents.service(id);
+    return {
+      id: runtime, provider: AGENT_PROVIDER, account: id, name: label, short: name, detail: kindName, available: true, message: '',
+      features: FEATURES[AGENT_PROVIDER], defaultModel: { model: svc.defaultModel, effort: null }, models: svc.models,
+      agent: { kind, platform, org, host, link },
+    };
   }
 
   /** Lightweight cached CLI versions snapshot for About/Environment summary (never spawns probes). */
@@ -511,7 +541,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs }) {
     rescanCodexProfiles, removeCodexProfile, codexLabel: (a) => aliasOf(runtimeId('codex', a.id)) || codexLabel(a), aliasOf, codexHomeOf, remoteHosts, remoteSvcs, checkLocalServices,
     refreshClaudeAccountsLazy, visibleClaudeAccounts,
     activeAccount, accountById, accountService, accountServices, claudeAccountLabel, dirOf, claudeDir,
-    provider, providerService, providerName, resolveRuntime, defaultRuntime, serviceOf, featuresOf,
+    provider, providerService, providerName, resolveRuntime, defaultRuntime, serviceOf, limitOver, featuresOf,
     defaultSel, prefsView, sharedSessions, runtimeOf, providerOfTask, runtimeList, cliVersions,
   };
 }

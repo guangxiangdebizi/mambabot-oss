@@ -9,6 +9,8 @@ BACKUPS=${1:?backups dir}
 LIVE_DIR=${2:?live dir}
 KEEP=${3:?how many to keep}
 case $KEEP in ''|*[!0-9]*|0) echo "保留数量要是 1 以上的整数：$KEEP" >&2; exit 2 ;; esac
+# find goes back to where it was started from, and a release may be started where this user cannot be.
+{ [ -r . ] && [ -x . ]; } || cd /
 STAMP='[0-9]{8}T[0-9]{6}'
 
 older() { # <dir> <name prefix>: matching directories beyond the newest KEEP

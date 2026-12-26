@@ -12,6 +12,9 @@ const EPOCH_YEAR_2000 = Date.UTC(2000, 0, 1);
 export const VERIFICATION_REQUIRED = /VALIDATION_REQUIRED|Verification Required|Verify your account|真人验证|设备验证/i;
 export const VERIFICATION_ERROR = 'Google 账号验证未放行（VALIDATION_REQUIRED）';
 
+/** What Antigravity adds as the last line of an answer it could not finish: 「⚠ Individual quota reached. … Resets in 2h」. */
+export const limitNotice = (text) => /^⚠\s+(.*\b(?:quota|limit) reached\b.*)$/i.exec(text.trimEnd().split('\n').at(-1).trim())?.[1] || null;
+
 export const isGeminiModel = (id) => String(id || '').startsWith('gemini-');
 const VENDORS = [[/^claude-/, 'Anthropic'], [/^(gpt-|o\d)/, 'OpenAI']];
 const stripEffortLabel = (name) => String(name || '').replace(/\s*\((?:Low|Medium|High|XHigh|Extra|Max)\)\s*$/i, '').trim();
@@ -171,9 +174,9 @@ export function normalizeGeminiUsage(raw, plan = null) {
   const limits = [];
   for (const g of groups) {
     if (!g || !Array.isArray(g.buckets)) continue;
-    const gName = /^gemini/i.test(g.name || '') ? 'Gemini 模型'
-      : /claude|gpt|3p/i.test(g.name || '') ? 'Claude / GPT 模型'
-      : String(g.name || '模型额度');
+    const [gName, models] = /^gemini/i.test(g.name || '') ? ['Gemini 模型', ['gemini']]
+      : /claude|gpt|3p/i.test(g.name || '') ? ['Claude / GPT 模型', ['claude', 'gpt']]
+      : [String(g.name || '模型额度')];
     for (const b of g.buckets) {
       if (!b || typeof b !== 'object') continue;
       const num = Number(b.remaining_fraction);
@@ -184,13 +187,14 @@ export function normalizeGeminiUsage(raw, plan = null) {
       const percent = !valid ? null : (!exhausted && rounded >= 100 ? 99 : rounded);
       const ts = b.reset_time ? Date.parse(b.reset_time) : NaN;
       const hasReset = Number.isFinite(ts) && ts >= EPOCH_YEAR_2000;
-      const win = b.window === '5h' || /5h|five.?hour/i.test(b.id || b.name || '') ? '5 小时额度'
-        : b.window === 'weekly' || /week/i.test(b.id || b.name || '') ? '每周额度'
-        : String(b.name || b.id || '额度');
+      const [win, windowMins] = b.window === '5h' || /5h|five.?hour/i.test(b.id || b.name || '') ? ['5 小时额度', 5 * 60]
+        : b.window === 'weekly' || /week/i.test(b.id || b.name || '') ? ['每周额度', 7 * 24 * 60]
+        : [String(b.name || b.id || '额度')];
       limits.push({
         kind: String(b.id || `${gName}-${win}`),
         name: `${gName} · ${win}`,
-        group: b.window === 'weekly' ? 'weekly' : 'session',
+        group: windowMins > 24 * 60 ? 'weekly' : 'session',
+        ...(windowMins ? { windowMins } : {}), ...(models ? { models } : {}),
         percent,
         exhausted,
         severity: exhausted || (percent ?? 0) >= 90 ? 'critical' : (percent ?? 0) >= 75 ? 'warning' : 'normal',

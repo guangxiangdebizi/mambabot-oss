@@ -171,7 +171,8 @@ export function failoverPage(section, h) {
     cfg.chain.forEach((e, i) => list.append(item(e, i, rts)));
     if (!cfg.chain.length) list.append(el('li', 'fo-empty', '还没有添加服务'));
     chain.append(list);
-    const add = adder(scoped ? rts.filter((r) => r.id === 'codex' || r.id.startsWith('codex:')) : rts);
+    // Never an agent on another platform: nothing goes there that was not meant for it (src/failover.js).
+    const add = adder(rts.filter((r) => (scoped ? r.id === 'codex' || r.id.startsWith('codex:') : !r.agent)));
     if (add) chain.append(add);
     chain.append(el('p', 'sheet-muted', '从上到下依次尝试，每条回复每个服务最多用一次。换用时带上对话内容，并在对话里留一张卡片说明原因；普通出错和手动停止不换。'));
     page.replaceChildren(head, scope, chain);

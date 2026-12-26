@@ -9,7 +9,7 @@ export const CLI_CONTEXT_PROFILES = {
 };
 
 const profileOf = (p) => CLI_CONTEXT_PROFILES[p] || CLI_CONTEXT_PROFILES.claude;
-const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity' };
+const PROVIDER_NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Antigravity', webhook: '外部智能体' };
 
 /** OpenAI/Codex `inputTokens` ALREADY includes `cachedInputTokens`; never double-count cache. */
 export function extractCodexLastTokens(codexUsage) {

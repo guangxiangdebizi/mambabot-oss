@@ -160,7 +160,7 @@ export function openPlusMenu(anchor) {
   const visible = visibleItemsFor('composer_plus', surface);
   const items = visible.map((it) => toMenuItem(it, 'composer_plus'));
   if (items.length) items.push({ divider: true });
-  items.push({
+  if (!h.runtimeFeature || h.runtimeFeature('files')) items.push({
     icon: 'file',
     label: '把输入框文字转成 Markdown 附件',
     disabled: !$('input')?.value.trim(),

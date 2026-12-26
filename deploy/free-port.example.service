@@ -1,0 +1,22 @@
+# Gives a tunnel's port to the computer's new connection when the old one is dead (docs/links.md).
+# Install as /etc/systemd/system/mambabot-free-port.service, with the ports of your tunnels.
+[Unit]
+Description=MambaBot: free the port of a dead tunnel
+After=network.target
+
+[Service]
+ExecStart=/usr/local/sbin/mambabot-free-port 23671 23681
+Restart=always
+RestartSec=5
+
+# It reads sshd's log and /proc, asks at its ports on 127.0.0.1, and ends processes. Nothing else.
+CapabilityBoundingSet=CAP_KILL CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

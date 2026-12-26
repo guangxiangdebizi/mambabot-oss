@@ -101,8 +101,13 @@
 .fp-drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
 .fp-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .fp-editor[hidden] { display: none; }
-.fe-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
-.fe-acts { display: flex; gap: 6px; }
+.fe-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12px; }
+.fe-about { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
+.fe-format { color: var(--text-3); font-size: 11px; white-space: nowrap; }
+.fe-acts { display: flex; flex-shrink: 0; gap: 6px; }
+.fe-note { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--warn) 10%, var(--bg)); font-size: 12.5px; line-height: 1.5; }
+.fe-note[hidden] { display: none; }
+.fe-note .btn { flex-shrink: 0; }
 .fe-textarea { flex: 1; width: 100%; border: 0; padding: 12px; resize: none; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.55; outline: none; }
 .fe-conflict { color: var(--danger); font-weight: 600; }
 
@@ -143,6 +148,7 @@
 @media (pointer: coarse) {
   .fp-search-hit { min-height: 44px; }
   .fp-tools-row input, .fp-tools-row .btn, .fe-acts .btn { min-height: 40px; }
+  .fe-acts .btn, .fe-note .btn { min-height: 44px; }
   .fp-tools-row input { font-size: 16px; } /* smaller text makes iOS zoom in on focus */
   .sb-pill { min-height: 34px; padding: 0 12px; }
   .sb-filters > .sb-pill-more { width: 34px; padding: 0; }

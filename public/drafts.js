@@ -2,6 +2,8 @@
 // Already-uploaded attachments (status === 'ready') survive mobile reloads because their upload
 // IDs remain on the server; in-flight uploads stay in memory only.
 
+import { Dictation } from './dictation.js';
+
 const MAX_SAVED = 100;
 
 export function serializeReady(attachments) {
@@ -99,6 +101,14 @@ export class Drafts {
     const attachments = [...files, ...(d?.attachments || []).filter((a) => !have.has(a.id))];
     const askMode = d?.askMode || 'add';
     this.set(key, joinTexts(text, d?.text), attachments.length || askMode !== 'add' ? { attachments, askMode } : null);
+  }
+
+  /** Words said for a draft that is not shown: after what it holds. */
+  append(key, text) {
+    const { text: had = '', ...extra } = this.get(key) || {};
+    const place = new Dictation(had, had.length);
+    place.hear([Object.assign([{ transcript: text }], { isFinal: true })], true, had);
+    this.set(key, place.value, Object.keys(extra).length ? extra : null);
   }
 
   delete(key) {

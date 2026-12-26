@@ -1,3 +1,4 @@
+import { cleanedFile } from './attachment-view.js';
 import { installCodeCopyHandler, renderMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
 import { el } from './dom.js';
@@ -34,6 +35,8 @@ function render(data, token) {
       body.append(renderMarkdown(m.text, document, {
         highlight,
         image: (tok) => {
+          const gone = m.mediaCleaned?.[tok.src];
+          if (gone) return cleanedFile({ name: gone.name, cleaned: gone });
           const uploadId = m.media?.[tok.src];
           if (!uploadId) return null;
           const img = el('img', 'md-img');
@@ -46,7 +49,8 @@ function render(data, token) {
       if (Array.isArray(m.files) && m.files.length) {
         const filesWrap = el('div', 'share-files');
         for (const f of m.files) {
-          if (f.image) {
+          if (f.cleaned) filesWrap.append(cleanedFile(f));
+          else if (f.image) {
             const fig = el('figure', 'md-figure');
             const img = el('img', 'md-img');
             img.src = mediaUrl(f.id);

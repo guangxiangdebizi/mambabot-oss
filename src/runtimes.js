@@ -5,14 +5,19 @@
 //
 // Ids are `codex`, `gemini`, `claude` (no accounts configured), `claude:<config dir>`, `codex:<config dir>`, `gemini:<config dir>`, or
 // `claude@<ssh alias>` / `codex@<ssh alias>` / `gemini@<ssh alias>` for the CLI on another
-// computer (`agy` is accepted for `gemini`, there and here).
+// computer (`agy` is accepted for `gemini`, there and here). `webhook:<id>` is an agent on another
+// platform (webhook-agents.js): it takes one piece of work at a time and is none of the PROVIDERS.
 
 import { ACP_ADAPTERS, adapterField } from './acp-adapters.js';
+import { languageRule, languageWord } from './reply-language.js';
+
 export const PROVIDERS = ['claude', 'codex', 'gemini', ...ACP_ADAPTERS.map((d) => d.id)];
 export const REMOTE_PROVIDERS = [...PROVIDERS];
 /** The command each service is on the owner's other computers (Antigravity's CLI is `agy`). */
 export const REMOTE_BIN = { claude: 'claude', codex: 'codex', gemini: 'agy', ...adapterField('bin') };
-const ACCOUNT_PROVIDERS = new Set(['claude', 'codex', 'gemini']);
+export const AGENT_PROVIDER = 'webhook';
+export const isAgent = (rt) => rt?.provider === AGENT_PROVIDER;
+const ACCOUNT_PROVIDERS = new Set(['claude', 'codex', 'gemini', AGENT_PROVIDER]);
 const REMOTE_RE = /^([a-z0-9-]+)@([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 
 export function runtimeId(provider, account = null, machine = null) {
@@ -23,10 +28,10 @@ export function runtimeId(provider, account = null, machine = null) {
 /** Id of a { provider, account, machine } (a chat's settings, a task, a selection). */
 export const idOfRuntime = (rt) => (rt ? runtimeId(rt.provider, rt.account ?? null, rt.machine ?? null) : null);
 
-/** Key of a runtime's model list in ModelCatalog: the service, `<provider>:<dir>`, or `service@host`. */
+/** Key of a runtime's model list in ModelCatalog: the service, `<provider>:<dir>`, `webhook:<id>`, or `service@host`. */
 export const catalogKey = (rt) => {
   if (rt?.machine) return `${rt.provider}@${rt.machine}`;
-  if ((rt?.provider === 'gemini' || rt?.provider === 'codex') && rt?.account) return `${rt.provider}:${rt.account}`;
+  if (['gemini', 'codex', AGENT_PROVIDER].includes(rt?.provider) && rt.account) return `${rt.provider}:${rt.account}`;
   return rt?.provider;
 };
 
@@ -45,8 +50,10 @@ export function parseRuntime(id) {
   const i = id.indexOf(':');
   const rawProvider = i < 0 ? id : id.slice(0, i);
   const provider = rawProvider === 'agy' ? 'gemini' : rawProvider;
+  const account = i < 0 ? null : id.slice(i + 1) || null;
+  if (provider === AGENT_PROVIDER) return account ? { provider, account } : null;
   if (!PROVIDERS.includes(provider) || (i >= 0 && !ACCOUNT_PROVIDERS.has(provider))) return null;
-  return { provider, account: i < 0 ? null : id.slice(i + 1) || null };
+  return { provider, account };
 }
 
 /** `{ machine }` for a remote runtime, `{}` otherwise: spread into settings so local ones stay as they were. */
@@ -59,9 +66,9 @@ const HANDOFF = [
 const CLAUDE_HANDOFF = [
   '写 Bash 命令时避开 Claude Code 在任何权限模式下（包括完全放行）都要人工确认的写法：不要把 cd 和写文件、重定向、rm 放进同一条命令（直接用绝对路径，或 git -C、make -C、--prefix 之类的参数）；rm 的目标写成不带通配符的绝对路径（要清空目录就 rm -rf 绝对路径后再 mkdir，或用 find 绝对路径 -delete）；不要用进程替换 <(...) 或 >(...)（改用临时文件、管道或 heredoc）；写入目标路径里不要用 $变量、~user、反引号或引号拼接。能拆成几条简单命令就拆开。',
 ];
-const BROWSER_HANDOFF = [
+const browserHandoff = (language) => [
   '浏览器：browseros-neo 工具连接的是这台服务器上的一个真实浏览器，所有者可以在网页右侧实时看到它。',
-  '遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：调用 request_human_help（kind 选 login/captcha/approval/other，reason 用中文简述需要所有者做什么），然后反复调用 await_human_help 直到状态为 resolved，期间不要操作页面。',
+  `遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：调用 request_human_help（kind 选 login/captcha/approval/other，reason 用${languageWord(language)}简述需要所有者做什么），然后反复调用 await_human_help 直到状态为 resolved，期间不要操作页面。`,
   '所有者交还控制后，先用 snapshot 或 read 核实页面上确实已登录或已完成，再继续任务；没有核实之前不要声称登录成功。',
   '其他电脑上的浏览器（Waymark、Chrome、Edge 等开着调试端口的）遇到这类步骤时，调用 assistant-tasks 的 request_takeover（url_contains 填页面网址的一段），所有者的手机会立即弹出实时画面由本人操作；然后反复调用 await_takeover 直到不再是 waiting。不要把验证码截图发到对话里让所有者报编号，也不要自己识别或点击验证码。',
 ];
@@ -77,8 +84,8 @@ const TOOLS_HANDOFF = [
   '本机行为洞察与主动自迭代：MambaBot 在本机记录零隐私泄露的界面交互习惯；当所有者点击优化提醒、或询问“按我的习惯帮我改进/看看哪些功能没用上”时，调用 get_behavior_insights 结合真实统计给出具体建议，采纳后调用 update_ui_config 实时生效，并用 acknowledge_behavior_suggestion 记录已采纳或忽略，避免重复打扰。',
   '共享协作 Wiki 记忆与常驻思维内核：MambaBot 将 L0 常驻思维内核（system_kernel_get / system_kernel_upsert_block / system_kernel_toggle）与 L2 共享 Wiki 记忆库（memory_search 支持 BM25 + [[wikilink]] 1-hop 图谱扩展、memory_read 返回出链/反向链接、memory_upsert 支持 baseRev 与 supersedes、memory_lint 体检断链/重复/过时、memory_distill_status）分开管理；所有者调整常驻原则时改思维内核，记录事实/项目决策/避坑时写 Wiki 记忆卡。',
   '用 SSH 往所有者的电脑传几 MB 以上的文件时，用 sftp -R 2 -B 16384，不要用 scp：那台电脑的聊天和传文件共用一条隧道，scp 会把它占满，别的对话会连不上。',
-  '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
 ];
+const closing = (language) => `不要在回复中输出密码、令牌或私钥。${languageRule(language)}`;
 
 export const PERMISSION_MODES = ['manual', 'acceptEdits', 'auto', 'bypassPermissions'];
 const MODE_NOTE = {
@@ -109,7 +116,7 @@ export function projectNote(project, cwd) {
 }
 
 /** System prompt lines for a reply that runs on one of the owner's other computers. */
-export function remoteNote(remote, project = null) {
+export function remoteNote(remote, project = null, language = undefined) {
   const windows = remote.os === 'windows';
   return [
     `你运行在所有者自己的电脑「${remote.name}」上（${windows ? 'Windows' : remote.os === 'macos' ? 'macOS' : 'Linux'}），不是 MambaBot 服务器：用的是这台电脑上登录的账号和额度，读写、执行的都是这台电脑上的文件和程序。所有者通过 MambaBot 网页和你对话，网页上只看得到你的文字回复。`,
@@ -119,7 +126,7 @@ export function remoteNote(remote, project = null) {
     remote.mcp
       ? 'MambaBot 服务器的工具在这里也能用：assistant-tasks（待办、定时任务、共享记忆 memory_search / memory_upsert、实时界面定制）和 assistant-media 的 show_file（path 写这台电脑上文件的完整路径，网页会取回一份显示给所有者）。所有者要求调整 MambaBot 网页界面布局时，用 assistant-tasks 的界面工具，不要修改任何源码。服务器浏览器在这里不可用。回复里引用的本机图片网页上无法直接显示：要交付文件，用 show_file。'
       : '服务器上的 MambaBot 工具（定时任务、实时界面定制、服务器浏览器、show_file）在这里不可用。若所有者要求调整 MambaBot 网页界面布局，不要修改任何源码，请提示切换回服务器本地对话或直接在网页「设置 → 外观与布局」中调整。回复里引用的本机图片和文件网页上无法直接打开：要交付文件，就写出它在这台电脑上的完整路径。',
-    '不要在回复中输出密码、令牌或私钥。默认使用简体中文回复。',
+    closing(language),
   ].filter(Boolean);
 }
 
@@ -139,10 +146,11 @@ export function setAlias(aliases, id, raw) {
   return alias ? { ...rest, [id]: alias } : rest;
 }
 
-export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, systemKernel = '', handoffExtra = '' }) {
+/** `language`: prefs.replyLanguage (reply-language.js). */
+export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, systemKernel = '', handoffExtra = '', language = undefined }) {
   const kernelPart = systemKernel ? [systemKernel] : [];
   if (remote) {
-    const head = [...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []), ...remoteNote(remote, project), ...kernelPart].join('\n');
+    const head = [...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []), ...remoteNote(remote, project, language), ...kernelPart].join('\n');
     const tail = MODE_NOTE[mode];
     let extra = handoffExtra || '';
     if (remote.os === 'windows' && extra && head.length + extra.length + tail.length + 4 > REMOTE_WIN_HANDOFF_CAP) {
@@ -155,7 +163,7 @@ export function buildHandoff({ mode, cwd, project = null, provider = 'claude', r
     ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []),
     projectNote(project, cwd),
     ...kernelPart,
-    ...(browserEnabled ? BROWSER_HANDOFF : []), ...TOOLS_HANDOFF,
+    ...(browserEnabled ? browserHandoff(language) : []), ...TOOLS_HANDOFF, closing(language),
     ...(handoffExtra ? [handoffExtra] : []), MODE_NOTE[mode],
   ].join('\n');
 }

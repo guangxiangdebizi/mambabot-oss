@@ -19,6 +19,9 @@ export function acceptUpgrade(req, socket, { protocols = [] } = {}) {
     'HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade',
     `Sec-WebSocket-Accept: ${accept}`, ...(proto ? [`Sec-WebSocket-Protocol: ${proto}`] : []), '', '',
   ].join('\r\n'));
+  // An HTTP server's sockets stay open for writing when the other side is gone. A WebSocket has no
+  // such state: without this one whose browser or program just ends would never close here.
+  socket.allowHalfOpen = false;
   return true;
 }
 
@@ -99,7 +102,11 @@ export function bridge(socket, target, { filterIn, onClose } = {}) {
     if (opcode === 10) return undefined;
     if (opcode === 1) return close(1003);
     const result = filterIn ? filterIn(payload) : { out: [payload] };
-    for (const part of result.out) if (part.length) target.write(part);
+    for (const part of result.out) {
+      if (!part.length || target.write(part)) continue;
+      socket.pause(); // no faster than it is taken
+      target.once('drain', () => socket.resume());
+    }
     if (result.error) close(1008);
     return undefined;
   });

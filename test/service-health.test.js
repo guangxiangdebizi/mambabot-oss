@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFile, copyFile, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sweepTemp, writeJsonAtomic } from '../src/fsutil.js';
@@ -76,6 +76,34 @@ test('daily snapshots: one a day, later changes do not reach them, old ones go, 
   } finally { await dirs.cleanup(); }
 });
 
+test('a file held before it is deleted can be taken back until the day that is named', async () => {
+  const dirs = await makeDirs();
+  try {
+    const files = join(dirs.root, 'files');
+    await mkdir(join(dirs.dataDir, 'conversations'), { recursive: true });
+    let day = 27;
+    const snaps = new Snapshots({ dataDir: dirs.dataDir, keepDays: 7, linked: { uploads: files }, log: quiet, now: () => new Date(2026, 11, day, 23, 50) });
+    assert.equal(await snaps.lastDay(), '2027-01-02', 'of a snapshot still to be made');
+    await snaps.tick();
+    await mkdir(join(files, 'late'), { recursive: true });
+    await writeFile(join(files, 'late/a.txt'), 'came after the snapshot');
+    assert.equal(await snaps.find('uploads', 'late/a.txt'), null);
+    assert.equal(await snaps.hold('uploads', ['late/a.txt']), '2026-12-27');
+    await rm(files, { recursive: true });
+    const until = await snaps.lastDay('2026-12-27');
+    assert.equal(until, '2027-01-02');
+    for (; day <= 33; day += 1) { // 33 December is 2 January
+      await snaps.tick();
+      assert.equal(await readFile((await snaps.find('uploads', 'late/a.txt')).path, 'utf8'), 'came after the snapshot', `on the ${day}th`);
+    }
+    await snaps.tick();
+    assert.equal(await snaps.find('uploads', 'late/a.txt'), null, 'gone the day after');
+
+    const off = new Snapshots({ dataDir: join(dirs.root, 'none'), keepDays: 0, linked: { uploads: files }, log: quiet });
+    assert.deepEqual([await off.lastDay(), await off.hold('uploads', ['x'])], [null, null]);
+  } finally { await dirs.cleanup(); }
+});
+
 test('a snapshot that fails is told once a day', async () => {
   const dirs = await makeDirs();
   try {
@@ -134,7 +162,12 @@ test('old deploys are cleaned up, the newest and everything made by hand stay', 
     for (const [i, name] of ['site.x', 'site.x.prev-followup-df85beb5b7', 'siteyx.prev-20261220T100000', 'site.x.failed-20261220T100000'].entries()) await make(join(dirs.root, name), i);
     const run = (keep) => spawnSync('bash', [script('prune-deploys.sh'), backups, live, keep], { encoding: 'utf8' });
     assert.equal(run('0').status, 2);
-    assert.equal(run('3').status, 0);
+    // Started where this user cannot be, as a release from another user's shell is.
+    const shut = join(dirs.root, 'shut');
+    await mkdir(shut);
+    const res = spawnSync('bash', ['-c', 'cd "$0" && chmod 000 . && exec bash "$@"', shut, script('prune-deploys.sh'), backups, live, '3'], { encoding: 'utf8' });
+    await chmod(shut, 0o700);
+    assert.deepEqual([res.status, res.stderr], [0, '']);
     assert.deepEqual((await readdir(backups)).sort(), ['deploy-20261224T231329', 'deploy-20261224T231330', 'deploy-20261225T131453', 'deploy-notes', 'followup-df85beb', 'memory-merge-20261222T013621']);
     assert.deepEqual((await readdir(dirs.root)).filter((n) => n.startsWith('site')).sort(), [
       'site.x', 'site.x.failed-20261220T100000', 'site.x.prev-20261224T231329', 'site.x.prev-20261224T231330', 'site.x.prev-20261225T131453',

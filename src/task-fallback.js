@@ -1,7 +1,7 @@
 // A scheduled task's own backup: which service takes the task over when its own cannot work (plan
 // used up, no balance, logged out, computer offline). failover.js acts on it the moment a reply
 // fails or cannot start, so nothing has to watch the task while it runs.
-import { catalogKey, idOfRuntime } from './runtimes.js';
+import { catalogKey, idOfRuntime, isAgent } from './runtimes.js';
 
 /** `{ runtime, model, effort }` from the form or the tools, or null for none. */
 export function cleanFallback(value, { resolveRuntime, validateModel, hasModels }) {
@@ -16,10 +16,18 @@ export function cleanFallback(value, { resolveRuntime, validateModel, hasModels 
   return { runtime: idOfRuntime(rt), model, effort };
 }
 
-/** A backup that is the task's own service and account could never take over. */
+/**
+ * A backup that is the task's own service and account could never take over. What goes to an agent on
+ * another platform is for that one only: a task on one has no backup, and one that moves there loses it.
+ */
 export function checkFallback(change, existing) {
-  const fallback = change.fallback !== undefined ? change.fallback : existing?.fallback;
   const own = change.provider !== undefined ? change : existing;
+  if (isAgent(own)) {
+    if (change.fallback) throw new Error('交给外部智能体的任务不能设后备：内容只发给选定的那一个');
+    if (existing?.fallback) change.fallback = null;
+    return;
+  }
+  const fallback = change.fallback !== undefined ? change.fallback : existing?.fallback;
   if (fallback && own?.provider && fallback.runtime === idOfRuntime(own)) {
     throw new Error('后备不能和任务本身用同一个服务和账号');
   }

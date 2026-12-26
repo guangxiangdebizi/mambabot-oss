@@ -290,7 +290,8 @@ export function extractConvFacts(conv, { forkedFingerprints = null } = {}) {
     if (LIVE_STATUSES.has(status)) { activeRuns += 1; continue; }
 
     const provider = String(m.provider || m.requested?.provider || conv?.settings?.provider || (m.codexUsage ? 'codex' : 'claude')).toLowerCase();
-    const rawModel = m.modelUsed || m.requested?.model || conv?.settings?.model || 'default';
+    // An agent on another platform goes by its name: its model is not known, and its id says nothing.
+    const rawModel = m.modelUsed || m.delivery?.to || m.requested?.model || conv?.settings?.model || 'default';
     const model = normalizeModelId(rawModel, provider);
     const projectId = m.projectId !== undefined ? (m.projectId || null) : (conv?.projectId || null);
     const scheduled = Boolean(m.scheduledTaskId || scheduledUserIds.has(m.parentId));

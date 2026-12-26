@@ -203,3 +203,42 @@
 }
 
 .dd-row-sub { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+/* The list of tasks: search and filters, from the ninth task on (task-list.js) */
+.task-search { position: relative; flex: 1 1 100%; }
+.task-search .ico { position: absolute; left: 12px; top: 50%; width: 17px; height: 17px; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
+.task-search input { width: 100%; min-height: 40px; margin: 0; padding: 0 12px 0 38px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); }
+.task-filters { display: flex; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.task-filters > .seg { flex: 1 1 270px; min-width: 0; }
+.task-filters > #task-scope { flex: 1 1 200px; width: auto; }
+.task-count { margin-left: 5px; font-variant-numeric: tabular-nums; opacity: .75; }
+.task-clear { margin: -4px 0; color: var(--accent); }
+.dd-group-title:focus { outline: none; }
+.dd-group-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.task-hit { padding: 0 1px; border-radius: 3px; background: var(--accent-soft); color: var(--accent); }
+#tasks-body .dd-row-title:has(.task-hit) { display: block; } /* the whole name: the word may be in its third line */
+.task-excerpt { font-size: 12.5px; line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+/* As many results as there are, the dialog keeps its size: the search must not move while it is typed in. */
+@media (min-width: 768px) {
+  #tasks-dialog:not(.nav-inset):has(.task-search) { height: min(86vh, 860px); }
+}
+@media (pointer: coarse) {
+  .task-search input, .task-filters > #task-scope { min-height: 44px; }
+  .task-filters > .seg button { min-height: 44px; }
+  /* 44 px for a finger, taken from the gaps above and below the line it stands in. */
+  .task-clear { min-height: 44px; margin: -16px -8px -6px 0; padding: 10px 10px 0; }
+  #tasks-body .btn-sm { min-height: 44px; }
+}
+
+/* What a task's last run left for the owner: a line in lists, a way into its chat in the detail */
+.task-said { font-size: 12.5px; line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
+.task-said .dd-badge { display: inline-block; margin-right: 3px; }
+#tasks-body .dd-detail-meta { margin: 0; }
+.task-note {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; border-radius: 10px;
+  background: var(--warn-soft); color: var(--warn); font-size: 13.5px; line-height: 1.5; text-align: left; cursor: pointer;
+}
+.task-note > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-note .ico { flex: none; }
+.task-wait { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--surface-3); font-size: 13.5px; line-height: 1.5; }
+.task-wait > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }

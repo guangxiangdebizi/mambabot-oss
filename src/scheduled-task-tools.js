@@ -1,4 +1,11 @@
+export const NOTIFY_MODES = ['on_error', 'always', 'never'];
+export const OUTCOMES = ['ok', 'needs_owner'];
+
 const scopeField = { type: ['string', 'null'], description: '工作空间 id（见 list_scheduled_tasks 的 projects 和 currentProjectId）；null 表示全局。省略时新建为全局、修改时保持原归属、查询时列出全部。' };
+const notifyField = {
+  type: 'string', enum: NOTIFY_MODES,
+  description: '何时通知所有者。on_error（默认）：执行失败、超时，或执行时报告了 needs_owner（见 report_task_outcome），适合巡检、值守这类没事不必打扰的任务；always：每次执行完都通知并附结果摘要，适合所有者每次都要看结果的任务；never：一律不通知，失败也不通知，只在所有者明确要求时用。',
+};
 const timingFields = {
   scheduleKind: { type: 'string', enum: ['cron', 'once', 'after', 'webhook'], description: '重复使用 cron；单次使用 once 和 runAt；上游成功后使用 after 和 afterTaskId；webhook 由所有者在详情生成密钥后外部触发。' },
   afterTaskId: { type: ['string', 'null'], description: '同一工作空间的上游任务 id，接力时必填' },
@@ -17,8 +24,18 @@ const timingFields = {
 export const SCHEDULED_TASK_TOOLS = [
   {
     name: 'list_scheduled_tasks',
-    description: '列出所有者在 assistant-web 里的全部定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、下次/上次运行时间），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。每个任务固定在自己的 runtime 上运行；model/effort 为 null 表示用该服务的默认模型/强度。',
-    inputSchema: { type: 'object', properties: { projectId: scopeField, id: { type: 'string', description: '只取这一个任务，含完整指令。不传时列出全部，长指令只给开头（promptPreview）' } }, additionalProperties: false },
+    description: '列出所有者在 assistant-web 里的定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、通知方式、下次/上次运行时间和结果），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。找某个任务先用 query。每个任务固定在自己的 runtime 上运行；列表里没写的字段是默认值，没写 model/effort 表示用该服务的默认模型/强度。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: scopeField,
+        id: { type: 'string', description: '只取这一个任务，含完整指令和全部设置。不传时列表里的长指令只给开头（promptPreview）' },
+        query: { type: 'string', description: '在名称和完整指令里找，不分大小写；空格隔开的几个词要都有' },
+        enabled: { type: 'boolean', description: 'true 只列已启用的，false 只列已停用的' },
+        offset: { type: 'integer', minimum: 0, description: '任务多时一次列不完：传上次返回的 nextOffset 接着列' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'create_scheduled_task',
@@ -36,6 +53,7 @@ export const SCHEDULED_TASK_TOOLS = [
         model: { type: ['string', 'null'], description: '可选：该 runtime 下的模型值，null=该服务的默认模型' },
         effort: { type: ['string', 'null'], description: '可选：推理强度，必须是该模型支持的级别，null=跟随默认' },
         target: { type: 'string', enum: ['new', 'same'], description: 'new=每次新建对话，same=始终写入同一个对话' },
+        notifyMode: notifyField,
       },
       required: ['name', 'prompt'],
       additionalProperties: false,
@@ -55,6 +73,7 @@ export const SCHEDULED_TASK_TOOLS = [
         model: { type: ['string', 'null'], description: 'null=该服务的默认模型' },
         effort: { type: ['string', 'null'], description: 'null=跟随默认；可以单独修改' },
         target: { type: 'string', enum: ['new', 'same'] },
+        notifyMode: notifyField,
       },
       required: ['id'],
       additionalProperties: false,
@@ -72,7 +91,7 @@ export const SCHEDULED_TASK_TOOLS = [
   },
   {
     name: 'list_task_runs',
-    description: '查看指定定时任务的近期执行历史记录（开始/结束时间、耗时、成功/失败/超时状态、错误信息与关联对话 id）。',
+    description: '查看指定定时任务的近期执行历史记录（开始/结束时间、耗时、成功/失败/超时状态、错误信息、执行时报告的结果 outcome 与 summary、关联对话 id）。',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
@@ -81,3 +100,26 @@ export const SCHEDULED_TASK_TOOLS = [
     },
   },
 ];
+
+/** Offered to a reply only while it carries out a scheduled task, and about that run only (schedule.js). */
+export const REPORT_TOOL = {
+  name: 'report_task_outcome',
+  description: '报告当前这次定时任务执行的结果，结束前调用一次；情况有变可以再报，以最后一次为准。所有者是否收到通知由任务的 notifyMode 决定。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      outcome: { type: 'string', enum: OUTCOMES, description: 'ok：做完了，所有者不用管。needs_owner：有事要所有者来做或拿主意（重新登录、付款、授权、选方案），或者任务没能做成。' },
+      summary: { type: 'string', description: '给所有者看的一两句话，会原样出现在通知和执行记录里。ok 写结果，needs_owner 写清出了什么事、要所有者做什么。' },
+    },
+    required: ['outcome', 'summary'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Goes with the message a scheduled run sends: some CLIs list MCP tools by name only, and a chat
+ * that goes on keeps the system prompt it began with. Not after a slash command, which would take
+ * it for its arguments.
+ */
+export const reportNote = (prompt) => (/^\/[\w:-]+(?:\s|$)/.test(prompt) ? ''
+  : `\n\n[这是一次定时执行：结束前用 assistant-tasks 的 ${REPORT_TOOL.name} 工具报告结果，有事要所有者处理就报 needs_owner]`);

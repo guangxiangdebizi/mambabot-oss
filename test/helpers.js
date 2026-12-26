@@ -20,7 +20,7 @@ export async function makeDirs() {
     cleanup: () => rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }) };
 }
 
-export async function startApp(dirs, overrides = {}) {
+export async function startApp(dirs, { log = quiet, ...overrides } = {}) {
   const cfg = loadConfig({
     host: '127.0.0.1', port: 0, configDir: dirs.configDir, dataDir: dirs.dataDir, claudeCwd: dirs.claudeCwd,
     claudeBin: process.execPath, claudePrefixArgs: [FAKE], stopGraceMs: 300, browserEnabled: false,
@@ -29,7 +29,7 @@ export async function startApp(dirs, overrides = {}) {
     plannerUrl: '', plannerTokenFile: '', localPlanner: false, monitorExclude: [], monitorHosts: [], accountLinks: [],
     ...overrides,
   });
-  const app = await createApp(cfg, quiet);
+  const app = await createApp(cfg, log);
   const { port } = await app.listen();
   const password = (await readFile(app.secretPath, 'utf8')).trim();
   return { app, port, password, origin: `http://127.0.0.1:${port}` };

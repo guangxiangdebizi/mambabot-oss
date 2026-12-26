@@ -125,7 +125,7 @@ test('chats and tasks keep their own service when the default changes; Codex com
       await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(msg.provider, 'codex');
-    assert.equal(msg.parts.find((p) => p.type === 'text').text, 'CODEX:hello');
+    assert.match(msg.parts.find((p) => p.type === 'text').text, /^CODEX:hello\n\n\[这是一次定时执行/);
     // Another service without a model resets the model to that service's default.
     const switched = await api('PATCH', `/api/tasks/${made.json.task.id}`, { runtime: 'claude' });
     assert.equal(switched.status, 200, switched.text);

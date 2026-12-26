@@ -6,6 +6,12 @@ export async function ensurePrivateDir(dir) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
 }
 
+/**
+ * What nothing here fills up of its own accord, in bytes, for a disk as `statfs` describes it: with
+ * less than that free the owner is told (service-health.js). A tenth of a small disk.
+ */
+export const diskReserve = (s) => Math.min(3 * 1024 ** 3, s.blocks * s.bsize * 0.1);
+
 /* ---------- damaged state files ---------- */
 
 // Data directories whose files may be taken back from a snapshot: dir -> { snapshots, damaged }.

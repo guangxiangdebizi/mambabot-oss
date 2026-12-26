@@ -375,7 +375,7 @@ export class CliUpdater {
    * CLI's default when it was on the old one.
    */
   async noteModels() {
-    const list = this.rt?.runtimeList?.() || [];
+    const list = (this.rt?.runtimeList?.() || []).filter((r) => !r.agent); // an agent on another platform has no models of its own
     for (const r of list) {
       const models = r.models || [];
       if (!models.length) continue;

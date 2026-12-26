@@ -204,6 +204,7 @@ async function run(mobile) {
     if (mobile) await hit('#pty-vkbd button', 'Tab');
     await hit(mobile ? '#tm-back' : '#tm-close');
     await command('查看对话文件快照');
+    await hit('#git-body .cp-info button', '手动快照');
     await hit('#git-body button', '查看此后改动');
     await page.waitForSelector('.git-diff-pre .diff-add');
     await hit('#git-body button', '一键回滚');

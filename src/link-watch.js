@@ -11,7 +11,9 @@ import { readJson, writeJsonAtomic } from './fsutil.js';
 // minutes. The second never lasts long enough for the first, so it is judged by the share of the
 // last hour the line was up.
 //
-// Watched: every connected computer, and what <configDir>/link-watch.json adds (see readExtra).
+// Watched: every connected computer, and what <configDir>/link-watch.json adds (see readExtra). A
+// computer with more than one line (link-probe.js, `paths`) is there while one of them holds; each
+// of them is watched as well, so that a lost second line is told while it is not needed yet.
 
 const MIN = 60 * 1000;
 export const DEFAULTS = {
@@ -70,6 +72,7 @@ export class LinkWatch {
     this.logFile = join(dataDir, 'link-lines.jsonl'); // finished stretches, one per line
     this.stateFile = join(dataDir, 'link-lines.json'); // the current ones, and alerts already sent
     this.extra = [];
+    this.paths = new Map(); // id of a computer with several lines → those lines
     this.stretches = new Map(); // id → stretches, oldest first; the last one is the current one
     this.state = new Map(); // id → { nextAt, failing, alert, downAlertAt }
     this.timer = null;
@@ -116,6 +119,17 @@ export class LinkWatch {
     return [...own.filter((l) => !this.extra.some((x) => x.id === l.id)), ...this.extra];
   }
 
+  /** The lines a computer has, once a look has found more than one. */
+  pathsOf(line, found) {
+    if (!found) {
+      if (this.current(line.id)?.up) this.paths.delete(line.id); // it has only one now
+      return [];
+    }
+    const lines = found.map(({ port }, i) => ({ id: `${line.id}#${port}`, name: `${line.name} · ${i ? `备用线路${found.length > 2 ? ` ${i}` : ''}` : '主线路'}`, backup: true, of: line.id, everyMs: line.everyMs }));
+    this.paths.set(line.id, lines);
+    return lines;
+  }
+
   start() {
     this.timer ||= setInterval(() => this.tick(), Math.min(5000, this.t.confirmMs));
     this.timer.unref?.();
@@ -139,25 +153,32 @@ export class LinkWatch {
     try {
       const res = await this.probe(line).catch(() => ({ up: false, stage: 'unknown', detail: 'SSH 连接失败' }));
       const at = this.now();
-      const cur = this.current(line.id);
-      const known = cur && at - cur.to < 3 * every + this.t.confirmMs ? cur : null;
       st.nextAt = at + every;
-      if (res.up || known?.up === false) {
-        st.failing = null;
-        this.record(line, known, { up: res.up, stage: res.stage, detail: res.detail }, at, at);
-      } else if (!st.failing) {
-        st.failing = { at, stage: res.stage };
-        st.nextAt = at + this.t.confirmMs;
-        return;
-      } else {
-        this.record(line, known, { up: false, stage: res.stage, detail: res.detail }, st.failing.at, at);
-        st.failing = null;
-      }
-      this.judge(line, at);
+      this.settle(line, res, at);
+      this.pathsOf(line, res.paths).forEach((path, i) => this.settle(path, res.paths[i], at));
       if (this.dirty || at - this.savedAt > this.t.saveMs) await this.save();
     } finally {
       st.busy = false;
     }
+  }
+
+  /** What a look at `line` showed goes into its record, and what follows from that is told. */
+  settle(line, res, at) {
+    const st = this.of(line.id);
+    const cur = this.current(line.id);
+    const known = cur && at - cur.to < 3 * (line.everyMs || this.t.everyMs) + this.t.confirmMs ? cur : null;
+    if (res.up || known?.up === false) {
+      st.failing = null;
+      this.record(line, known, { up: res.up, stage: res.stage, detail: res.detail }, at, at);
+    } else if (!st.failing) {
+      st.failing = { at, stage: res.stage };
+      st.nextAt = at + this.t.confirmMs;
+      return;
+    } else {
+      this.record(line, known, { up: false, stage: res.stage, detail: res.detail }, st.failing.at, at);
+      st.failing = null;
+    }
+    this.judge(line, at);
   }
 
   /** Extends the current stretch, or ends it and begins the next. */
@@ -196,8 +217,8 @@ export class LinkWatch {
     if (cur.up) { st.alert = null; return; }
     if (st.alert || at - cur.from < this.t.downAlertMs) return;
     st.alert = 'down';
-    // A standby is down with the computer it goes through; that computer has its own notice.
-    if (line.via && this.current(line.via)?.up === false) return;
+    // A standby is down with the computer it goes through, or belongs to; that computer has its own notice.
+    if (this.current(line.via || line.of)?.up === false) return;
     if (at - st.downAlertAt < this.t.windowMs) return;
     st.downAlertAt = at;
     this.dirty = true;
@@ -205,11 +226,11 @@ export class LinkWatch {
   }
 
   notify(line, kind, cur, hour, at) {
-    const what = line.backup ? '备用线路' : '线路';
+    const what = line.backup && !line.of ? '备用线路' : '线路';
     const mins = Math.round((at - cur.from) / MIN);
     const text = kind === 'flaky'
       ? { title: `${what}时断时续：${line.name}`, body: `最近 1 小时只连上 ${Math.round(hour.ratio * 100)}% 的时间，断了 ${hour.drops} 次，多为「${hour.cause}」。反复断开又恢复，通常是网络在切断连接，电脑没有关。` }
-      : { title: `${what}断开：${line.name}`, body: `${cur.detail}，已断 ${mins} 分钟。${line.backup ? '主线路出问题时将没有退路。' : '电脑可能关机、休眠或断网，连上后会自动恢复。'}` };
+      : { title: `${what}断开：${line.name}`, body: `${cur.detail}，已断 ${mins} 分钟。${line.of ? '电脑还连得上，但只剩另一条线路。' : line.backup ? '主线路出问题时将没有退路。' : '电脑可能关机、休眠或断网，连上后会自动恢复。'}` };
     // A laptop that is switched off is no emergency; a line that keeps breaking, or a lost standby, is.
     this.notifications?.dispatch({ kind: 'device_offline', severity: kind === 'flaky' || line.backup ? 'high' : 'normal', ...text }).catch(() => {});
   }
@@ -224,7 +245,7 @@ export class LinkWatch {
 
   view(days = 7) {
     const at = this.now();
-    return this.lines().map((line) => {
+    return this.lines().flatMap((line) => [line, ...(this.paths.get(line.id) || [])]).map((line) => {
       const cur = this.current(line.id);
       const known = cur && at - cur.to < 3 * (line.everyMs || this.t.everyMs) + this.t.confirmMs + MIN ? cur : null;
       const sum = summarize(this.list(line.id), at - days * 24 * 60 * MIN, at);

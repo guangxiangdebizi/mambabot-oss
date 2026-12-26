@@ -1,6 +1,7 @@
 // The task form's backup fields: who takes a task over when its own service runs out.
 // The server does the switch at the moment a reply fails (src/task-fallback.js).
 import { el } from './dom.js';
+import { isAgentId } from './runtime-id.js';
 
 function field(label, control, id) {
   const wrap = el('div', 'field');
@@ -41,9 +42,11 @@ export function fallbackControls(t, h, own, effortLabel) {
       effort.add(new Option(effortLabel[keepEffort] || keepEffort, keepEffort));
       effort.value = keepEffort;
     }
-    modelField.hidden = effortField.hidden = !runtime.value;
+    modelField.hidden = effortField.hidden = !runtime.value || isAgentId(runtime.value);
   };
   const fillRuntimes = (keep) => {
+    // What goes to an agent on another platform is for that one only (the server refuses a backup too).
+    wrap.hidden = isAgentId(own.value) || (h.runtimes().length < 2 && !saved);
     runtime.replaceChildren(option('', '不指定（按全局换用设置）'));
     for (const r of h.runtimes()) {
       if (r.id !== own.value) runtime.add(new Option(r.available ? r.name : `${r.name}（不可用）`, r.id));
@@ -66,9 +69,8 @@ export function fallbackControls(t, h, own, effortLabel) {
 
   wrap.append(field('额度用完时改用', runtime, 'task-fallback'), modelField, effortField,
     el('p', 'sheet-muted', '任务账号额度用完、余额不足、登录失效或电脑离线时，当场换后备在同一对话接着做，成功后照常接力。'));
-  wrap.hidden = h.runtimes().length < 2 && !saved;
   return {
     wrap,
-    fields: () => (changed ? { fallback: runtime.value ? { runtime: runtime.value, model: model.value || null, effort: (model.value && effort.value) || null } : null } : {}),
+    fields: () => (wrap.hidden && isAgentId(own.value) ? { fallback: null } : changed ? { fallback: runtime.value ? { runtime: runtime.value, model: model.value || null, effort: (model.value && effort.value) || null } : null } : {}),
   };
 }

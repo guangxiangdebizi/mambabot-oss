@@ -27,7 +27,7 @@ export function createFileOpsRoutes({ projects, machines }) {
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof FileError) throw new HttpError(err.status, err.message);
+      if (err instanceof FileError) throw new HttpError(err.status, err.message, err.gone ? { gone: true } : undefined);
       throw err;
     }
   };
@@ -50,6 +50,7 @@ export function createFileOpsRoutes({ projects, machines }) {
           expectedMtimeMs: body.expectedMtimeMs ?? null,
           expectedSize: body.expectedSize ?? null,
           createOnly: Boolean(body.createOnly),
+          format: body.format,
         }),
       }));
     }
@@ -81,7 +82,7 @@ export function createFileOpsRoutes({ projects, machines }) {
       const body = await readBody(req, MAX_SAVE_BODY);
       return sendJson(res, 200, {
         file: await on(body.root, (b) => saveText(b, body.path, body.content, {
-          expectedMtimeMs: body.expectedMtimeMs ?? null, expectedSize: body.expectedSize ?? null, createOnly: Boolean(body.createOnly),
+          expectedMtimeMs: body.expectedMtimeMs ?? null, expectedSize: body.expectedSize ?? null, createOnly: Boolean(body.createOnly), format: body.format,
         })),
       });
     }

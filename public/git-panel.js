@@ -1,6 +1,9 @@
-// Git Workspace Inspector (status, unified diff, stage/unstage/discard, commit, log)
-// AND Turn-Level Workspace Checkpoints (view diff since turn & 1-click revert with safety net).
+// Git Workspace Inspector (status, unified diff, stage/unstage/discard, commit, log), and beside it
+// what each turn of the chat did to files (file-snapshots.js).
+import { diffText } from './diff-text.js';
 import { el } from './dom.js';
+import { createDrillStack } from './drilldown.js';
+import { createFileSnapshots } from './file-snapshots.js';
 import { icon } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
@@ -10,31 +13,22 @@ let activeTab = 'git'; // 'git' | 'checkpoints'
 let activeKey = 'default';
 let gitData = null;
 let selectedDiff = null; // { title, text }
-let cpList = [];
-
-function renderUnifiedDiffText(text) {
-  const pre = el('pre', 'diff-body git-diff-pre');
-  const lines = String(text || '').split('\n');
-  if (!lines.length || (lines.length === 1 && !lines[0])) {
-    pre.append(el('div', 'diff-line diff-meta', '（无文本差异）'));
-    return pre;
-  }
-  for (const line of lines.slice(0, 600)) {
-    const kind = line.startsWith('+') && !line.startsWith('+++') ? 'add'
-      : line.startsWith('-') && !line.startsWith('---') ? 'del'
-      : line.startsWith('@@') || line.startsWith('diff ') ? 'meta' : 'ctx';
-    const row = el('div', `diff-line diff-${kind}`);
-    row.textContent = line;
-    pre.append(row);
-  }
-  return pre;
-}
+let stack = null;
+let snapshots = null;
 
 export function initGitPanel(hooks) {
   h = hooks;
   const dlg = $('git-dialog');
   if (!dlg) return;
+  stack = createDrillStack({ host: $('git-body'), titleEl: $('git-title'), backBtn: $('git-back'), dialog: dlg });
+  snapshots = createFileSnapshots({ api: h.api, toast: h.toast, confirm: h.confirm, stack, convId: () => h.currentConvId?.() || null });
   dlg.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || e.target === dlg) dlg.close(); });
+  dlg.addEventListener('close', () => stack.reset(null));
+}
+
+/** A turn of a chat changed files, or something was put back, here or in another tab. */
+export function onCheckpointsEvent({ conversationId }) {
+  if ($('git-dialog')?.open && activeTab === 'checkpoints' && conversationId === h.currentConvId?.()) snapshots.refresh().catch(() => {});
 }
 
 export async function openGitPanel({ key = null, tab = 'git' } = {}) {
@@ -48,28 +42,28 @@ export async function openGitPanel({ key = null, tab = 'git' } = {}) {
 }
 
 async function loadAndRender() {
-  const body = $('git-body');
-  if (!body) return;
-  body.replaceChildren(el('p', 'sheet-muted', '读取工作区状态中…'));
+  const tab = activeTab;
+  const title = titleNow();
+  const show = (node) => stack.reset({ title, render: () => node });
+  show(el('p', 'sheet-muted', '读取工作区状态中…'));
   try {
-    if (activeTab === 'git') {
-      gitData = await h.api(`/api/projects/${encodeURIComponent(activeKey)}/git/status`);
-    } else {
-      const cid = h.currentConvId?.();
-      cpList = cid ? (await h.api(`/api/conversations/${encodeURIComponent(cid)}/checkpoints`)).checkpoints || [] : [];
-    }
-    render();
+    if (tab === 'git') gitData = await h.api(`/api/projects/${encodeURIComponent(activeKey)}/git/status`);
+    else await snapshots.load();
+    if (tab === activeTab && $('git-dialog').open) stack.reset({ title, render: rootView });
   } catch (err) {
-    if (err.status !== 401) body.replaceChildren(el('p', 'sheet-error', err.message));
+    if (err.status !== 401) show(el('p', 'sheet-error', err.message));
   }
 }
 
-function render() {
-  const body = $('git-body');
-  if (!body) return;
+function titleNow() {
   const p = activeKey !== 'default' ? h.findProject?.(activeKey) : null;
-  $('git-title').textContent = p ? `Git 与文件快照 · ${p.name}` : 'Git 与文件快照';
+  return p ? `Git 与文件快照 · ${p.name}` : 'Git 与文件快照';
+}
 
+const render = () => stack.rerender();
+
+function rootView() {
+  const wrap = el('div');
   const top = el('div', 'git-top');
   const tabs = el('div', 'seg');
   for (const [id, label] of [['git', 'Git 变更'], ['checkpoints', '对话文件快照']]) {
@@ -84,15 +78,14 @@ function render() {
   refBtn.type = 'button';
   refBtn.addEventListener('click', loadAndRender);
   top.append(tabs, refBtn);
-
-  const content = activeTab === 'git' ? buildGitView() : buildCheckpointsView();
-  body.replaceChildren(top, content);
+  wrap.append(top, activeTab === 'git' ? buildGitView() : snapshots.view());
+  return wrap;
 }
 
 function buildGitView() {
   const wrap = el('div', 'git-view');
   if (!gitData?.isRepo) {
-    wrap.append(el('p', 'sheet-muted', '当前项目目录不是 Git 仓库。你仍可切换到「对话文件快照」查看每轮自动备份。'));
+    wrap.append(el('p', 'sheet-muted', '当前项目目录不是 Git 仓库。在「对话文件快照」里能看到每轮改过的文件，也能撤销。'));
     return wrap;
   }
 
@@ -188,7 +181,7 @@ function buildGitView() {
     const box = el('div', 'diff-box');
     const dh = el('div', 'diff-head');
     dh.append(el('span', 'diff-file', selectedDiff.title));
-    box.append(dh, renderUnifiedDiffText(selectedDiff.text));
+    box.append(dh, diffText(selectedDiff.text));
     wrap.append(box);
   }
 
@@ -203,74 +196,6 @@ function buildGitView() {
     }
     det.append(ul);
     wrap.append(det);
-  }
-  return wrap;
-}
-
-function buildCheckpointsView() {
-  const wrap = el('div', 'git-view');
-  const cid = h.currentConvId?.();
-  if (!cid) {
-    wrap.append(el('p', 'sheet-muted', '当前还没有打开对话。进入对话后，每轮 AI 运行前会自动生成无污染的文件快照。'));
-    return wrap;
-  }
-
-  const bar = el('div', 'git-sec-head');
-  bar.append(el('span', 'sheet-muted', '每次运行自动创建工作区快照（Git 仓库存入隔离 ref，不污染提交历史）。'));
-  const snapBtn = el('button', 'btn btn-ghost btn-sm', '+ 立即拍快照');
-  snapBtn.type = 'button';
-  snapBtn.addEventListener('click', async () => {
-    try {
-      await h.api(`/api/conversations/${encodeURIComponent(cid)}/checkpoints`, { method: 'POST', body: { label: '手动快照' } });
-      h.toast('已保存工作区快照');
-      loadAndRender();
-    } catch (err) { if (err.status !== 401) h.toast(err.message); }
-  });
-  bar.append(snapBtn);
-  wrap.append(bar);
-
-  if (!cpList.length) {
-    wrap.append(el('p', 'sheet-muted', '当前对话还没有文件快照。'));
-    return wrap;
-  }
-
-  for (const cp of [...cpList].reverse()) {
-    const row = el('div', 'git-file-row');
-    const info = el('div', 'cp-info');
-    info.append(
-      el('strong', '', cp.label || `快照 ${cp.msgId.slice(0, 8)}`),
-      el('span', 'sheet-muted', `${cp.kind === 'git' ? 'Git Ref' : `文件备份（${cp.partial ? '只含前 ' : ''}${cp.fileCount} 个文件）`} · ${new Date(cp.createdAt).toLocaleString('zh-CN', { hour12: false })}`),
-    );
-    const acts = el('div', 'git-file-acts');
-    const dBtn = el('button', 'link-btn', '查看此后改动');
-    dBtn.type = 'button';
-    dBtn.addEventListener('click', async () => {
-      try {
-        const res = await h.api(`/api/conversations/${encodeURIComponent(cid)}/checkpoints/${encodeURIComponent(cp.msgId)}/diff`);
-        selectedDiff = { title: `自快照「${cp.label || cp.msgId.slice(0, 8)}」以来的改动`, text: res.diff };
-        render();
-      } catch (err) { if (err.status !== 401) h.toast(err.message); }
-    });
-    const rBtn = el('button', 'link-btn danger-text', '一键回滚');
-    rBtn.type = 'button';
-    rBtn.addEventListener('click', async () => {
-      const what = cp.partial ? `这个目录太大，快照里只有 ${cp.fileCount} 个文件：只有它们会恢复，其他文件不变` : '将把目录文件恢复到该快照状态';
-      if (!(await h.confirm('回滚工作区文件？', `${what}（回滚前会自动再留一份“回滚前备份”以防误操作）。`, '回滚', true))) return;
-      try {
-        const res = await h.api(`/api/conversations/${encodeURIComponent(cid)}/checkpoints/${encodeURIComponent(cp.msgId)}/revert`, { method: 'POST', body: {} });
-        h.toast(res.partial ? `已恢复快照里的 ${res.restoredFiles} 个文件，其他文件没有动` : '工作区已回滚到该快照');
-        loadAndRender();
-      } catch (err) { if (err.status !== 401) h.toast(err.message); }
-    });
-    acts.append(dBtn, rBtn);
-    row.append(info, acts);
-    wrap.append(row);
-  }
-
-  if (selectedDiff) {
-    const box = el('div', 'diff-box');
-    box.append(el('div', 'diff-head', selectedDiff.title), renderUnifiedDiffText(selectedDiff.text));
-    wrap.append(box);
   }
   return wrap;
 }

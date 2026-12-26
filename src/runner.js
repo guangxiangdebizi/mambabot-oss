@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claudeEnv } from './claude-accounts.js';
 import { buildClaudeArgs } from './claude-args.js';
+import { FILE_HOOKS, hookAnswer, hookOf, noteClaudeTools } from './claude-files.js';
+import { HeldAnswers } from './held-answers.js';
 import { eachLine, killProcessTree, managedSpawnOptions } from './proc.js';
 import { Checkpoint, localFailure } from './run-recovery.js';
 import { attachRunWatchdog, formatTimeoutError } from './run-watchdog.js';
@@ -9,6 +11,7 @@ import { StreamTranslator, approvalDetail, clipError, decisionReason, summarizeT
 import { GeminiRunner, splitGeminiModelId } from './gemini.js';
 import { ACP_ADAPTERS, runnerKey } from './acp-adapters.js';
 import { CodexRunner } from './codex.js';
+import { AgentRunner } from './agent-runner.js';
 import { PERMISSION_MODES, buildHandoff, catalogKey, projectNote, remoteNote } from './runtimes.js';
 
 export { PERMISSION_MODES, projectNote, remoteNote };
@@ -34,6 +37,7 @@ export class RunManager {
     this.gemini = new GeminiRunner(this);
     for (const descriptor of ACP_ADAPTERS) this[descriptor.id] = new GeminiRunner(this, descriptor);
     this.codex = new CodexRunner(this);
+    this.webhook = new AgentRunner(this);
     this.onRunStart = null;
     this.onApprovalChange = null;
     this.onRunSettled = null;
@@ -43,6 +47,8 @@ export class RunManager {
     this.systemKernel = null;
     this.memoryBrief = null;
     this.liveRules = null;
+    this.replyLanguage = () => undefined; // prefs.replyLanguage; set by the server
+    this.turnFiles = null;
     this.active = new Map();
     this.recent = new Map();
     this.shuttingDown = false;
@@ -71,6 +77,7 @@ export class RunManager {
   } = {}) {
     const armTimeout = (run) => attachRunWatchdog(this, run, { timeoutSec, stallTimeoutSec });
     const key = runnerKey(provider, this.cfg, remote);
+    if (key === 'webhook') return this.webhook.start(conv, message, { runId, account });
     const backend = key === 'claude' && account && geminiAccount !== undefined ? 'gemini' : key;
     if (!compact && this.liveRules) {
       content = this.liveRules.attach(conv, message, content, { provider, fresh: backend === 'claude' && !resume, projectId: conv.projectId || null });
@@ -99,19 +106,20 @@ export class RunManager {
       : this.localHost
         ? this.localHost.spawn(claudeBin, args, { cwd, env, id: run.id, autoAck: false })
         : this.spawnImpl(claudeBin, args, managedSpawnOptions({ cwd, env, stdio: ['pipe', 'pipe', 'pipe'] })));
-    this.send(run, { type: 'control_request', request_id: `init_${run.id}`, request: { subtype: 'initialize', hooks: null } });
+    this.send(run, { type: 'control_request', request_id: `init_${run.id}`, request: { subtype: 'initialize', hooks: this.turnFiles && !remote ? FILE_HOOKS : null } });
     this.sendUser(run, randomUUID(), content);
     this.log.info(`回复开始 conv=${conv.id} run=${run.id} pid=${run.child.pid ?? '-'}${remote ? ` host=${remote.host}` : ''}`);
     return armTimeout(run);
   }
 
-  newRun({ id, conv, msg, cwd, remote = null }) {
+  newRun({ id, conv, msg, cwd, remote = null, resumed = false }) {
     const run = {
-      id, conv, msg, cwd, seq: 0, baseSeq: 0, offset: 0, events: [], toolEvents: new Map(), listeners: new Set(),
+      id, conv, msg, cwd, resumed, seq: 0, baseSeq: 0, offset: 0, events: [], toolEvents: new Map(), listeners: new Set(),
       approvals: new Map(), stopRequested: false, timedOut: false, timeoutInfo: null, finished: false, steering: false, stderr: '', killTimers: [],
       sent: new Set(), inputClosed: false, pendingStdin: [],
       idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, watchdog: null, remote,
     };
+    run.held = new HeldAnswers(run, () => this.turnFiles);
     run.donePromise = new Promise((resolve) => { run._resolveDone = resolve; });
     // A limit chosen for the chat says nothing about the model's own window, nor the other way round.
     const limit = msg.requested?.contextLimit || null;
@@ -167,7 +175,7 @@ export class RunManager {
     const extra = [remote ? '' : this.handoffExtra, mem].filter(Boolean).join('\n\n');
     return buildHandoff({
       mode, cwd, project, provider, remote,
-      browserEnabled: this.cfg.browserEnabled, systemKernel: kernel, handoffExtra: extra,
+      browserEnabled: this.cfg.browserEnabled, systemKernel: kernel, handoffExtra: extra, language: this.replyLanguage(),
     });
   }
 
@@ -299,13 +307,14 @@ export class RunManager {
       return;
     }
     if (m.type === 'control_request') return this.onControlRequest(run, m);
-    if (m.type === 'control_cancel_request') return this.resolveApproval(run, this.approvalByRequest(run, m.request_id), 'expired', false);
+    if (m.type === 'control_cancel_request') return run.held.drop(m.request_id) || this.resolveApproval(run, this.approvalByRequest(run, m.request_id), 'expired', false);
     if (m.type === 'control_response') {
       // A remote computer's list is its own: it must not replace this server's.
       if (m.response?.request_id === `init_${run.id}`) (run.remote ? run.remote.onModels?.(m.response.response?.models) : this.catalog?.update(m.response.response?.models));
       return undefined;
     }
     if (m.type === 'user' && m.isReplay && run.sent.has(m.uuid)) return this.delivered(run, m.uuid);
+    if (m.type === 'assistant') noteClaudeTools(this.turnFiles, run, m.message);
     run.translator.handle(m);
     if (m.parent_tool_use_id) return;
     // A background Bash result can precede BOTH the turn result and the first task-list event.
@@ -396,6 +405,7 @@ export class RunManager {
 
   onControlRequest(run, m) {
     const req = m.request || {};
+    if (req.subtype === 'hook_callback') { this.goOn(run, hookOf(m)); return; }
     if (req.subtype !== 'can_use_tool') {
       this.send(run, { type: 'control_response', response: { subtype: 'error', request_id: m.request_id, error: '网页端不支持这个请求' } });
       return;
@@ -418,6 +428,9 @@ export class RunManager {
     });
     this.holdApproval(run, approvalId, { requestId: m.request_id, index, input: req.input, suggestions });
   }
+
+  /** Lets a tool that waits to change files run once they have a copy. */
+  async goOn(run, { id, paths }) { this.send(run, hookAnswer(id, await run.held.after(id, paths, {}))); }
 
   holdApproval(run, id, approval) {
     const timer = setTimeout(() => this.resolveApproval(run, id, 'expired'), this.cfg.approvalTimeoutMs);
@@ -541,7 +554,9 @@ export class RunManager {
     let error;
     const base = run.backend?.name || (run.backend ? 'Gemini' : 'Claude');
     const runtime = run.remote ? `「${run.remote.name}」上的 ${base}` : base;
-    if (run.timedOut) {
+    if (run.outcome) {
+      ({ status, error } = run.outcome); // how it went is the backend's to say (agent-runner.js)
+    } else if (run.timedOut) {
       status = 'error';
       error = formatTimeoutError(run.timeoutInfo);
       if (run.timeoutInfo?.reason) msg.timeoutReason = run.timeoutInfo.reason;
@@ -581,7 +596,7 @@ export class RunManager {
     this.log.info(`回复结束 conv=${conv.id} run=${run.id} status=${status}`);
     Promise.resolve(this.onRunEnd?.(run)).catch(() => {});
     // A handoff owns the terminal status: do not broadcast an error before it resolves.
-    const moving = this.onRunSettled?.(run, run.timedOut ? 'timeout' : status, error || null);
+    const moving = this.onRunSettled?.(run, run.timedOut && !run.outcome ? 'timeout' : status, error || null);
     if (!moving) this.setStatus(run, status, error);
     const done = () => {
       this.emit(run, { type: 'end' });

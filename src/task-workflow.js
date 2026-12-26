@@ -80,7 +80,7 @@ export function workflowSnapshot(scheduler, task, { upstream, requestKey }) {
 /** Starts a task after the one before it; false when the server had no room and it is to wait. */
 async function handOver(scheduler, child, upstream, { mayWait = true, since = scheduler.now().getTime() } = {}) {
   try {
-    await scheduler.execute(child, { trigger: 'after', upstream, mayWait });
+    await scheduler.execute(child, { trigger: 'after', upstream });
   } catch (err) {
     if (err.retry && mayWait) {
       scheduler.waiting.push({ id: child.id, upstream, since });
@@ -88,7 +88,7 @@ async function handOver(scheduler, child, upstream, { mayWait = true, since = sc
       return false;
     }
     scheduler.log.warn('接力启动失败 task=' + child.id, err.message);
-    scheduler.onTaskSettled?.(child, { status: 'error', error: err.message });
+    await scheduler.failedToStart(child, err, { trigger: 'after', parentRunId: upstream.runId });
   }
   return true;
 }
@@ -117,11 +117,11 @@ export async function followSuccess(scheduler, task, rec, output) {
   const hook = scheduler.hooks[task.id];
   if (!rec.hookVersion || !hook || rec.hookVersion !== hook.version) return;
   try {
-    await scheduler.deliver(hook, { event: 'task.done', ...upstream, finishedAt: rec.finishedAt });
+    await scheduler.deliver(hook, { event: 'task.done', ...upstream, ...(rec.rerunOf ? { rerunOf: rec.rerunOf } : {}), finishedAt: rec.finishedAt });
     rec.delivery = '已送达';
   } catch {
     rec.delivery = '发送失败';
-    scheduler.onTaskSettled?.(task, { ...rec, status: 'error', error: 'Webhook 发送失败' });
+    scheduler.onTaskSettled?.(task, { status: 'error', error: 'Webhook 发送失败', conversationId: rec.conversationId });
   }
   await scheduler.runLog.append(rec);
   scheduler.onChange?.();

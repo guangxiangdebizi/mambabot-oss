@@ -8,6 +8,10 @@ import { failureOf, sshFailure } from './ssh-diagnostics.js';
 // A line is one of (link-watch.js):
 //   { ssh }              an alias of ~/.ssh/config
 //   { via, host, port }  an address as seen from another connected computer, e.g. a standby route
+//
+// An alias may lead over several lines, of which ssh takes the first that answers
+// (scripts/link/link-path.py as its ProxyCommand). Then each is looked at: the answer has `paths`,
+// and is up while one of them is.
 
 const BANNER_MS = 10 * 1000;
 const VIA_MS = 45 * 1000;
@@ -16,6 +20,12 @@ const UP = { up: true };
 const down = (stage) => ({ up: false, ...failureOf(stage) });
 
 const STAGE_OF = { ECONNREFUSED: 'refused', ETIMEDOUT: 'timeout', EHOSTUNREACH: 'network', ENETUNREACH: 'network', ENOTFOUND: 'dns', EAI_AGAIN: 'dns', ECONNRESET: 'closed' };
+
+/** The ports of a ProxyCommand that chooses among lines, in its order; null for any other. */
+export function pathPorts(proxyCommand) {
+  const [, ports] = /link-path(?:\.py)?['"]?((?:\s+\d{1,5})+)\s*$/.exec(proxyCommand) || [];
+  return ports ? ports.trim().split(/\s+/).map(Number) : null;
+}
 
 export function readBanner({ host, port }, timeoutMs = BANNER_MS) {
   return new Promise((resolve) => {
@@ -61,7 +71,7 @@ function collect(child, timeoutMs) {
 }
 
 /** @param hosts  RemoteHosts (its ssh command and its way to run something on a computer) */
-export function createLineProbe({ hosts, now = Date.now }) {
+export function createLineProbe({ hosts, now = Date.now, bannerMs = BANNER_MS }) {
   const endpoints = new Map(); // alias → { at, host, port, proxied }
 
   async function endpointOf(alias) {
@@ -71,7 +81,7 @@ export function createLineProbe({ hosts, now = Date.now }) {
     const get = (k) => (res.stdout.match(new RegExp(`^${k} (.+)$`, 'm')) || [])[1]?.trim() || '';
     if (res.code !== 0 || !get('hostname')) return null;
     const via = [get('proxycommand'), get('proxyjump')].some((v) => v && v !== 'none');
-    const found = { at: now(), host: get('hostname'), port: Number(get('port')) || 22, proxied: via };
+    const found = { at: now(), host: get('hostname'), port: Number(get('port')) || 22, proxied: via, ports: pathPorts(get('proxycommand')) };
     endpoints.set(alias, found);
     return found;
   }
@@ -88,7 +98,12 @@ export function createLineProbe({ hosts, now = Date.now }) {
     }
     const at = await endpointOf(line.ssh);
     if (!at) return down('unknown');
-    if (!at.proxied) return readBanner(at);
+    if (at.ports) {
+      const paths = await Promise.all(at.ports.map(async (port) => ({ port, ...await readBanner({ host: '127.0.0.1', port }, bannerMs) })));
+      const { port, ...best } = paths.find((p) => p.up) || paths[0];
+      return { ...best, paths };
+    }
+    if (!at.proxied) return readBanner(at, bannerMs);
     const child = hosts.spawnImpl(hosts.sshBin, hosts.sshArgs(line.ssh, 'exit 0'), { stdio: ['ignore', 'pipe', 'pipe'] });
     const res = await collect(child, VIA_MS);
     if (res.timedOut) return down('timeout');

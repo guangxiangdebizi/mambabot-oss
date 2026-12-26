@@ -72,12 +72,13 @@ export class MediaMcp {
     if (!raw) throw new Error('缺少 path');
     let path;
     let size;
+    let from;
     let cleanup = null;
     const n = (this.counts.get(runId) || 0) + 1;
     if (n > MAX_PER_RUN) throw new Error(`每条回复最多展示 ${MAX_PER_RUN} 个文件`);
     try {
       const fetched = await this.fetchRemote?.(runId, raw);
-      if (fetched) ({ path, size, cleanup } = fetched);
+      if (fetched) ({ path, size, cleanup, from } = fetched);
       else ({ real: path, size } = await this.hostFiles.file(raw, this.cwdOf?.(runId) || this.cfg.claudeCwd));
     } catch (err) {
       if (err.status === 400) throw new Error(err.message === '这不是文件' ? '只能展示文件，不能展示目录' : err.message);
@@ -87,7 +88,7 @@ export class MediaMcp {
     try {
       if (!size) throw new Error('文件是空的');
       if (size > MAX_UPLOAD) throw new Error(`文件超过 ${MAX_UPLOAD / 1024 / 1024} MB 上限`);
-      item = await this.uploads.importFile(path);
+      item = await this.uploads.importFile(path, { from });
     } finally {
       await cleanup?.();
     }

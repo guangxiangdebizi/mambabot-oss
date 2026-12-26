@@ -117,7 +117,7 @@ export function conversationSummary(conv, runs) {
   const running = runs.isRunning(conv.id);
   const approvals = running ? (runs.pendingApprovals?.(conv.id) || 0) : 0;
   const leaf = conv.leafId ? conv.messages?.find((m) => m.id === conv.leafId) : null;
-  const activityState = approvals > 0 ? 'approval' : running ? 'running' : (['error', 'timeout'].includes(leaf?.status) ? 'error' : 'idle');
+  const activityState = approvals > 0 ? 'approval' : running ? 'running' : (['error', 'timeout', 'unknown'].includes(leaf?.status) ? 'error' : 'idle');
   const scheduledTask = scheduledTaskOf(conv, runs.taskName);
   const unread = Boolean(!running && conv.lastReplyAt && (!conv.lastReadAt || conv.lastReplyAt > conv.lastReadAt));
   return {

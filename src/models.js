@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { claudeEnv } from './claude-accounts.js';
 import { applyGeminiDefaultEffort } from './gemini-protocol.js';
+import { AGENT_PROVIDER } from './runtimes.js';
 import { resolveServiceTier } from './vendor-caps.js';
 
 const MODELS_SCHEMA_VERSION = 2;
@@ -48,6 +49,7 @@ export class ModelCatalog {
     this.agyDefaultEffort = () => null;
     this.codex = null;
     this.codexOf = null;
+    this.agentOf = null; // agents on other platforms (webhook-agents.js), by id
     // Model lists of the services on the owner's other computers (RemoteServices), by `service@host`.
     this.remote = null;
     this.path = join(cfg.dataDir, 'models.json');
@@ -124,10 +126,11 @@ export class ModelCatalog {
     if (key === 'codex' || key.startsWith('codex:')) {
       return this.codexOf ? this.codexOf(key.startsWith('codex:') ? key.slice(6) : null) : this.codex;
     }
+    if (key.startsWith(`${AGENT_PROVIDER}:`)) return this.agentOf?.(key.slice(AGENT_PROVIDER.length + 1)) || null;
     return this.external?.get(key) || null;
   }
 
-  /** `provider` is a service, `gemini:<dir>`, or `service@host` for one on the owner's other computers. */
+  /** `provider` is a service, `gemini:<dir>`, `webhook:<id>`, or `service@host` for one on the owner's other computers. */
   modelsFor(provider = this.provider()) {
     const key = String(provider || '');
     const raw = /^[^:]+@/.test(key) ? (this.remote?.modelsFor(key) || []) : (key !== 'claude' ? this.serviceFor(key)?.models || [] : this.models);

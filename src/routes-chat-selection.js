@@ -1,6 +1,9 @@
 import { HttpError } from './http.js';
-import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
+import { catalogKey, idOfRuntime, isAgent, machineField, parseRuntime } from './runtimes.js';
 import { resolveServiceTier } from './vendor-caps.js';
+
+/** Never something else in its place: what was meant for one agent is nobody else's to have. */
+export const AGENT_GONE = '这个外部智能体已移除，消息没有发出去。请先换一个 AI 服务';
 
 /** Model selection is shared. Only starting an interactive turn can also choose a fallback. */
 export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defaultSel, catalog, remoteSvcs, failover, limits = null }) {
@@ -9,13 +12,14 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
     let rt = own;
     if (typeof body.runtime === 'string' && body.runtime) {
       rt = resolveRuntime(body.runtime);
+      if (!rt && isAgent(parseRuntime(body.runtime))) throw new HttpError(409, AGENT_GONE);
       if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
     }
-    if (!rt || !resolveRuntime(idOfRuntime(rt))) throw new HttpError(409, '当前对话绑定的 AI 服务或账号已停用');
+    if (!rt || !resolveRuntime(idOfRuntime(rt))) throw new HttpError(409, isAgent(rt) ? AGENT_GONE : '当前对话绑定的 AI 服务或账号已停用');
     const key = catalogKey(rt);
     const svc = serviceOf(key);
     const usable = svc?.availability.state === 'ready' || svc?.availability.waitable || (!rt.machine && svc?.availability.state === 'unknown');
-    if (svc && !usable) throw new HttpError(409, svc.availability.message || 'AI 服务暂不可用');
+    if (svc && !usable) throw new HttpError(409, svc.availability.message || 'AI 服务暂不可用', { unavailable: true });
     const same = rt.provider === own.provider && (rt.account || null) === (own.account || null) && (rt.machine || null) === (own.machine || null);
     const fallback = defaultSel(key);
     const explicit = typeof body.model === 'string' && body.model;
@@ -30,7 +34,10 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
     }
     // A legacy flat variant ID (e.g. `gemini-4-carbon-high`) resolves to its base model + effort.
     model = m.value;
-    let effort = explicitEffort || m.inferredEffort || ((same && conv.settings?.effort) || fallback.effort || '');
+    // Without a word about it the chat goes on with its own, 默认 (null: the engine decides) included;
+    // only one that has none yet starts from the preference. An explicit null asks for 默认.
+    const kept = same && conv.settings?.effort !== undefined ? conv.settings.effort : fallback.effort;
+    let effort = explicitEffort || m.inferredEffort || (body.effort === null ? '' : kept || '');
     if (effort && !m.efforts.includes(effort)) {
       if (explicitEffort) throw new HttpError(400, `${m.displayName} 不支持这个推理强度`);
       effort = '';
@@ -99,7 +106,8 @@ export function createChatSelection({ runtimeOf, resolveRuntime, serviceOf, defa
       const from = body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv);
       const chosen = from && await failover.beforeChat(from, async (candidate) => {
         await ensureRemote(candidate.rt);
-        return selection({ runtime: candidate.id, model: candidate.model, effort: candidate.effort }, conv);
+        // No effort in the chain: the one that goes with that service's default.
+        return selection({ runtime: candidate.id, model: candidate.model, effort: candidate.effort || undefined }, conv);
       });
       if (!chosen) throw err;
       return chosen.sel ? { ...chosen, sel: await withLimit(chosen.sel, undefined, conv) } : chosen;

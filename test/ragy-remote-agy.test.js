@@ -273,6 +273,80 @@ test('an Antigravity reply on another computer survives a lost connection and a 
   }
 });
 
+test('a scheduled run on another computer says how it ended, with every service there and through a restart', async () => {
+  const rig = await remoteRig();
+  try {
+    let c = await client(rig.ctx);
+    await c.api('POST', '/api/remote-hosts', { host: 'pc1', name: '测试电脑' });
+    const services = ['claude@pc1', 'codex@pc1', 'gemini@pc1'];
+    await until(async () => {
+      const { runtimes } = await c.api('GET', '/api/models');
+      return services.every((id) => runtimes.find((r) => r.id === id)?.available);
+    }, 'the services there');
+    const run = async (prompt, runtime) => {
+      const { task } = await c.api('POST', '/api/tasks', { name: `巡检 ${runtime}`, prompt, cron: '0 9 1 1 *', runtime });
+      return (await c.api('POST', `/api/tasks/${task.id}/run`, {})).task;
+    };
+    const ended = async (task) => {
+      const rec = await until(() => rig.ctx.app.scheduler.runsFor(task.id).find((r) => r.status !== 'running'), 'the end', 25000);
+      await rig.ctx.app.scheduler.save(); // the notice goes out once the end is on disk
+      const told = rig.ctx.app.notifications.list().items.filter((n) => n.taskId === task.id);
+      return [rec.status, rec.outcome, told.map((n) => `${n.kind} ${n.body}`)];
+    };
+    for (const runtime of services) {
+      assert.deepEqual(await ended(await run('mcp:report_task_outcome:needs_owner 请重新登录', runtime)),
+        ['done', 'needs_owner', ['task_needs_owner 请重新登录']], runtime);
+    }
+    const task = await run('count', 'gemini@pc1');
+    await until(async () => (await c.text(task.lastConversationId)).includes('第5行'), 'the first lines');
+    await c.api('POST', `/api/conversations/${task.lastConversationId}/followups`, { text: 'mcp:report_task_outcome:needs_owner 重启之后' });
+    await rig.restart();
+    c = await client(rig.ctx, c.cookie);
+    assert.deepEqual(await ended(task), ['done', 'needs_owner', ['task_needs_owner 重启之后']]);
+  } finally {
+    await rig.end();
+  }
+});
+
+test('scheduled runs stopped by a limit on another computer go on there after the reset', async () => {
+  const usage = join(tmpdir(), `aw-usage-${randomUUID()}.json`);
+  const used = (percent) => writeFile(usage, JSON.stringify([{ kind: 'session', group: 'session', percent, resets_at: new Date(Date.now() + 30 * 60_000).toISOString() }]));
+  await used(100);
+  const rig = await remoteRig({ env: { FAKE_CLAUDE_USAGE: usage }, cfg: { limitLookAgainMs: 1 } });
+  try {
+    const c = await client(rig.ctx);
+    const { scheduler, notifications } = rig.ctx.app;
+    await c.api('POST', '/api/remote-hosts', { host: 'pc1', name: '测试电脑' });
+    await until(async () => (await c.api('GET', '/api/models')).runtimes.find((r) => r.id === 'claude@pc1')?.available, 'claude there');
+    const create = async (prompt) => (await c.api('POST', '/api/tasks', { name: '日报', prompt, cron: '0 9 1 1 *', runtime: 'claude@pc1' })).task.id;
+    const planned = (id) => until(() => scheduler.runsFor(id).find((r) => r.note), 'planned');
+
+    const cut = await create('claude-limit after-work echo 日报');
+    await c.api('POST', `/api/tasks/${cut}/run`, {});
+    const first = await planned(cut);
+    // Its service over there is now marked: another task on it does not even start.
+    const refused = await create('echo 周报');
+    scheduler.get(refused).nextRunAt = new Date(Date.now() - 1000).toISOString();
+    await scheduler.tick();
+    assert.match((await planned(refused)).error, /暂不可用：You've hit your limit/);
+
+    await used(3);
+    scheduler.now = () => new Date(Date.now() + 33 * 60_000);
+    await scheduler.tick();
+    for (const id of [cut, refused]) {
+      const second = await until(() => scheduler.runsFor(id).find((r) => r.trigger === 'rerun' && r.status !== 'running'), 'the second run', 25000);
+      assert.equal(second.status, 'done', second.error);
+      assert.deepEqual(notifications.list().items.filter((n) => n.taskId === id).map((n) => n.kind), ['task_rerun']);
+    }
+    const reply = await c.reply(first.conversationId);
+    assert.equal(reply.machine, 'pc1');
+    assert.match(textOf(reply), /运行 npm test：成功[\s\S]*不要重复/);
+  } finally {
+    await rig.end();
+    await rm(usage, { force: true });
+  }
+});
+
 test('Antigravity on another computer updates with its own updater, now and then, never while it replies there', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'aw-agy-upd-'));
   let ver = '1.5.22';

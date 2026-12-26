@@ -9,6 +9,10 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   model's supported effort levels. The choice is stored per chat and as the default, sent
   as `--model`/`--effort`, and the runtime-reported model is stored on every reply; a
   mismatch is shown, never hidden.
+- **Model and effort of a chat** (`public/model-picker.js`, `src/routes-chat-selection.js`): 默认 effort is a
+  choice of its own, sent as `null` and kept as such; the owner's preference fills in only for a chat that has
+  none. A change is shown at once and written for the chat it was made in (`public/optimistic.js`: a queue per
+  field, so a failure takes back its own change only, whatever chat is shown by then).
 - **Branches**: conversations are message trees. Editing a message or regenerating a reply
   starts Claude with `--resume <session> --resume-session-at <uuid> --fork-session`, so the
   new branch has exactly the earlier context; old branches stay switchable (`‹ 1/2 ›`).
@@ -116,6 +120,26 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   NUL-sniffed for binaries), `raw` serves images inline (SVG under a sandbox CSP) and
   everything else as a download (now via the reader, below). The panel reloads after a reply's
   file-changing tool calls and at the end of a run.
+- **Saving a file** (`src/text-format.js`, `src/file-ops.js`, `public/file-editor.js`): a save changes the text
+  and nothing else. Encoding, BOM and line ends are read from the file (`detect`; UTF-8, UTF-16, GB18030), lines
+  that were not edited keep their very bytes, and a character the encoding cannot hold is refused (422). The new
+  content goes to a temporary file with the old one's permissions, then takes its place; a link inside the project
+  stays a link. A save names the version it was made from: changed meanwhile is 409, moved or deleted is 409 with
+  `gone`, never a new file under the old name, and the editor offers a copy. Unsaved text is kept per file in this
+  browser (`public/edit-keep.js`) and offered again after a reload.
+- **Undoing what a reply did** (`src/turn-files.js`, `src/checkpoints.js`): outside Git a file is copied right before the
+  first tool of a reply that changes it. The copy counts as the state at the start only if the file's ctime lies before
+  the reply. Claude Code waits for the copy through a `PreToolUse` hook registered in `initialize`
+  (`src/claude-files.js`); answers not given yet are part of `conv.live` (`src/held-answers.js`). Codex and ACP agents do
+  not wait, so a missed copy is worked out from the diff they report, exactly or not at all (`src/patch-reverse.js`).
+  What commands changed is found by a walk on a thread (`src/changed-files.js`) and listed as not undoable. Contents are
+  kept once by SHA-256 (`src/blob-store.js`), and the daily job removes those no index names. Git repositories keep
+  `refs/mambabot/turn-<reply id>`. `scripts/e2e-storage.mjs`.
+- **Cleaning up uploads** (`src/upload-cleanup.js`, `/api/storage/uploads`): an upload is needed if its id occurs in any
+  text kept here (`src/upload-refs.js`, on a thread). A cleaned file keeps its entry, marked `cleaned`, and
+  `src/cleaned-files.js` adds the mark wherever a message goes out; `GET /api/uploads/<id>` answers 410. The index is
+  written before files are deleted, and after a crash the file decides. The space becomes free when the daily snapshots
+  that hold the file expire, and until then it can be brought back.
 - **Remote machines** (`src/machines.js`, `public/machines.js`, `machines.json` in the data dir):
   the owner's own computers, each an SSH alias that must appear as a non-wildcard `Host` in the
   server's `~/.ssh/config`, plus allowed folders (absolute; Windows drives as `/D:/…`; never a
@@ -164,6 +188,16 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
 - **Lanes** (`src/lanes.js`): a computer is usually reached through one tunnel. MambaBot's own
   file copies there (sftp) never have more under way than the line was seen to carry in a second
   (`-R`/`-B`), and are stopped (SIGSTOP) while a connection for a chat is being made.
+- **More than one line to a computer** ([links.md](links.md)): a computer may keep a second reverse tunnel, the same
+  SSH inside a WebSocket on `/link` (`src/link-door.js`, `scripts/link/ssh-over-https.mjs`), for networks that cut
+  port 22. The door asks for the computer's key (only hashes in `<config>/link-keys.json`) and hands the connection
+  to this server's own SSH server, which decides everything else. ssh gets there through
+  `scripts/link/link-path.py`, which passes on the first line whose end sends an SSH greeting. `link-probe.js` finds
+  the lines in the alias's ProxyCommand and `link-watch.js` watches each: the computer is up while one holds, and a
+  lost one is told on its own. `scripts/link/free-port.py` (root, its own unit) ends the sshd process that keeps a
+  tunnel's port when nothing answers there any more.
+- **WebSockets** (`src/ws.js`): `acceptUpgrade` takes away the half-open state an HTTP server's sockets have, so one
+  whose other side just goes is closed here too.
 - **The page's connection** (`public/live.js`): all event streams are opened through `openLive`,
   which closes a stream that breaks or stays silent for 40 s (heartbeat `event: ping` every
   15 s), asks `/api/session` with growing pauses until the server answers, and reopens every
@@ -191,9 +225,28 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   stays open with its draft and offers 重试 (`conversation-load.js`); only a 404 leaves it.
 - **The composer's buttons** (`public/composer-bar.js`): the row tightens in steps while it does not
   fit its own width (`data-tight`, rules in `slots.css`), so 发送 / 停止 stay inside and the tools keep
-  room. **Voice** (`public/voice.js`, words in `dictation.js`): the browser's own recognition, one
-  utterance at a time on touch screens; where there is none, a tap says so. `scripts/e2e-composer.mjs`
-  checks all of this in a real browser, each part on its own.
+  room. `scripts/e2e-composer.mjs` checks all of this in a real browser, each part on its own.
+- **Voice input** (`public/voice.js`, words in `dictation.js`, `prefs.voice`): the browser's own recognition writes
+  while one speaks, one utterance at a time on touch screens. Many phones offer it without being able to do it, so
+  its first failure goes on as a recording (`public/voice-record.js`), and a device where it has never written a word
+  (`aw.voice` in this browser) is not asked again. The recording is uploaded like any file, which also survives a bad
+  connection, and `src/hearing.js` has it written down: by the speech service in `AW_STT_URL`, or by an account whose
+  model takes sound (`HEAR` in one-shot.js; the CLI starts while one still speaks, and a call that hangs is asked a
+  second time). It is deleted when that is done. The words go to the composer, or into the draft of the chat they
+  were said for. `scripts/e2e-voice.mjs`.
+- **One short call** (`src/one-shot.js`): instructions and a text in, a text out, on a chosen account of this server,
+  without tools, session or memory. Translation, chat titles and voice input use it; `callTarget` never substitutes
+  another account.
+- **AI titles** (`src/chat-titles.js`, `src/title-text.js`, `public/auto-title.js`, `prefs.autoTitle`): off by
+  default. `conv.autoTitle` marks a chat whose title is being made; the answer, a failure or the owner's own title
+  removes it, and only a marked chat gets a new title. After a restart it is tried once more.
+- **Reply language** (`src/reply-language.js`, `prefs.replyLanguage`): the one source of the language instruction for
+  every prompt builder. Resumed sessions keep their first system prompt, so `live-rules.js` sends a change with the
+  next message and records it on the reply. The default wording is fixed on purpose. Texts MambaBot itself writes into
+  shared memory follow it too (`src/memory-texts.js`: Chinese, else English); the distiller remembers the digest it
+  wrote last and replaces only that.
+- **Preferences on open pages**: the event `prefs` on `/api/events` carries `SHOWN_PREFS` (server.js) on connect and on
+  change; controls follow through `onPrefs` (`public/ui-prefs.js`).
 - **Side questions** (`/btw`, `src/sidequestion.js`, `public/side.js`): the 提问 panel shares the
   right-hand slot with files, terminal and browser and has its own input (its unsent text is kept per
   chat in `aw.sideDrafts`); while a reply runs the composer also has a 补充 / 提问 toggle. 提问, the
@@ -202,8 +255,8 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   --no-session-persistence`, nothing is written), with `--tools Read,Grep,Glob --permission-mode
   dontAsk --strict-mcp-config` (read-only, no MCP servers, any permission prompt denied), the
   lowest effort the model offers, and the running turn's progress (owner message, Claude's text,
-  steps with the one in progress and its age, follow-ups) appended to the system prompt. One per
-  chat, two at a time, 3-minute limit. The answer is stored in `conv.btw` (never a message, so
+  steps with the one in progress and its age, follow-ups) appended to the system prompt, or to the question where the
+  session goes on, as a resumed session ignores a new system prompt. One per chat, two at a time, 3-minute limit. The answer is stored in `conv.btw` (never a message, so
   never in the main session or shares), shown only in the panel (never in the transcript) and polled
   by the page (`GET …/btw/<id>`, text grows as it streams; an answer that arrives while the panel is
   closed lights a dot on its top-bar chip); 带入对话 pastes the question and answer into the composer
@@ -322,6 +375,25 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
     `scheduledTasks`), `scheduled=0` (a project's list) and `task=<id>` (one task's history). Search, the state
     filters, pinned chats, 已归档 and archived projects list every run as before, and so does everything when
     `sidebar.groupScheduled` in the UI config is off. `scripts/e2e-scheduled.mjs` checks it in a real browser.
+  - **How a run ended** (`src/scheduled-task-tools.js`, `src/task-notice.js`): the message of a scheduled run ends with
+    one line naming `report_task_outcome`, which `TaskMcp` offers only while that run's record is open. Outcome and
+    summary live in the run record, and one record becomes at most one notice.
+  - **After a usage limit** (`src/limit-reset.js`, `src/limit-rerun.js`): the service's own usage windows
+    (`windowMins`, `models`) tell when the limit resets. When that is within a day and before the task's next time, the
+    plan is kept in `task.reruns` and the second run started through `scheduler.execute`. `src/continue-reply.js` is how
+    failover and this run go on with a reply that was cut off.
+  - **The list** (`public/task-list.js`, `public/task-filter.js`): updated in place, so a refresh takes neither the caret
+    nor the place in the list. `task-filter.js` is the one definition of a search, for the page and for
+    `list_scheduled_tasks`, which answers in pages. The `tasks` event carries ids and names only, `/api/tasks?rev=`
+    answers `unchanged`, and the run log keeps 50 runs per existing task.
+- **Agents on other platforms** ([external-agents.md](external-agents.md), `webhook:<id>`, `src/webhook-agents.js`):
+  services that take one text through a webhook and give one answer or none. A kind is one entry in
+  `src/agent-kinds.js`. Addresses and tokens live in `<config>/webhook-agents.json` (0600), outside backups; only the
+  call itself reads them. `AgentRunner` sends the text of the chat's own user message, once the chat (with `ifCut`, how
+  the reply ends if the server goes away) and a scheduled run's record are on disk, and never sends twice. Replies can
+  end as `submitted` or `unknown` (`OPEN_ENDS`), which count neither as success nor as failure. In a chat the server
+  answers 409 with `confirmSend` until the owner has confirmed the target. Agents are never the default and take no part
+  in automatic switching. `src/public-post.js` is the one way to POST to an address the owner typed in.
 - **One chat read from another** (`src/conversation-read.js`): `read_conversation` on the assistant-tasks server takes
   a chat's id or link and returns its title, project, service, last status and error, and what was said on the branch
   on show, about 16 KB a page from the newest back (`before`); no tool output, no thinking. It is read-only and

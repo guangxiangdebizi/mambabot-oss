@@ -71,6 +71,24 @@ test('a site that starts slowly is waited for; one that ends right away is not',
 
 const SERVICE_SCRIPTS = ['scripts/serve.sh', 'scripts/deploy.sh', 'scripts/rollback.sh', 'scripts/running.mjs', 'scripts/serve-preview.sh'];
 
+test('every setting the server reads reaches it, and nothing else does', { skip: process.platform === 'win32' }, async () => {
+  const dirs = await makeDirs();
+  try {
+    const root = dirs.root;
+    await mkdir(join(root, 'scripts'));
+    await mkdir(join(root, 'src'));
+    await mkdir(join(root, '.config/assistant-web'), { recursive: true });
+    await copyFile(new URL('../scripts/serve.sh', import.meta.url), join(root, 'scripts/serve.sh'));
+    await writeFile(join(root, 'src/config.js'), 'export const read = (env) => [env.AW_MADE_UP, env.AW_UNSET, env.AW_PORT];');
+    await writeFile(join(root, 'src/server.js'), `import('./config.js').then(({ read }) => console.log(JSON.stringify([...read(process.env), process.env['AW_NOT_READ'], process.env.SECRET])));`);
+    await writeFile(join(root, 'package.json'), '{ "type": "module" }');
+    await writeFile(join(root, '.config/assistant-web/site.env'), `AW_MADE_UP='two words, "quotes", $HOME & co'\nAW_NOT_READ=x\nSECRET=x\n`);
+    execFileSync('sh', ['scripts/serve.sh'], { cwd: root, timeout: 8000, env: { HOME: root, PATH: process.env.PATH, NODE: process.execPath, AW_DATA_DIR: dirs.dataDir } });
+    const log = await readFile(join(dirs.dataDir, 'logs/server.log'), 'utf8');
+    assert.deepEqual(JSON.parse(log.split('\n').find((l) => l.startsWith('['))), ['two words, "quotes", $HOME & co', null, '3400', null, null]);
+  } finally { await dirs.cleanup(); }
+});
+
 test('the service launcher forwards configured and managed Codex workspaces', { skip: process.platform === 'win32' }, async () => {
   const dirs = await makeDirs();
   try {

@@ -8,14 +8,17 @@
 // Off until the owner turns it on (Settings › AI 服务, or the assistant-tasks tools); a scheduled
 // task with its own backup (task-fallback.js) moves to it whether or not the chain is on. Ordinary
 // errors, stops, timeouts and tool failures never move; each runtime is used once per reply.
+//
+// An agent on another platform (webhook-agents.js) has no part in it: what was meant for it is not
+// given to anyone else, and nothing is given to it that the owner did not send there. The one
+// exception is a task whose own backup it is: the owner picked it for that task's runs.
 import { connectionStage, remoteExit } from './ssh-diagnostics.js';
 import { ACCOUNT_FAILURE } from './remote-runtimes.js';
 import { AUTH_ERROR } from './codex.js';
 import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
-import { catalogKey, idOfRuntime } from './runtimes.js';
-import { continuationNotes } from './handoff.js';
+import { AGENT_PROVIDER, catalogKey, idOfRuntime, isAgent } from './runtimes.js';
+import { continueReply } from './continue-reply.js';
 import { continuedTask } from './task-fallback.js';
-import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly', 'codexChat'];
 const localCodex = (rt) => rt?.provider === 'codex' && !rt.machine;
@@ -64,6 +67,7 @@ export function cleanFailover(patch, current, { resolveRuntime, catalog }) {
       const id = String(raw?.runtime || '');
       const rt = resolveRuntime(id);
       if (!rt) throw bad(`没有这个 AI 服务或账号：${id || '（空）'}`);
+      if (isAgent(rt)) throw bad('外部智能体不能加入换用顺序：内容只发给你选定的那一个');
       if (next.chain.some((e) => e.runtime === id)) continue;
       let model = raw.model ? String(raw.model) : null;
       let effort = model && raw.effort ? String(raw.effort) : null;
@@ -89,7 +93,7 @@ const kindOf = (text) => (/balance|out of credits/i.test(text) ? 'balance' : /li
  * computer that cannot be reached; null for everything else.
  */
 export function failoverCause({ status, error, provider = null, remote = false, connectionStage = null }) {
-  if (status !== 'error' || !error) return null;
+  if (status !== 'error' || !error || provider === AGENT_PROVIDER) return null;
   const text = String(error);
   if (remote && connectionStage) return { kind: 'offline', text };
   if (ACCOUNT_FAILURE.test(text)) return { kind: kindOf(text), text };
@@ -98,10 +102,14 @@ export function failoverCause({ status, error, provider = null, remote = false, 
   return null;
 }
 
+/** What an ACP service told by its error code rather than in words (acp-errors.js). */
+const ACP_CAUSE = { auth: 'login', quota_exhausted: 'limit', verification_required: 'verify' };
+
 /** A service that says it cannot take replies now (checked before a scheduled task starts). */
 export function unavailableCause(availability) {
   const a = availability || {};
   if (a.state === 'limit' || a.state === 'balance') return { kind: a.state, text: a.message || '' };
+  if (a.state === 'quota_exhausted') return { kind: 'limit', text: a.message || '' };
   if (a.waitable) return null; // about to come back: the reply waits for it first
   if (a.state === 'offline') return { kind: 'offline', text: a.message || '' };
   if (a.state === 'authentication_required') return { kind: 'login', text: a.message || '' };
@@ -109,6 +117,10 @@ export function unavailableCause(availability) {
   if (a.state === 'error' && ACCOUNT_FAILURE.test(a.message || '')) return { kind: kindOf(a.message), text: a.message };
   return null;
 }
+
+// Both are a limit that may reset: 「out of credits」 is also what a ChatGPT workspace says when its
+// 5 hours are used up. Which it is, the usage tells (limit-reset.js).
+const LIMIT_KINDS = ['limit', 'balance'];
 
 const textOf = (msg) => (msg?.parts || []).map((p) => p.text || '').join('');
 
@@ -146,19 +158,20 @@ export class Failover {
   applies(scheduled, from, cause, s = this.settings()) {
     if (!s.enabled || !s.chain.length) return false;
     if (s.scope === 'codexChat') {
-      return !scheduled && localCodex(from) && ['limit', 'balance'].includes(cause?.kind)
+      return !scheduled && localCodex(from) && LIMIT_KINDS.includes(cause?.kind)
         && s.chain.some((e) => e.runtime === idOfRuntime(from));
     }
     return s.scope === 'all' || scheduled;
   }
 
-  /** The chain's runtimes this reply has not used yet, in order. */
-  candidates(tried, s = this.settings()) {
+  /** The chain's runtimes this reply has not used yet, in order. @param agents  see the top of this file */
+  candidates(tried, s = this.settings(), { agents = false } = {}) {
     const out = [];
     const { chain, scope } = s;
     for (const e of chain) {
       const rt = this.rt.resolveRuntime(e.runtime);
       if (scope === 'codexChat' && !localCodex(rt)) continue;
+      if (isAgent(rt) && !agents) continue;
       const id = rt && idOfRuntime(rt);
       if (!id || tried.includes(id) || out.some((c) => c.id === id)) continue;
       out.push({ ...e, id, rt });
@@ -204,13 +217,26 @@ export class Failover {
     return null;
   }
 
+  /** Why a finished reply could not go on where it ran, or null. */
+  causeOf(run, status, error) {
+    const { msg } = run;
+    if (status !== 'error' || run.stopRequested || run.timedOut || !msg?.requested) return null;
+    const kind = ACP_CAUSE[msg.acpError?.kind];
+    if (kind) return { kind, text: REASON_TEXT[kind] };
+    const outcome = run.remote && remoteExit(run.child, run.stderr, run.child?.exitCode);
+    return failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote), connectionStage: connectionStage(outcome) });
+  }
+
+  /** Which runtime and model a reply ran into a limit on, or null (for limit-rerun.js). */
+  limitOf(run, status, error) {
+    if (!LIMIT_KINDS.includes(this.causeOf(run, status, error)?.kind)) return null;
+    return { runtime: idOfRuntime(run.msg.requested), model: run.msg.modelUsed || run.msg.requested.model };
+  }
+
   /** False if ineligible; otherwise the one pending transition owns this turn until it settles. */
   take(run, status, error) {
     const { msg, conv } = run;
-    if (!this.chats || run.stopRequested || run.timedOut || !msg?.requested) return false;
-    const outcome = run.remote && remoteExit(run.child, run.stderr, run.child?.exitCode);
-    const cause = status === 'error' && msg.acpError?.kind === 'auth' ? { kind: 'login', text: REASON_TEXT.login }
-      : failoverCause({ status, error, provider: msg.provider || msg.requested.provider, remote: Boolean(run.remote), connectionStage: connectionStage(outcome) });
+    const cause = this.chats && this.causeOf(run, status, error);
     if (!cause) return false;
     const taskId = run.scheduledTaskId || msg.scheduledTaskId || null;
     const s = this.settingsFor(taskId ? this.scheduler?.get(taskId) : continuedTask(this.scheduler, conv, msg));
@@ -219,27 +245,20 @@ export class Failover {
     if (!user || COMPACT_RE.test(textOf(user))) return false;
     const earlier = msg.parts.find((p) => p.failover)?.failover.tried || [];
     const tried = [...new Set([...earlier, idOfRuntime(msg.requested)])];
-    const list = this.candidates(tried, s);
+    const list = this.candidates(tried, s, { agents: Boolean(taskId) });
     if (!list.length) {
       this.record(conv, 'exhausted', `${why(this.nameOf(msg.requested), cause)}，没有可换用的服务：${clip(cause.text, 160)}`);
       return false;
     }
-    return this.moveOn(run, cause, tried, list, taskId)
+    return this.moveOn(run, cause, tried, list, taskId, error)
       .catch((err) => { this.log.warn('自动换用失败', err.message); return false; });
   }
 
-  async moveOn(run, cause, tried, list, taskId) {
+  async moveOn(run, cause, tried, list, taskId, error) {
     const { msg, conv } = run;
     const task = taskId ? this.scheduler?.get(taskId) : null;
     const expectedProjectId = msg.projectId === undefined ? conv.projectId ?? null : msg.projectId;
     if ((conv.projectId ?? null) !== expectedProjectId || (taskId && (!task || (task.projectId ?? null) !== expectedProjectId))) return false;
-    const continuation = continuationNotes(conv, msg);
-    const extra = taskId ? {
-      onStarted: id => this.scheduler?.runLog.alias(run.id, id),
-      scheduledTaskId: taskId, permissionModeOverride: task?.permissionMode || 'inherit',
-      timeoutSec: task?.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
-      stallTimeoutSec: task?.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
-    } : {};
     for (const c of list) {
       // The owner went on with this chat meanwhile: the failed reply stays as it is.
       if (this.store.get(conv.id) !== conv || this.runs.isRunning(conv.id) || conv.leafId !== msg.id) return false;
@@ -247,9 +266,9 @@ export class Failover {
       const lead = this.lead(msg.requested, c, cause, tried);
       lead.failover.previous = msg.id;
       try {
-        await this.chats.answerAgain(conv, {
-          userMessageId: msg.parentId, runtime: c.id, model: c.model || '', effort: c.effort || '',
-        }, null, { lead, continuation, expectedLeaf: msg.id, expectedProjectId, ...extra });
+        await continueReply(this.chats, conv, msg, { runtime: c.id, model: c.model, effort: c.effort }, {
+          lead, why: error, task, onStarted: (id) => this.scheduler?.runLog.alias(run.id, id),
+        });
         this.announce(conv, lead, cause, taskId);
         return true;
       } catch (err) {
@@ -265,14 +284,17 @@ export class Failover {
     try {
       return await fire(task);
     } catch (err) {
-      const s = this.settingsFor(task);
-      if (err.retry || !this.applies(true, null, null, s)) throw err;
       const own = this.rt.providerOfTask(task);
       const from = own && this.rt.resolveRuntime(idOfRuntime(own));
-      const cause = from && unavailableCause(this.rt.serviceOf(catalogKey(from))?.availability);
+      const cause = !err.retry && from && unavailableCause(this.rt.serviceOf(catalogKey(from))?.availability);
       if (!cause) throw err;
+      if (err.extra?.unavailable && LIMIT_KINDS.includes(cause.kind)) {
+        err.limit = { runtime: idOfRuntime(from), model: task.model || this.rt.defaultSel(catalogKey(from)).model };
+      }
+      const s = this.settingsFor(task);
+      if (!this.applies(true, null, null, s)) throw err;
       const tried = [idOfRuntime(from)];
-      for (const c of this.candidates(tried, s)) {
+      for (const c of this.candidates(tried, s, { agents: true })) {
         tried.push(c.id);
         const lead = this.lead(from, c, cause, tried);
         try {
@@ -312,7 +334,7 @@ export class Failover {
     if (name === 'set_failover_chain') return { failover: await this.update(args) };
     return {
       ...this.settings(),
-      runtimes: this.rt.runtimeList().map((r) => ({
+      runtimes: this.rt.runtimeList().filter((r) => !r.agent).map((r) => ({
         runtime: r.id, name: r.name, available: r.available, defaultModel: r.defaultModel?.model || null,
         models: r.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       })),

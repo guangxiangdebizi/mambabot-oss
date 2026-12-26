@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
+import { memoryTexts } from './memory-texts.js';
 
 const dirs = { active: '', candidate: 'candidates', archived: 'archive' };
 const idPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -69,10 +70,11 @@ function encode(card, header) {
 
 // Native files are authoritative. Only the namespaced scalar belongs to us; leave all other YAML untouched.
 export class NativeMemoryStore {
-  constructor(dir, hash) {
+  constructor(dir, hash, texts = () => memoryTexts()) {
     if (!isAbsolute(dir)) throw Error('AW_MEMORY_DIR must be absolute');
     this.dir = dir;
     this.hash = hash;
+    this.texts = texts;
     this.entries = new Map();
     for (const d of Object.values(dirs)) {
       const path = join(dir, d);
@@ -153,7 +155,7 @@ export class NativeMemoryStore {
       lines.push(line);
     }
     const left = entries.filter(c => !prefix.includes('(' + c.id + '.md)')).length - lines.length;
-    if (left) lines.push('- 另有 ' + left + ' 篇较早的记忆没有列出：用 memory_search 查，或在这个目录里搜索');
+    if (left) lines.push(this.texts().older(left));
     const block = ['<!-- mambabot:start -->', ...lines, '<!-- mambabot:end -->'].join('\n');
     const next = managed.test(original) ? original.replace(managed, () => block) : original + (original ? '\n' : '') + block + '\n';
     if (original !== next) atomic(file, next);

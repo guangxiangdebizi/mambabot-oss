@@ -38,12 +38,16 @@ function whileMine(id, work) {
   return locks ? locks.request(`${STORE_KEY}.${id}`, { ifAvailable: true }, (lock) => (lock ? work() : null)) : work();
 }
 
-/** @param api  (path, options) → the page's request helper; its errors carry `status` */
-export function createOutbox(api, { giveUpMs = GIVE_UP_MS } = {}) {
+/**
+ * @param api  (path, options) → the page's request helper; its errors carry `status` and `data`
+ * @param ask  (question) → more for the body, or null: puts to the owner what the server wants
+ *   confirmed before it takes a message (`confirmSend`, routes-chat.js)
+ */
+export function createOutbox(api, { giveUpMs = GIVE_UP_MS, ask = null } = {}) {
   // Given up on, and possibly received all the same: the owner's own retry keeps the id.
   let unsure = null; // { key, clientId, at }
 
-  async function attempt(path, body, clientId, key, signal) {
+  async function attempt(path, body, clientId, key, signal, mayAsk) {
     let spent = 0;
     for (let n = 0; ; n += 1) {
       const began = Date.now();
@@ -52,6 +56,12 @@ export function createOutbox(api, { giveUpMs = GIVE_UP_MS } = {}) {
         if (unsure?.clientId === clientId) unsure = null;
         return res;
       } catch (err) {
+        if (err.data?.confirmSend && mayAsk) {
+          const more = await ask(err.data.confirmSend);
+          if (!more) throw Object.assign(err, { declined: true });
+          body = { ...body, ...more };
+          continue;
+        }
         if (!isConnectionError(err)) throw err;
         unsure = { key, clientId, at: Date.now() };
         reportLost();
@@ -77,7 +87,8 @@ export function createOutbox(api, { giveUpMs = GIVE_UP_MS } = {}) {
     underWay += 1;
     let settled = true;
     try {
-      const res = await whileMine(clientId, () => attempt(path, body, clientId, key, signal));
+      // One an earlier page was sending is not asked about out of the blue: its text goes back.
+      const res = await whileMine(clientId, () => attempt(path, body, clientId, key, signal, ask && !given));
       settled = res !== null; // another tab is at it, and keeps the record
       return res;
     } finally {

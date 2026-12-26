@@ -6,6 +6,7 @@ import { FILE, TUNNEL } from './run-link.js';
 import { TASK_SERVER } from './schedule.js';
 import { SAFE_UI_MCP_TOOLS } from './ui-mcp.js';
 import { SAFE_SNIPPET_TOOLS } from './snippets.js';
+import { SAFE_RUN_TOOLS } from './task-tool-policy.js';
 import { BROWSER_SERVER } from './project-browser.js';
 
 const READONLY_TASK_TOOLS = [
@@ -71,7 +72,7 @@ export class RunTools {
 
   /** Comma-separated Claude CLI --allowedTools list for read-only & reversible safe UI MCP tools. */
   allowedToolsArg() {
-    const taskTools = [...READONLY_TASK_TOOLS, ...SAFE_UI_MCP_TOOLS, ...SAFE_SNIPPET_TOOLS].map((t) => `mcp__${TASK_SERVER}__${t}`);
+    const taskTools = [...READONLY_TASK_TOOLS, ...SAFE_UI_MCP_TOOLS, ...SAFE_SNIPPET_TOOLS, ...SAFE_RUN_TOOLS].map((t) => `mcp__${TASK_SERVER}__${t}`);
     return [...taskTools, `mcp__${MEDIA_SERVER}__show_file`].join(',');
   }
 

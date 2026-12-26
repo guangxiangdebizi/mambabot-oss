@@ -40,6 +40,8 @@ export function codexUsage(raw, email) {
   const limits = ['primary', 'secondary'].filter(k => rate?.[k]).map(k => ({
     name: k === 'primary' ? 'Codex 主额度' : 'Codex 长周期额度', percent: rate[k].usedPercent,
     resetsAt: rate[k].resetsAt ? new Date(rate[k].resetsAt * 1000).toISOString() : null,
+    // Before the protocol told the length, the first window was the 5-hour one and the second the weekly.
+    windowMins: rate[k].windowDurationMins || (k === 'primary' ? 5 * 60 : 7 * 24 * 60),
   }));
   return { resets: codexResets(raw, email), available: limits.length > 0, limits, extraUsage: { enabled: Boolean(rate?.credits?.hasCredits || rate?.credits?.unlimited), utilization: null } };
 }

@@ -7,12 +7,12 @@
 // Everything else is small and may be appended to, so it is copied. This guards against mistakes
 // and bugs, not against losing the disk.
 import { constants } from 'node:fs';
-import { copyFile, cp, link, mkdir, readdir, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { copyFile, cp, link, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 const LINKED = 'conversations';
 // Rebuilt by themselves, or belonging to a process that runs right now.
-const LEFT_OUT = new Set(['checkpoints', 'logs', 'browser', 'browser-profile', 'run-host', 'run-mcp', 'ssh-ctl', 'machine-cache', 'remote-files', 'remote-images']);
+export const LEFT_OUT = new Set(['checkpoints', 'logs', 'browser', 'browser-profile', 'run-host', 'run-mcp', 'ssh-ctl', 'machine-cache', 'remote-files', 'remote-images']);
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CHECK_MS = 60 * 60 * 1000;
 const FIRST_CHECK_MS = 5 * 60 * 1000;
@@ -40,17 +40,19 @@ export class Snapshots {
   /**
    * @param keepDays  how many daily snapshots stay; 0 turns them off
    * @param linked  { name: directory } kept elsewhere whose files never change once written
+   * @param chores  what else is done once a day, with or without snapshots: [name, () => Promise]
    */
-  constructor({ dataDir, keepDays = 7, linked = {}, notifications = null, log = console, now = () => new Date() }) {
-    Object.assign(this, { dataDir, keepDays, linked, notifications, log, now });
+  constructor({ dataDir, keepDays = 7, linked = {}, chores = [], notifications = null, log = console, now = () => new Date() }) {
+    Object.assign(this, { dataDir, keepDays, linked, chores, notifications, log, now });
     this.root = `${dataDir}-snapshots`;
     this.timers = [];
     this.running = null;
     this.failed = '';
+    this.choresOn = ''; // the day they were last done on
   }
 
   start() {
-    if (!this.keepDays) return this;
+    if (!this.keepDays && !this.chores.length) return this;
     const run = () => { this.tick().catch(() => {}); };
     this.timers = [setTimeout(run, FIRST_CHECK_MS), setInterval(run, CHECK_MS)];
     for (const t of this.timers) t.unref();
@@ -64,13 +66,62 @@ export class Snapshots {
     return names.filter((n) => DAY_RE.test(n)).sort();
   }
 
+  /** The newest snapshot that has the file `rel` of the linked folder `name`: { day, path }, or null. */
+  async find(name, rel) {
+    for (const day of (await this.days()).reverse()) {
+      const path = join(this.root, day, name, rel);
+      if ((await lstat(path).catch(() => null))?.isFile()) return { day, path };
+    }
+    return null;
+  }
+
+  /**
+   * The last day on which the snapshot of `day` is still there for sure: it goes once `keepDays` newer
+   * ones have been made, one a day at most. Without `day` that of what is deleted now; null: none are kept.
+   */
+  async lastDay(day = null) {
+    if (!this.keepDays) return null;
+    const at = new Date(`${day || (await this.days()).at(-1) || dayOf(this.now())}T12:00`);
+    at.setDate(at.getDate() + this.keepDays - 1);
+    return dayOf(at);
+  }
+
+  /**
+   * Before files of a linked folder are deleted: the newest snapshot gets those it does not have yet
+   * (they came after it was taken), so each can be taken back as long as snapshots are kept. Returns
+   * its day, or null when there is no snapshot to put them in.
+   */
+  async hold(name, rels) {
+    if (!this.keepDays) return null;
+    if (!(await this.days()).length) await this.tick().catch(() => {});
+    const day = (await this.days()).at(-1);
+    if (!day) return null;
+    for (const rel of rels) {
+      const to = join(this.root, day, name, rel);
+      await mkdir(dirname(to), { recursive: true, mode: 0o700 });
+      await linkOrCopy(join(this.linked[name], rel), to).catch((err) => { if (err.code !== 'EEXIST') throw err; });
+    }
+    return day;
+  }
+
   /** Takes today's snapshot if there is none yet. */
   tick() {
-    this.running ||= this.#tick().finally(() => { this.running = null; });
+    this.running ||= this.#tick().finally(() => this.#chores()).finally(() => { this.running = null; });
     return this.running;
   }
 
+  /** Also when the snapshot failed: a full disk is what some of them help against. */
+  async #chores() {
+    const day = dayOf(this.now());
+    if (this.choresOn === day) return;
+    this.choresOn = day;
+    for (const [name, chore] of this.chores) {
+      await chore().catch((err) => this.log.error(`${name}没有做成`, err.message));
+    }
+  }
+
   async #tick() {
+    if (!this.keepDays) return null;
     const day = dayOf(this.now());
     try {
       if ((await this.days()).includes(day)) return null;

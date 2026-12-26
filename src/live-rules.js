@@ -4,13 +4,15 @@
 // --resume a rebuilt one is ignored (seen with 2.1.354), and Codex and Antigravity threads keep
 // theirs too. What changed since this conversation last heard is therefore added to the message
 // itself, which also leaves the prompt cache intact. Each reply records when it was told
-// (`rulesAt`); a branch reads the mark from its own ancestors. The past corrections closest to the
-// message travel the same way (casebook.js).
+// (`rulesAt`) and which reply language it goes by (`replyLanguage`, reply-language.js, unless it is
+// the default); a branch reads the marks from its own ancestors. The past corrections closest to
+// the message travel the same way (casebook.js).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathTo } from './store.js';
 import { isRuleCard } from './memory-ops.js';
 import { CASES_HEAD } from './casebook.js';
+import { DEFAULT_LANGUAGE, languageChange, replyLanguage } from './reply-language.js';
 
 const DETAILED = 6;
 const DETAIL_CHARS = 600;
@@ -25,6 +27,13 @@ const mtime = (path) => { try { return statSync(path).mtimeMs; } catch { return 
 const read = (path) => { try { return readFileSync(path, 'utf8'); } catch { return ''; } };
 const names = (dir) => { try { return readdirSync(dir); } catch { return []; } };
 const textOf = (content) => (typeof content === 'string' ? content : content.filter((b) => b.type === 'text').map((b) => b.text).join('\n'));
+
+/** Replies the AI got to see its message of. */
+const reached = (m) => m.status !== 'error' || Boolean(m.sessionId || m.codexThreadId || m.geminiSessionId);
+/** What carries marks in a reply, oldest first: itself and the messages added to it that arrived. */
+const heard = (m) => [m, ...(m.parts || []).filter((p) => p.type === 'followup' && !p.undelivered)];
+/** Compacting may have lost what a conversation was told. */
+const compacted = (m) => (m.parts || []).some((p) => p.type === 'compact' && p.state !== 'failed');
 
 function append(content, block) {
   return typeof content === 'string' ? `${content}\n\n${block}` : [...content, { type: 'text', text: block }];
@@ -73,10 +82,14 @@ function nativeChanges(dir, since) {
 }
 
 export class LiveRules {
-  /** @param brief  (projectId) => the catalogue new conversations get in their system prompt */
-  constructor({ hub, kernel, brief, casebook = null, enabled = () => true, profileDir = '', nativeDir = '', now = () => Date.now() }) {
+  /**
+   * @param brief     (projectId) => the catalogue new conversations get in their system prompt
+   * @param language  () => prefs.replyLanguage
+   * @param enabled   whether shared memory is told at all; the reply language always is
+   */
+  constructor({ hub, kernel, brief, casebook = null, enabled = () => true, language = () => undefined, profileDir = '', nativeDir = '', now = () => Date.now() }) {
     // projectNews: (projectId, since) => lines about the project itself, e.g. whom it is shared with now
-    Object.assign(this, { hub, kernel, brief, casebook, enabled, profileDir, nativeDir, now, projectNews: () => [] });
+    Object.assign(this, { hub, kernel, brief, casebook, enabled, language, profileDir, nativeDir, now, projectNews: () => [] });
   }
 
   cardChanges(since, projectId) {
@@ -100,17 +113,19 @@ export class LiveRules {
     ];
   }
 
+  /** The replies of this AI in the branch ending at `leafId`, oldest first. */
+  own(conv, leafId, provider) {
+    return conv.messages ? pathTo(conv, leafId).filter((m) => m.role === 'assistant' && (m.provider || 'claude') === provider) : [];
+  }
+
   /** When the branch ending at `leafId` was last told; null: this AI has not spoken in it yet. */
   toldAt(conv, leafId, provider) {
-    const mine = pathTo(conv, leafId).filter((m) => m.role === 'assistant' && (m.provider || 'claude') === provider);
+    const mine = this.own(conv, leafId, provider);
     if (!mine.length) return null;
     for (const m of mine.reverse()) {
-      const reached = m.status !== 'error' || m.sessionId || m.codexThreadId || m.geminiSessionId;
-      const parts = m.parts || [];
-      // A compacted conversation may have lost what it was told, so it is told again.
-      if (parts.some((p) => p.type === 'compact' && p.state !== 'failed')) return 0;
-      const marks = [m.rulesAt, ...parts.filter((p) => p.type === 'followup').map((p) => p.rulesAt)].filter(Boolean);
-      if (reached && marks.length) return Math.max(...marks);
+      if (compacted(m)) return 0; // told again
+      const marks = heard(m).map((x) => x.rulesAt).filter(Boolean);
+      if (reached(m) && marks.length) return Math.max(...marks);
     }
     return 0;
   }
@@ -120,6 +135,23 @@ export class LiveRules {
     return this.casebook ? this.casebook.lines(text, lastWords(pathTo(conv, beforeId))) : [];
   }
 
+  /**
+   * What to say about the reply language to the AI of the branch ending at `leafId`, whose prompt
+   * may name another than the one set now; '' for nothing. `holder` (the reply or added message it
+   * goes with) gets the mark. Replies without one were told the default.
+   */
+  languageNews(conv, holder, leafId, provider, fresh = false) {
+    const now = replyLanguage(this.language());
+    const mine = this.own(conv, leafId, provider).filter(reached);
+    const told = mine.flatMap((m) => heard(m).map((x) => x.replyLanguage)).filter(Boolean);
+    const last = told.at(-1) || DEFAULT_LANGUAGE;
+    if (now !== DEFAULT_LANGUAGE || last !== now) holder.replyLanguage = now;
+    if (fresh || !mine.length) return '';
+    const again = compacted(mine.at(-1)) && mine.some((m) => (m.replyLanguage || DEFAULT_LANGUAGE) !== now);
+    return last !== now || again ? languageChange(now) : '';
+  }
+
+  /** `lines`: rules that changed; `hint`: what stands on its own below them; `cases`: past corrections. */
   block(lines, hint, cases = []) {
     if (!lines.length && !hint && !cases.length) return '';
     const kept = [];
@@ -143,16 +175,17 @@ export class LiveRules {
 
   /** The message for a new turn, with whatever this branch has not been told yet. */
   attach(conv, msg, content, { provider = 'claude', fresh = false, projectId = null } = {}) {
-    const text = textOf(content);
-    if (!this.enabled() || /^\s*\//.test(text)) return content;
-    const at = this.now();
+    if (/^\s*\//.test(textOf(content))) return content; // a command goes as it is; the next message makes up for it
     const user = conv.messages.find((m) => m.id === msg.parentId);
+    const language = this.languageNews(conv, msg, user?.parentId, provider, fresh);
+    if (!this.enabled()) return language ? append(content, this.block([], language)) : content;
+    const at = this.now();
     const told = fresh ? null : this.toldAt(conv, user?.parentId, provider);
     let lines = [];
     if (told) lines = [...this.cardChanges(told, projectId), ...this.otherChanges(told, projectId)];
     msg.rulesAt = at;
     const said = msg.scheduledTaskId ? '' : textOf(user?.parts || content);
-    const hint = RULE_CUE.test(said) ? CAPTURE : '';
+    const hint = [language, RULE_CUE.test(said) ? CAPTURE : ''].filter(Boolean).join('\n');
     const cases = this.casesFor(said, conv, user?.parentId);
     if (cases.length) msg.cases = cases.length; // so that replies with and without them can be compared
     if (told === 0) {
@@ -169,13 +202,15 @@ export class LiveRules {
 
   /** A message added to a reply that is still running. */
   attachFollowup(run, entry, content) {
+    const language = this.languageNews(run.conv, entry, run.msg.id, run.msg.provider || 'claude');
     // A reply that began before this existed gets the catalogue with its next turn instead.
-    if (!this.enabled() || !run.msg.rulesAt) return content;
+    if (!this.enabled() || !run.msg.rulesAt) return language ? append(content, this.block([], language)) : content;
     const at = this.now();
-    const told = Math.max(run.msg.rulesAt, ...(run.msg.parts || []).map((p) => (p.type === 'followup' && p.rulesAt) || 0));
+    const told = Math.max(...heard(run.msg).map((x) => x.rulesAt || 0));
     const said = textOf(content);
+    const hint = [language, RULE_CUE.test(said) ? CAPTURE : ''].filter(Boolean).join('\n');
     const cases = this.casesFor(said, run.conv, run.msg.id);
-    const block = this.block([...this.cardChanges(told, run.conv.projectId || null), ...this.otherChanges(told, run.conv.projectId || null)], RULE_CUE.test(said) ? CAPTURE : '', cases);
+    const block = this.block([...this.cardChanges(told, run.conv.projectId || null), ...this.otherChanges(told, run.conv.projectId || null)], hint, cases);
     entry.rulesAt = at;
     if (cases.length) entry.cases = cases.length;
     return block ? append(content, block) : content;

@@ -262,9 +262,8 @@ export class NotificationHub {
 
   // Bind receipts to rendered replies, not the time a delayed request reached this server.
   markRepliesRead(convId, ids, legacyThrough) {
-    return this.markMatching((item) => item.convId === convId
-      && (item.kind === 'run_done' || item.kind === 'run_error')
-      && (item.replyId ? ids.has(item.replyId) : item.ts <= legacyThrough));
+    return this.markMatching((item) => item.convId === convId && (item.replyId ? ids.has(item.replyId)
+      : (item.kind === 'run_done' || item.kind === 'run_error') && item.ts <= legacyThrough));
   }
 
   async markMatching(matches) {

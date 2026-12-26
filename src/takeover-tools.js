@@ -8,7 +8,7 @@ export const TAKEOVER_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        reason: { type: 'string', description: '用中文简述需要所有者做什么' },
+        reason: { type: 'string', description: '简述需要所有者做什么，用你回复所有者的语言' },
         kind: { type: 'string', enum: ['captcha', 'login', 'approval', 'other'] },
         host: { type: ['string', 'null'], description: '浏览器所在电脑的 SSH 别名（已接入 MambaBot 的电脑）。null 是服务器本机；不传时为当前对话所在的电脑' },
         url_contains: { type: 'string', description: '目标页面网址里的一段，例如 claude.ai，用来在多个浏览器和标签页里找到它' },

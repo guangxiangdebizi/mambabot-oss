@@ -1,0 +1,40 @@
+/* Files: what a message shows of one that was cleaned away, and the page that cleans them
+   (设置 › 额度与用量 › 上传的文件). */
+
+/* --- a file that is gone, in chats and shared links --- */
+.file-gone {
+  display: inline-flex; align-items: flex-start; gap: 10px; max-width: min(100%, 420px); padding: 10px 12px; border-radius: 14px;
+  border: 1px dashed var(--border-strong); background: var(--surface-2); color: var(--text-2); font-size: 13px; line-height: 1.5; text-align: left;
+}
+.file-gone > .ico { flex: none; margin-top: 1px; color: var(--text-3); }
+.file-gone-text { display: flex; flex-direction: column; min-width: 0; }
+.file-gone-name { font-weight: 500; overflow-wrap: anywhere; }
+.file-gone-note { font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
+.file-gone-note .path-link { font-family: var(--mono); }
+/* A caption is centred under its picture; under the card it starts where the card does. */
+.file-gone + figcaption { text-align: left; }
+/* The padding is there for the finger; on inline text it moves nothing. */
+@media (pointer: coarse) { .file-gone-note .path-link { padding-block: 12px; } }
+
+/* --- the page that cleans them --- */
+.st-total { font-size: 26px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.st-note { margin: 0; font-size: 13px; line-height: 1.55; color: var(--text-2); overflow-wrap: anywhere; }
+.st-month { display: grid; grid-template-columns: 82px minmax(0, 1fr) 70px; align-items: center; gap: 10px; min-height: 36px; padding: 0 12px; font-size: 13px; }
+.st-month + .st-month { border-top: 1px solid var(--border-subtle, var(--border)); }
+.st-month-name { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.st-month-size { text-align: right; font-variant-numeric: tabular-nums; }
+.st-bar { height: 8px; }
+.st-bar-fill { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--accent); }
+.st-more { display: block; width: 100%; min-height: 44px; border: 0; background: transparent; color: var(--accent); font: 500 13px var(--font); cursor: pointer; }
+.st-more:hover { background: var(--hover); }
+.st-check { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+/* What is chosen stays in view, with the one thing to do about it. */
+.st-bar-foot {
+  position: sticky; bottom: -20px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 0 -4px; padding: 10px 4px max(14px, env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border);
+}
+.st-bar-foot .btn { flex: none; }
+@media (pointer: coarse) {
+  .st-ages button, .st-all, .st-page .btn, .st-preview .btn, .st-bar-foot .btn { min-height: 44px; }
+  .st-all { min-width: 44px; }
+}

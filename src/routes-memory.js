@@ -16,6 +16,7 @@ import {
 import { LiveRules } from './live-rules.js';
 import { Casebook } from './casebook.js';
 import { DISTILL_TOOL, MemoryDistiller } from './memory-distill.js';
+import { memoryTexts } from './memory-texts.js';
 import { buildBridgeScript } from './memory-bridge.js';
 import { MemoryAutomation } from './memory-automation.js';
 import {
@@ -35,8 +36,10 @@ const asHttp = (err) => (
     : err
 );
 
-export async function createMemoryRoutes({ cfg, log, store, projects, ui, events, audit = null }) {
-  const hub = new MemoryHub(cfg.dataDir, { nativeDir: cfg.nativeMemoryDir });
+/** `language`: () => prefs.replyLanguage. */
+export async function createMemoryRoutes({ cfg, log, store, projects, ui, events, audit = null, language = () => undefined }) {
+  const texts = () => memoryTexts(language());
+  const hub = new MemoryHub(cfg.dataDir, { nativeDir: cfg.nativeMemoryDir, texts });
   await hub.load();
   const kernel = new SystemKernelStore(cfg.dataDir);
   await kernel.load();
@@ -58,7 +61,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
   };
 
   const distiller = new MemoryDistiller({
-    dataDir: cfg.dataDir, store, projects, hub, log,
+    dataDir: cfg.dataDir, store, projects, hub, log, texts,
     getMemoryConfig: () => ui.get()?.memory || {},
     onChange: () => broadcastMemory(),
   });
@@ -211,7 +214,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
 
   const kernelPromptMeta = (_projectId = null) => kernel.buildPromptMeta();
   const liveRules = new LiveRules({
-    hub, kernel, brief: (projectId) => handoffBriefMeta(projectId).text,
+    hub, kernel, language, brief: (projectId) => handoffBriefMeta(projectId).text,
     enabled: () => { const m = ui.get()?.memory || {}; return m.enabled !== false && m.autoInject !== false && m.shareAcrossAgents !== false; },
     profileDir: cfg.rulesProfileDir, nativeDir: cfg.rulesNativeDir,
     casebook: cfg.casebookPath ? new Casebook(cfg.casebookPath) : null,

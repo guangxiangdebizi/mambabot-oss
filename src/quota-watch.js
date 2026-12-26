@@ -5,6 +5,7 @@
 // (<dataDir>/quota-alerts.json) and is forgotten once its window has reset.
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { runtimeId } from './runtimes.js';
 
 export const QUOTA_THRESHOLDS = [85, 95];
 const PATROL_MS = 30 * 60 * 1000;
@@ -27,18 +28,18 @@ export function sameWindow(prev, resetsAt, now) {
   return now - Date.parse(prev?.at || 0) < UNKNOWN_WINDOW_MS;
 }
 
+/** The plan usage a runtime reports about its own account; `force`: not the copy of the last minute. */
+export async function readUsage(rt, { provider, account = null, machine = null }, { force = false } = {}) {
+  if (machine) return (await rt.remoteSvcs.service(runtimeId(provider, null, machine))?.get({ force }))?.usage;
+  if (provider === 'gemini') return (await rt.geminiService(account).get({ force })).usage;
+  if (provider === 'codex') return (await rt.codexService(account).get({ force })).usage;
+  if (provider === 'claude') return (await rt.accountService(account).get({ force })).usage;
+  return null;
+}
+
 /** Where usage is read: every runtime that can take replies now (runtime-manager.js). */
 export function usageSources(rt) {
-  return () => rt.runtimeList().filter((r) => r.available).map((r) => ({
-    id: r.id, name: r.short || r.name,
-    read: async () => {
-      if (r.machine) return (await rt.remoteSvcs.service(r.id)?.get())?.usage;
-      if (r.provider === 'gemini') return (await rt.geminiService(r.account).get()).usage;
-      if (r.provider === 'codex') return (await rt.codexService(r.account).get()).usage;
-      if (r.provider === 'claude') return (await rt.accountService(r.account).get()).usage;
-      return null;
-    },
-  }));
+  return () => rt.runtimeList().filter((r) => r.available).map((r) => ({ id: r.id, name: r.short || r.name, read: () => readUsage(rt, r) }));
 }
 
 const when = (iso) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });

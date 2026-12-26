@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, readFile, readdir, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lanes } from '../src/lanes.js';
 import { Pace, SftpSession, readStream } from '../src/sftp-client.js';
+import { encodeText } from '../src/text-format.js';
 import { login, makeDirs, request, startApp } from './helpers.js';
 
 const FAKE_SFTP = fileURLToPath(new URL('./fixtures/fake-sftp.mjs', import.meta.url));
@@ -198,6 +199,19 @@ test('a remote folder is read-only until the owner allows writing; then the edit
   res = await save('notes.md', '覆盖', { expectedMtimeMs: Math.floor(now / 1000) * 1000, expectedSize: fresh.size });
   assert.equal(res.status, 409, 'same date, other size');
   assert.equal(await readFile(join(work, 'notes.md'), 'utf8'), 'AI 改的');
+
+  // Written the way it was: here GBK with Windows line ends. Not written at all once it is gone.
+  const gbk = encodeText('名称\r\n第一条\r\n', { encoding: 'gb18030' });
+  await writeFile(join(work, 'win.txt'), gbk);
+  const win = (await preview('win.txt')).json.file;
+  assert.deepEqual([win.text, win.format.encoding, win.format.end], ['名称\r\n第一条\r\n', 'gb18030', 'CRLF']);
+  res = await save('win.txt', '名称\n第二条\n', { expectedMtimeMs: win.mtimeMs, expectedSize: win.size });
+  assert.equal(res.status, 200, res.text);
+  assert.ok((await readFile(join(work, 'win.txt'))).equals(encodeText('名称\r\n第二条\r\n', { encoding: 'gb18030' })));
+  await rename(join(work, 'win.txt'), join(work, 'moved.txt'));
+  res = await save('win.txt', '第三条', { expectedMtimeMs: res.json.file.mtimeMs, expectedSize: res.json.file.size });
+  assert.deepEqual([res.status, res.json.gone], [409, true]);
+  assert.ok(!(await readdir(work)).includes('win.txt'));
 
   // A larger text file fits through the editor's save (up to the 2 MB limit), not beyond.
   res = await save('long.txt', '长'.repeat(300000));

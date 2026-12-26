@@ -23,9 +23,14 @@ import { pushChannelsSection } from './notify-ui.js';
 import { authSecuritySection, policyAuditSection } from './security-ui.js';
 import { doctorSection, extensionsSection } from './ecosystem-ui.js';
 import { failoverPage, failoverRow } from './failover.js';
+import { autoTitlePage, autoTitleRow } from './auto-title.js';
+import { replyLanguageSection } from './reply-language.js';
+import { voicePage, voiceRow } from './voice-settings.js';
+import { agentsPage, agentsSettingsRow } from './agents-settings.js';
 import { trackEvent } from './behavior.js';
 import { snippetsSection } from './snippets-settings.js';
 import { handoffSettingsSection } from './handoff-settings.js';
+import { uploadsPage } from './storage.js';
 import { getCachedUsageGlance, usagePane } from './usage.js';
 import { CLI_SUBPAGES, cliInstallSection, cliRecoverySection } from './cli-settings.js';
 
@@ -40,10 +45,14 @@ const GUIDANCE_NAMES = { auto: '自动退隐', always: '显示引导', quiet: '�
 const TAB_ALIAS = { quota: 'usage', ui: 'appearance', layout: 'appearance', permission: 'security', privacy: 'security', version: 'about', account: 'about', backup: 'about' };
 
 const SUBPAGES = {
+  uploads: { parent: 'usage', title: '上传的文件', build: (_sec, h, nav) => [uploadsPage(h, nav)] },
   'layout-editor': { parent: 'appearance', title: '按钮与菜单布局', build: (sec, h, nav) => [layoutEditorSubpage(sec, h, nav)] },
   'layout-modules': { parent: 'appearance', title: '布局密度与功能模块', build: (sec, h, nav) => [layoutModulesSubpage(sec, h, nav)] },
   'guidance-details': { parent: 'appearance', title: '引导退隐与显示细节', build: (sec, h, nav) => [guidanceDetailsSubpage(sec, h, nav)] },
   failover: { parent: 'ai', title: '额度用完时自动换用', build: (sec, h) => [failoverPage(sec, h)] },
+  'auto-title': { parent: 'ai', title: 'AI 自动生成会话标题', build: (sec, h) => [autoTitlePage(sec, h)] },
+  voice: { parent: 'ai', title: '语音输入', build: (sec, h) => [voicePage(sec, h)] },
+  agents: { parent: 'ai', title: '外部智能体', build: (_sec, h, nav) => [agentsPage(h, nav)] },
   extensions: { parent: 'ai', title: '扩展、MCP 与技能', build: (sec, h) => [extensionsSection(sec, h)] },
   'memory-cfg': { parent: 'ai', title: '共享协作记忆与蒸馏', build: (sec, h) => [memorySettingsSection(sec, h)] },
   snippets: { parent: 'ai', title: '常用 Prompt 模板', build: (sec, h) => [snippetsSection(sec, h)] },
@@ -103,8 +112,10 @@ const TABS = [
         cliInstallSection(sec, h),
         cliRecoverySection(sec, h),
         failoverRow(h, nav),
+        agentsSettingsRow(h, nav),
         concurrencySection(sec, h),
-        drillGroup('输入', [
+        replyLanguageSection(sec, h),
+        drillGroup('对话', [
           drillRow({
             iconName: 'languages',
             title: '发送前翻译',
@@ -115,6 +126,8 @@ const TABS = [
               h.openTranslateSettings?.({ onClose: () => { const v = row?.querySelector('.dd-value'); if (v) v.textContent = h.translateSummary(); } });
             },
           }),
+          autoTitleRow(h, nav),
+          voiceRow(h, nav),
         ]),
         drillGroup('扩展与记忆', [
           drillRow({
@@ -297,6 +310,8 @@ function wrapPane(nodes) {
 
 const navApi = {
   openSub: (id) => pushSubpage(id),
+  back: () => stack?.pop(),
+  backTo: (id) => stack?.popTo(id),
   pushDetail: (frame) => {
     if (!frame || !stack) return;
     if (stack.top()?.id === frame.id) return;

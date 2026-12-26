@@ -196,6 +196,8 @@ export function drillGroup(title, rows = [], { action = null, footer = '' } = {}
   const list = el('div', 'dd-group-list');
   for (const r of rows) if (r) list.append(r);
   sec.append(list);
+  const cleanups = rows.map((r) => r?._cleanup).filter(Boolean);
+  if (cleanups.length) sec._cleanup = () => { for (const f of cleanups) f(); };
   if (footer) sec.append(el('p', 'dd-group-foot', footer));
   return sec;
 }

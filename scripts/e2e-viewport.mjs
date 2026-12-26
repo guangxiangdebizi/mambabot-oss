@@ -1,12 +1,14 @@
-// 桌面 Chromium 验收 #43：node scripts/e2e-viewport.mjs [public 目录]
-// 需要 playwright；可用 CHROME=/path/to/chrome 指定浏览器。
-// 只加载真实的 index.html、style.css、viewport.js（不启动 app.js，所以不需要后端）。
+// 验收 #43：node scripts/e2e-viewport.mjs [public 目录]
+// 需要 playwright；可用 CHROME=/path/to/chrome 指定浏览器，ENGINE=webkit 换成 Safari 的内核。
+// 1–8 只加载真实的 index.html、style.css、viewport.js（不启动 app.js，所以不需要后端）；9 是整个应用。
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { client, makeDirs, startApp, until } from '../test/helpers.js';
 
 const dir = path.resolve(process.argv[2] || 'public');
-const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
+const ENGINE = process.env.ENGINE || 'chromium';
+const playwright = await import(process.env.PLAYWRIGHT || 'playwright');
 const read = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
 const shell = read('index.html').replace(/<script type="module"[^>]*><\/script>/, '')
   .replace(/<link rel="(modulepreload|manifest|icon|apple-touch-icon)"[^>]*>\s*/g, '');
@@ -26,7 +28,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.once('listening', r));
 const base = `http://127.0.0.1:${server.address().port}/`;
 
-const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
+const browser = await (playwright[ENGINE] || playwright.default[ENGINE]).launch({ executablePath: (ENGINE === 'chromium' && process.env.CHROME) || undefined });
 let failed = 0;
 const check = (name, ok, info = '') => { if (!ok) failed += 1; console.log(`${ok ? '通过' : '失败'}  ${name}${info ? `  ${info}` : ''}`); };
 
@@ -110,7 +112,7 @@ async function open(query = '') {
   check('5 失焦又聚焦不打断键盘', (await t.m()).pan === 349);
   await t.ctx.close();
 }
-{ // 6 双指缩放后的平移
+if (ENGINE === 'chromium') { // 6 双指缩放后的平移（手势只能经 Chromium 的调试接口模拟）
   const t = await open('?guard');
   const cdp = await t.ctx.newCDPSession(t.page);
   await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
@@ -144,6 +146,46 @@ async function open(query = '') {
   await t.wait(1500);
   check('8 分享页滚动位置不变', (await t.m()).pan === 900);
   await t.ctx.close();
+}
+{ // 9 整个应用，按反馈里的场景：AI 正在回复，点输入框写补充，弹出再收起键盘
+  const dirs = await makeDirs();
+  const app = await startApp(dirs);
+  const c = await client(app);
+  const { id } = await c.start(`echo ${'很长的一段内容。'.repeat(400)}`);
+  await until(async () => (await c.reply(id))?.status === 'done', 'the reply');
+  await c.api('POST', `/api/conversations/${id}/messages`, { text: 'slow' });
+  const ctx = await browser.newContext({ viewport: { width: 430, height: 832 }, isMobile: true, hasTouch: true });
+  const [name, value] = c.cookie.split('=');
+  await ctx.addCookies([{ name, value, url: app.origin }]);
+  const page = await ctx.newPage();
+  await page.goto(`${app.origin}/#${id}`);
+  await page.waitForSelector('#ask-mode:not([hidden])');
+  const state = () => page.evaluate(() => {
+    const e = document.documentElement;
+    const box = document.getElementById('composer').getBoundingClientRect();
+    scrollTo(0, 400); // 推得动，就会停在半空
+    const pan = scrollY;
+    scrollTo(0, 0);
+    return { extra: e.scrollHeight - e.clientHeight, pan, below: Math.round(innerHeight - box.bottom) };
+  });
+  const still = (s) => s.extra === 0 && s.pan === 0 && s.below < 60;
+  const seen = [['回复中', await state()]];
+  await page.tap('#input');
+  seen.push(['点了输入框', await state()]);
+  await page.setViewportSize({ width: 430, height: 482 });
+  await page.fill('#input', '补充一句\n第二行\n第三行');
+  seen.push(['键盘弹出', await state()]);
+  await page.setViewportSize({ width: 430, height: 832 });
+  await page.evaluate(() => document.activeElement.blur());
+  await page.waitForTimeout(400);
+  seen.push(['键盘收起', await state()]);
+  await page.tap('#send');
+  await page.waitForFunction(() => !document.getElementById('input').value);
+  seen.push(['补充已发出', await state()]);
+  check('9 整个应用：回复中弹出又收起键盘，输入框始终贴着底部', seen.every(([, s]) => still(s)), seen.map(([w, s]) => `${w} ${JSON.stringify(s)}`).join('；'));
+  await ctx.close();
+  await app.app.close();
+  await dirs.cleanup().catch(() => {});
 }
 await browser.close();
 server.close();

@@ -1,5 +1,5 @@
 import { PERMISSION_MODES } from './runner.js';
-import { catalogKey, idOfRuntime, runtimeId, setAlias } from './runtimes.js';
+import { catalogKey, idOfRuntime, isAgent, runtimeId, setAlias } from './runtimes.js';
 import { TOOL_NAME } from './remote-runtimes.js';
 import { acpAdapter } from './acp-adapters.js';
 import { acpDiagnosticsFor } from './acp-diagnostics.js';
@@ -7,22 +7,25 @@ import { PRESET_META } from './ui-config.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { resolveServiceTier } from './vendor-caps.js';
 import { translatePrefs } from './translate.js';
+import { titlePrefs } from './chat-titles.js';
+import { voicePrefs } from './hearing.js';
+import { isReplyLanguage } from './reply-language.js';
 
-export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis|failover)(\/|$)/;
+export const UI_API_PATH = /^\/api\/(ui-config|capabilities|events|behavior|version|clis|failover|chat-titles)(\/|$)/;
 
 export function createAccountRoutes({
   cfg, log, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
   codex, codexService = () => codex, visibleCodexAccounts = () => [], activeCodexAccount = () => null, codexAccountById = () => null,
-  remoteSvcs, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, buildId = null,
-  getPrefs, setPrefs, prefsView, provider, providerService, providerName,
+  remoteSvcs, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, titles = null, buildId = null,
+  getPrefs, setPrefs, shownPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
   accountService, accountServices, claudeAccountLabel, maxRunsCap, remoteImageModes,
 }) {
   async function updatePrefs(req, res) {
-    const prefs = getPrefs();
     const body = await readBody(req);
+    const prefs = getPrefs(); // after the body: another change may have been saved while it came in
     const next = { ...prefs };
     if (body.runtimeAlias !== undefined) {
       const { runtime, alias } = body.runtimeAlias || {};
@@ -33,6 +36,7 @@ export function createAccountRoutes({
     if (typeof body.runtime === 'string' && body.runtime) {
       const rt = resolveRuntime(body.runtime);
       if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
+      if (isAgent(rt)) throw new HttpError(400, '外部智能体不能设为新对话的默认服务');
       if (rt.machine) {
         const key = catalogKey(rt);
         if (body.model !== undefined || body.serviceTier !== undefined) {
@@ -128,6 +132,16 @@ export function createAccountRoutes({
     if (body.translate !== undefined) {
       try { next.translate = translatePrefs(body.translate, prefs.translate, { resolveRuntime, catalog }); } catch (err) { throw new HttpError(400, err.message); }
     }
+    if (body.autoTitle !== undefined) {
+      try { next.autoTitle = titlePrefs(body.autoTitle, prefs.autoTitle, { resolveRuntime, catalog }); } catch (err) { throw new HttpError(400, err.message); }
+    }
+    if (body.voice !== undefined) {
+      try { next.voice = voicePrefs(body.voice, prefs.voice, { resolveRuntime, catalog }); } catch (err) { throw new HttpError(400, err.message); }
+    }
+    if (body.replyLanguage !== undefined) {
+      if (!isReplyLanguage(body.replyLanguage)) throw new HttpError(400, '不支持这个回复语言');
+      next.replyLanguage = body.replyLanguage;
+    }
     if (body.claudeAccount !== undefined) {
       const target = accountById(body.claudeAccount);
       if (!target) throw new HttpError(400, '没有这个 Claude 账号');
@@ -149,10 +163,13 @@ export function createAccountRoutes({
         try { return sendJson(res, 200, { failover: await failover.update(body) }); } catch (err) { throw err.status ? new HttpError(err.status, err.message) : err; }
       }
     }
+    // AI 自动生成会话标题 (chat-titles.js): what its settings page shows beside prefs.autoTitle.
+    if (path === '/api/chat-titles' && method === 'GET' && titles) return sendJson(res, 200, titles.view(runtimeList()));
     if (path === '/api/events' && method === 'GET') {
       const init = {
         ui: { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), init: true, mutation: null },
         behavior: { insights: ui.behavior.insights() },
+        prefs: { prefs: shownPrefs() },
       };
       if (versionService) init.version = { version: versionService.summary() };
       if (notifications) init.notify = { unread: notifications.unreadCount() };
@@ -354,6 +371,7 @@ export function createAccountRoutes({
         const svc = codexService(rt.account);
         return sendJson(res, 200, { ...(await svc.get({ force })), provider: 'codex', codexAccount: rt.account, runtime: runtimeId('codex', rt.account) });
       }
+      if (isAgent(rt)) return sendJson(res, 200, { account: null, version: null, usage: null, fetchedAt: null, provider: rt.provider, runtime: idOfRuntime(rt) });
       if (acpAdapter(rt.provider)) return sendJson(res, 200, { ...(await providerService(rt.provider).get({ force })), provider: rt.provider, runtime: rt.provider });
       const { account: acct, version, usage, fetchedAt } = await accountService(rt.account).get({ force });
       return sendJson(res, 200, { account: acct, version, usage, fetchedAt, provider: 'claude', claudeAccount: rt.account, runtime: runtimeId('claude', rt.account) });

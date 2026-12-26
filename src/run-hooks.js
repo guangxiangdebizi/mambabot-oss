@@ -1,7 +1,9 @@
 import { conversationSummary } from './conversation-view.js';
 import { snapshotReplyImages } from './media.js';
 import { isSafeTaskTool } from './task-tool-policy.js';
+import { taskNotice } from './task-notice.js';
 import { extractConvFacts } from './analytics-extract.js';
+import { ownParts } from './translate-meta.js';
 
 // What happens around a reply and a scheduled task: the page hears about state changes, tool
 // approvals go through the owner's policy rules (or to the owner, with a notification), usage is
@@ -10,17 +12,8 @@ import { extractConvFacts } from './analytics-extract.js';
 /** Scheduled-task results and browser help requests become notifications. */
 export function wireTaskNotices({ scheduler, browser, store, notifications }) {
   scheduler.onTaskSettled = (task, rec) => {
-    const failed = ['error', 'timeout', 'interrupted'].includes(rec?.status);
-    if (task.notifyMode === 'never') return;
-    if (!failed && task.notifyMode !== 'always') return;
-    notifications.dispatch({
-      kind: failed ? 'task_failed' : 'task_done',
-      severity: failed ? 'high' : 'low',
-      title: failed ? `定时任务失败：${task.name}` : `定时任务完成：${task.name}`,
-      body: failed ? (rec?.error || '执行未完成') : '点击查看本次执行结果',
-      convId: rec?.conversationId || task.lastConversationId || null,
-      taskId: task.id,
-    }).catch(() => {});
+    const notice = taskNotice(task, rec);
+    if (notice) notifications.dispatch(notice).catch(() => {});
   };
   let lastHelpId = null;
   browser?.on('change', (snap) => {
@@ -46,16 +39,24 @@ export function noteBrowser(runs, runId, patch) {
   runs.emit(run, { type: 'meta', browser: run.msg.browser });
 }
 
+/** What a reply answers, in the owner's words, for a list of replies. */
+function questionOf({ conv, msg }) {
+  const asked = conv.messages.find((m) => m.id === msg.parentId);
+  return ownParts(asked).map((p) => p.text || '').join(' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
 /** Reply lifecycle hooks on the run manager. */
-export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine = null, checkpoints, scheduler, runTools, hostFiles, uploads, provider, failover = null }) {
+export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine = null, turnFiles, scheduler, runTools, hostFiles, uploads, provider, failover = null }) {
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
-  runs.onRunEnd = (run) => runTools.revoke(run.id, run.conv.id);
+  runs.turnFiles = turnFiles;
+  runs.onRunEnd = (run) => {
+    turnFiles.end(run);
+    return runTools.revoke(run.id, run.conv.id);
+  };
   const emitConv = (run) => events.emit('conv', { action: 'state', conversation: conversationSummary(run.conv, runs) });
   runs.onRunStart = (run) => {
     emitConv(run);
-    if (!run.remote && run.cwd && run.conv?.id && run.msg?.parentId) {
-      checkpoints.capture({ convId: run.conv.id, msgId: run.msg.parentId, cwd: run.cwd, label: run.conv.title || '' }).catch(() => {});
-    }
+    turnFiles.begin(run, questionOf(run));
   };
   runs.onApprovalChange = (run, id, part) => {
     if (part?.state === 'pending' && !part.safetyCheck) {
@@ -147,13 +148,22 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
     if (taskId) {
       const tokens = run.msg?.usage ? (u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0) : null;
       const output = (run.msg?.parts || []).filter(p => p.type === 'text').map(p => p.text).join('\n');
-      scheduler.recordRunResult(taskId, run.id, { status, error, output, costUsd: u.costUsd ?? null, tokens })
+      const limit = failover?.limitOf(run, status, error) || null;
+      scheduler.recordRunResult(taskId, run.id, { status, error, output, costUsd: u.costUsd ?? null, tokens, replyId: run.msg.id, limit })
         .catch(() => scheduler.log.warn('任务结算失败 task=' + taskId));
     } else if (status === 'error' || status === 'timeout') {
       notifications.dispatch({
         kind: 'run_error', severity: 'high',
         title: `回复出错：${run.conv?.title || '对话'}`,
         body: error || '运行异常结束',
+        convId: run.conv?.id || null, replyId: run.msg.id,
+      }).catch(() => {});
+    } else if (status === 'unknown' || status === 'submitted') {
+      const lost = status === 'unknown';
+      notifications.dispatch({
+        kind: lost ? 'run_error' : 'run_done', severity: lost ? 'high' : 'normal',
+        title: `${lost ? '不确定有没有送到' : '已提交'}：${run.conv?.title || '对话'}`,
+        body: error || run.msg.delivery?.note || '',
         convId: run.conv?.id || null, replyId: run.msg.id,
       }).catch(() => {});
     } else if (status === 'done') {

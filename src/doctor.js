@@ -21,7 +21,7 @@ async function probeBin(bin, args = ['--version']) {
 
 export async function runDoctor({ cfg, runtimeList, notifications, machines, browser, clis = null }) {
   const checks = [];
-  const runtimes = runtimeList?.() || [];
+  const runtimes = (runtimeList?.() || []).filter((r) => !r.agent); // one text to another platform is no engine of this one
   const availableRuntimes = runtimes.filter((r) => r.available);
 
   // 1. Node version

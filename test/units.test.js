@@ -105,6 +105,23 @@ test('RFB filter passes the handshake and display traffic, gates input', async (
   assert.ok(f.push(Buffer.from([99, 0, 0])).error);
 });
 
+test('a WebSocket whose other side just goes closes here too', async () => {
+  const { acceptUpgrade } = await import('../src/ws.js');
+  const [http, net, { once }] = await Promise.all([import('node:http'), import('node:net'), import('node:events')]);
+  const server = http.createServer();
+  server.on('upgrade', (req, socket) => { socket.resume(); acceptUpgrade(req, socket); socket.on('close', () => server.emit('left')); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = net.connect({ port: server.address().port, host: '127.0.0.1', allowHalfOpen: true });
+  client.write('GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: x\r\n\r\n');
+  await once(client, 'data');
+  client.resume();
+  const left = once(server, 'left', { signal: AbortSignal.timeout(3000) });
+  client.end(); // no closing frame, only the end of the connection, as when the browser is killed
+  await left;
+  server.close();
+});
+
 test('WebSocket frames: masked client frames decode, server frames encode', async () => {
   const { FrameParser, encodeFrame } = await import('../src/ws.js');
   const got = [];

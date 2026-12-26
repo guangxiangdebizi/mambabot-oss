@@ -75,8 +75,9 @@ export class ConversationStore {
       if (!LIVE_STATUSES.has(msg.status)) continue;
       if (keepLive && conv.live?.messageId === msg.id) continue;
       delete conv.live;
-      msg.status = 'interrupted';
-      msg.error = '服务在回复过程中重启，这条回复已中断。';
+      // A reply that knows better what being cut off means for it has said so (agent-runner.js).
+      Object.assign(msg, msg.ifCut || { status: 'interrupted', error: '服务在回复过程中重启，这条回复已中断。' });
+      delete msg.ifCut;
       for (const part of msg.parts) if (part.type === 'approval' && part.state === 'pending') part.state = 'expired';
       for (const entry of msg.queued || []) msg.parts.push({ type: 'followup', ...entry, undelivered: true });
       delete msg.queued;
@@ -96,6 +97,9 @@ export class ConversationStore {
     }
     return this._sorted.slice();
   }
+
+  /** Whether there is a conversation of this id, one whose file cannot be read included. */
+  knows(id) { return this.items.has(id) || this.broken.includes(`${id}.json`); }
 
   /** The whole conversation, or null. */
   get(id) {

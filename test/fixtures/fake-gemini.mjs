@@ -1,7 +1,10 @@
 import readline from 'node:readline';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve as fullPath } from 'node:path';
+import { START_MS, change, pathOf, readText, sleep, stepsIn } from './fake-files.mjs';
 import { fromAcp, isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
+import { fakeTitle, isTitlePrompt } from './fake-title.mjs';
+import { fakeHeard, heardStart } from './fake-heard.mjs';
 
 const args = process.argv.slice(2);
 const steerMode = args.includes('--enable-steer') || process.env.FAKE_AGY_STEER === '1';
@@ -30,7 +33,8 @@ if (args[0] === 'usage') {
     command: {
       name: 'usage',
       data: {
-        groups: [
+        // FAKE_AGY_USAGE: a JSON file with the groups to report.
+        groups: process.env.FAKE_AGY_USAGE ? JSON.parse(readFileSync(process.env.FAKE_AGY_USAGE, 'utf8')) : [
           {
             name: 'Gemini Models',
             buckets: [
@@ -136,8 +140,46 @@ const answer = (id, text) => {
   emit({ id, result: { stopReason: 'end_turn' } });
 };
 
+const allowed = new Map();
+/** File work as Antigravity reports it: a call that names the file, then its end with the change as a diff. */
+async function fileStep(step, i) {
+  if (step.wait) { await sleep(step.wait); return; }
+  const toolCallId = `tc-f${i}`;
+  if (step.run) {
+    if (step.late) change(step);
+    update({ sessionUpdate: 'tool_call', toolCallId, kind: 'execute', title: step.run, rawInput: { CommandLine: step.run }, status: 'in_progress' });
+    await sleep(START_MS);
+    if (!step.late) change(step);
+    update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
+    return;
+  }
+  const path = fullPath(pathOf(step));
+  const call = { toolCallId, kind: step.read ? 'read' : 'edit', title: path, locations: [{ path }] };
+  if (step.read) {
+    update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' });
+    await sleep(START_MS);
+    update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
+    return;
+  }
+  const before = readText(path);
+  if (step.late) change(step);
+  update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' });
+  if (step.ask) {
+    const id = `ask-${i}`;
+    const answer = await new Promise((done) => {
+      allowed.set(id, done);
+      emit({ id, method: 'session/request_permission', params: { toolCall: call, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] } });
+    });
+    if (answer?.outcome?.optionId !== 'yes') { update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' }); return; }
+  } else if (!step.late) await sleep(START_MS);
+  if (!step.late) change(step);
+  const diff = step.hunk ? { oldText: step.from, newText: step.to } : { ...(before === null ? {} : { oldText: before }), newText: readText(path) ?? '' };
+  update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'diff', path, ...diff }] });
+}
+
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
+  if (allowed.has(m.id)) { allowed.get(m.id)(m.result); allowed.delete(m.id); return; }
   if (m.id === 'permission-1') {
     if (m.result?.outcome?.optionId !== 'yes') {
       answer(permission, 'DENIED');
@@ -161,6 +203,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
 
   switch (m.method) {
     case 'initialize':
+      heardStart();
       emit({
         id: m.id,
         result: {
@@ -168,6 +211,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           agentInfo: { name: 'Antigravity ACP Server', version: steerMode ? '1.5.31' : '1.5.26-fake' },
           agentCapabilities: {
             loadSession: true,
+            promptCapabilities: { audio: !process.env.FAKE_AGY_DEAF },
             sessionCapabilities: { resume: {}, fork: {} },
             _meta: { antigravity: { tier: true, systemPrompt: { append: true } } },
           },
@@ -243,6 +287,13 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       break;
     case 'session/prompt': {
       const text = m.params.prompt.at(-1)?.text || '';
+      const sound = m.params.prompt.find((b) => b.type === 'audio');
+      if (sound) {
+        fakeHeard(sound, { model, mode, systemAppend, text }).then(({ text: said, error }) => {
+          if (error) emit({ id: m.id, error: { code: -32603, message: error } }); else if (said !== undefined) answer(m.id, said);
+        });
+        break;
+      }
       if (activePrompt && steerMode) {
         if (rejectConcurrent) {
           emit({ id: m.id, error: { code: -32600, message: 'Prompt already in progress' } });
@@ -275,6 +326,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           update({ sessionUpdate: 'tool_call', toolCallId: 'tc-tr', kind: 'execute', title: 'ls', rawInput: { command: 'ls' }, status: 'in_progress' });
           answer(m.id, 'ran it');
         } else answer(m.id, 'EN-AGY');
+      } else if (isTitlePrompt(text)) {
+        fakeTitle(text, { by: 'gemini', args, model, mode, system: systemAppend }).then((a) => {
+          if (a.tool) update({ sessionUpdate: 'tool_call', toolCallId: 'tc-title', kind: 'execute', title: 'ls', rawInput: { command: 'ls' }, status: 'in_progress' });
+          else if (a.error) answer(m.id, `\n⚠ ${a.error}\n`); // how agy reports its own trouble
+          else if (a.text) answer(m.id, a.text);
+        });
+      } else if (text === 'handoff?') {
+        answer(m.id, `system=${systemAppend}`);
+      } else if (stepsIn(text)) {
+        (async () => { for (const [i, step] of stepsIn(text).entries()) await fileStep(step, i); answer(m.id, 'files done'); })();
       } else if (text === 'tier?') {
         answer(m.id, `ACP_TIER:${serviceTier}`);
       } else if (text === 'steer-slow') {
@@ -319,12 +380,17 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
             options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' }],
           },
         });
+      } else if (text.startsWith('agy-limit') && !(process.env.FAKE_AGY_USAGE && JSON.parse(readFileSync(process.env.FAKE_AGY_USAGE, 'utf8'))[0].buckets[0].remaining_fraction > 0)) {
+        // As the real one: the last line of the answer, and the turn ends as if done.
+        answer(m.id, '先查了一遍日志。\n\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 29m43s.');
+      } else if (text === 'mention limit') {
+        answer(m.id, '网站上的提示是：\n⚠ Daily limit reached');
       } else if (text === 'mention verification') {
         answer(m.id, 'Instagram 要求真人验证，未重试发帖');
       } else if (text === 'verification') {
         if (blockedPath) writeFileSync(blockedPath, '1');
         answer(m.id, '⚠ Verification Required');
-      } else if (text === 'count') {
+      } else if (/^count(?:\n\n|$)/.test(text)) { // also from a scheduled task, which adds a note
         let n = 0;
         const timer = setInterval(() => {
           update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `第${++n}行\n` } });

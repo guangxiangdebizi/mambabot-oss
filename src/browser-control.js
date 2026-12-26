@@ -3,6 +3,7 @@
 // and captures active tab PNG screenshots saved cleanly into UploadStore for 1-click chat attach!
 import { createHash } from 'node:crypto';
 import net from 'node:net';
+import { Readable } from 'node:stream';
 import { FrameParser, encodeFrame } from './ws.js';
 
 const CDP_BASE = 'http://127.0.0.1:9222';
@@ -140,10 +141,10 @@ export async function captureBrowserScreenshot(targetId, uploads) {
   if (!t) throw Object.assign(new Error('没有可截图的浏览器标签页'), { status: 409 });
   const res = await cdpCall(t.ws, 'Page.captureScreenshot', { format: 'png' }, 10000);
   if (!res?.data) throw Object.assign(new Error('截屏失败'), { status: 502 });
-  const buf = Buffer.from(res.data, 'base64');
   const stamp = new Date().toISOString().replace(/[:.T]/g, '-').slice(0, 19);
-  const file = await uploads.save(`browser-${stamp}.png`, 'image/png', buf);
-  return { upload: uploads.publicView(file), tab: { id: t.id, title: t.title, url: t.url } };
+  const { item, error } = await uploads.save(Readable.from([Buffer.from(res.data, 'base64')]), { name: `browser-${stamp}.png`, type: 'image/png' });
+  if (!item) throw Object.assign(new Error(error), { status: 502 });
+  return { upload: uploads.publicView(item), tab: { id: t.id, title: t.title, url: t.url } };
 }
 
 export { FrameParser, encodeFrame };

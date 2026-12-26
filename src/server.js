@@ -11,11 +11,14 @@ import { leftoverOutcome, recoverRuns } from './run-recovery.js';
 import { RunTools } from './run-tools.js';
 import { LinkStats } from './link-stats.js';
 import { createLineProbe } from './link-probe.js';
+import { createLinkDoor } from './link-door.js';
 import { LinkWatch } from './link-watch.js';
 import { ModelCatalog } from './models.js';
 import { geminiContext, geminiSessionPlan } from './gemini.js';
 import { catalogKey, idOfRuntime } from './runtimes.js';
 import { createRuntimeManager } from './runtime-manager.js';
+import { WebhookAgents } from './webhook-agents.js';
+import { AGENTS_PATH, createWebhookAgentRoutes } from './routes-webhook-agents.js';
 import { CliUpdater, prepareClis } from './cli-updater.js';
 import { UploadStore } from './uploads.js';
 import { guardStateFiles, readJson, sweepTemp, writeJsonAtomic } from './fsutil.js';
@@ -64,6 +67,8 @@ import { TAKEOVER_PATH, createTakeoverRoutes } from './routes-takeover.js';
 import { createTakeover } from './takeover-wiring.js';
 import { ProjectConfigStore } from './project-config.js';
 import { CheckpointStore } from './checkpoints.js';
+import { sharedWithMarks } from './cleaned-files.js';
+import { TurnFiles } from './turn-files.js';
 import { createGitRoutes } from './routes-git.js';
 import { PolicyStore } from './policy.js';
 import { AuditLog } from './audit.js';
@@ -76,22 +81,30 @@ import { ExtensionRegistry } from './extensions.js';
 import { UsageLedger } from './usage-analytics.js';
 import { UnifiedAnalyticsEngine } from './analytics-engine.js';
 import { Failover } from './failover.js';
-import { QuotaWatch } from './quota-watch.js';
+import { LimitRerun } from './limit-rerun.js';
+import { QuotaWatch, readUsage } from './quota-watch.js';
 import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
 import { SNIPPETS_PATH, createSnippetRoutes } from './routes-snippets.js';
 import { HANDOFF_DOC_PATH, createHandoffDocRoutes } from './routes-handoff.js';
 import { CLI_PATH, createCliRoutes } from './routes-cli.js';
 import { TRANSLATE_PATH, createTranslateRoutes } from './routes-translate.js';
+import { VOICE_PATH, createVoiceRoutes } from './routes-voice.js';
+import { Hearing } from './hearing.js';
 import { Translator } from './translate.js';
+import { ChatTitles } from './chat-titles.js';
 import { sendFile, typeOf } from './preview.js';
 import { QuietWatch } from './quiet-watch.js';
 import { savingNotice, stampedLog, watchDisk, watchHealth } from './service-health.js';
-import { Snapshots } from './snapshots.js';
+import { LEFT_OUT, Snapshots } from './snapshots.js';
+import { STORAGE_PATH, createStorageRoutes } from './routes-storage.js';
+import { UploadCleanup } from './upload-cleanup.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const MAX_RUNS_CAP = 6;
 const SLOW_READ_MS = 1000;
 const REMOTE_IMAGE_MODES = ['auto', 'click'];
+// Preferences that open pages show and that can change without them: every page hears of these.
+const SHOWN_PREFS = ['replyLanguage', 'autoTitle', 'voice'];
 
 export async function createApp(cfg = loadConfig(), log = console) {
   const damaged = guardStateFiles(cfg.dataDir, `${cfg.dataDir}-snapshots`);
@@ -117,15 +130,26 @@ export async function createApp(cfg = loadConfig(), log = console) {
     ...cleanRawPrefs,
   };
   const events = new AppEvents();
-  const setPrefs = async (next) => { prefs = next; await writeJsonAtomic(prefsPath, prefs); };
+  const shownPrefs = () => Object.fromEntries(SHOWN_PREFS.map((k) => [k, prefs[k]]));
+  let onLanguage = () => {};
+  const setPrefs = async (next) => {
+    const [before, language] = [JSON.stringify(shownPrefs()), prefs.replyLanguage];
+    prefs = next;
+    await writeJsonAtomic(prefsPath, prefs);
+    if (JSON.stringify(shownPrefs()) !== before) events.emit('prefs', { prefs: shownPrefs() });
+    if (prefs.replyLanguage !== language) onLanguage();
+  };
 
   await prepareClis(cfg, log);
-  const rt = await createRuntimeManager({ cfg, log, catalog, getPrefs: () => prefs });
+  const agents = await new WebhookAgents(cfg.configDir, { log }).load();
+  const rt = await createRuntimeManager({ cfg, log, catalog, getPrefs: () => prefs, agents });
   const maxRuns = () => prefs.maxRuns || cfg.maxRuns;
   const linkStats = await new LinkStats(cfg.dataDir, log).load();
   const localHost = cfg.durableRuns ? new LocalRunHost(join(cfg.dataDir, 'run-host'), { timing: cfg.runLinkTiming }) : null;
   const runs = new RunManager({ cfg, store, log, catalog, localHost, stats: linkStats, uploads });
   runs.provider = rt.provider;
+  const agentCall = { maxBytes: cfg.agentAnswerBytes, transport: cfg.agentTransport };
+  Object.assign(runs.webhook, { agents, call: agentCall });
   runs.handoffExtra = (await readFile(join(cfg.configDir, 'handoff.md'), 'utf8').catch(() => '')).trim();
   const browser = cfg.browserEnabled ? new BrowserManager({ cfg, log }) : null;
   await browser?.init();
@@ -159,7 +183,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
       defaults: rt.defaultSel(rt.provider()),
       models: catalog.modelsFor().map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       defaultRuntime: idOfRuntime(rt.defaultRuntime()),
-      runtimes: rt.runtimeList().map((r) => ({
+      runtimes: rt.runtimeList().map((r) => (r.agent ? {
+        runtime: r.id, name: r.name, available: r.available,
+        note: '其他平台上的智能体：只收到任务的文字，用不了这里的文件、工具和记忆；没有模型可选；结果可能只在对方那边',
+      } : {
         runtime: r.id, name: r.name, available: r.available, defaultModel: r.defaultModel.model,
         models: r.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       })),
@@ -189,7 +216,14 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const disk = watchDisk({ dir: cfg.dataDir, notifications, log });
   store.onSaving = savingNotice(notifications);
   const quiet = new QuietWatch({ runs, notifications, log }).start();
-  const snapshots = new Snapshots({ dataDir: cfg.dataDir, keepDays: cfg.snapshotDays, linked: { uploads: uploads.root }, notifications, log }).start();
+  const checkpoints = new CheckpointStore(cfg.dataDir, { keepEntries: cfg.checkpointEntries, onChange: (conversationId) => events.emit('checkpoints', { conversationId }) });
+  const turnFiles = new TurnFiles({
+    checkpoints, log, check: (file) => hostFiles.check(file), skip: [uploads.root, cfg.dataDir, cfg.configDir], conversation: (id) => store.peek(id),
+  });
+  const snapshots = new Snapshots({
+    dataDir: cfg.dataDir, keepDays: cfg.snapshotDays, linked: { uploads: uploads.root }, notifications, log,
+    chores: [['文件快照的清理', () => checkpoints.collect((id) => store.knows(id))]],
+  }).start();
   const linkWatch = await new LinkWatch({
     dataDir: cfg.dataDir, configDir: cfg.configDir, hosts: rt.remoteHosts, notifications, log, timing: cfg.linkWatchTiming,
     probe: createLineProbe({ hosts: rt.remoteHosts }),
@@ -203,7 +237,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
   clis.schedule();
   const cliRoutes = await createCliRoutes({ cfg, log, rt, clis, catalog, runs, taskMcp, limits, events });
   const fileOps = createFileOpsRoutes({ projects, machines });
-  scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.list() });
+  // To every open page, and several times per run: only what the sidebar needs; the list asks for the rest.
+  scheduler.onChange = () => events.emit('tasks', { tasks: scheduler.tasks.map(({ id, name }) => ({ id, name })) });
   wireTaskNotices({ scheduler, browser, store, notifications });
   const versionService = new VersionService({
     dataDir: cfg.dataDir,
@@ -217,11 +252,17 @@ export async function createApp(cfg = loadConfig(), log = console) {
   if (cfg.autoCheckServices !== false) versionService.scheduleBackgroundCheck();
   const audit = new AuditLog(cfg.dataDir);
   await audit.load();
-  const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events, audit });
+  const replyLanguage = () => prefs.replyLanguage;
+  const memory = await createMemoryRoutes({ cfg, log, store, projects, ui, events, audit, language: replyLanguage });
+  onLanguage = () => {
+    log.info(`回复语言改为 ${prefs.replyLanguage}`);
+    try { memory.hub.rewriteNativeIndex(); } catch (err) { log.warn('MEMORY.md 没有更新', err.message); }
+  };
+  runs.replyLanguage = replyLanguage;
+  taskMcp.replyLanguage = { get: replyLanguage, set: (value) => setPrefs({ ...prefs, replyLanguage: value }) };
   const center = await createCenterRoutes({ cfg, log, monitor, remoteHosts: rt.remoteHosts, linkStats, linkWatch, getMemorySummary: memory.summary, events, scheduler });
   const projectConfig = new ProjectConfigStore(cfg.dataDir);
   await projectConfig.init();
-  const checkpoints = new CheckpointStore(cfg.dataDir);
   const policy = new PolicyStore(cfg.dataDir);
   await policy.load();
   const pty = new PtySessionManager({ log });
@@ -259,6 +300,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const teamFiles = await new TeamFiles({ projects, dataDir: cfg.dataDir, pinnedOf: async (id) => (await projectConfig.get(id)).pinnedFiles }).init();
   taskMcp.team = { team, projects, currentProjectIdOf: taskMcp.projects.currentProjectIdOf };
   taskMcp.conversations = {
+    cleaned: (id) => uploads.cleaned(id),
     get: store.get.bind(store),
     projectName: (id) => projects.get(id)?.name || null,
     serviceName: (conv) => {
@@ -284,17 +326,27 @@ export async function createApp(cfg = loadConfig(), log = console) {
   };
   side.claudeDir = rt.claudeDir;
   side.systemKernel = (prov) => memory.kernelPrompt(prov, null);
+  side.replyLanguage = replyLanguage;
   const cwdOf = (conv) => conv.cwd || cfg.claudeCwd;
   const terminal = new TerminalManager({ cfg, log });
   const shares = new ShareStore(cfg.dataDir);
   await shares.load();
+  const uploadCleanup = new UploadCleanup({
+    uploads, store, shares, runs, snapshots, log, onChange: (change) => events.emit('uploads', change),
+    places: () => [
+      { path: cfg.dataDir, leave: [...LEFT_OUT, 'uploads.json'] },
+      ...(cfg.nativeMemoryDir ? [{ path: cfg.nativeMemoryDir }] : []),
+      ...handoffDocs.store.localDirs(projects).map((path) => ({ path, only: '\\.md$' })),
+    ],
+  });
+  const storageRoutes = createStorageRoutes({ cleanup: uploadCleanup });
   const projectBrowsers = new ProjectBrowsers({ cfg, log, remoteHosts: rt.remoteHosts, projectConfig, tellRun: (id, patch) => noteBrowser(runs, id, patch) });
   runs.onMcp = (run, servers) => projectBrowsers.fromCli(run, servers);
   const projectBrowserRoutes = createProjectBrowserRoutes({ browsers: projectBrowsers, projects });
   const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser, projectBrowsers });
 
   const failover = new Failover({ log, rt, catalog, runs, store, audit, notifications, scheduler, getPrefs: () => prefs, setPrefs });
-  wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine, checkpoints, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
+  wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine, turnFiles, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
   const quota = await new QuotaWatch({ dataDir: cfg.dataDir, rt, notifications, log, patrol: cfg.autoCheckServices !== false }).load();
 
   const serverZone = serverTimeZone();
@@ -318,9 +370,18 @@ export async function createApp(cfg = loadConfig(), log = console) {
     };
     return optsOnly ? o : computeContextMeter(conv, o);
   };
+  // The accounts one short call can be made on (one-shot.js): translating a message, naming a chat, listening.
+  const callAccounts = {
+    catalog, resolveRuntime: rt.resolveRuntime, serviceOf: rt.serviceOf,
+    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf,
+  };
+  const titles = new ChatTitles({
+    cfg, log, store, accounts: callAccounts, choice: () => prefs.autoTitle, ready: rt.listsReady,
+    onTitled: (conv) => events.emit('conv', { action: 'upsert', conversation: conversationSummary(conv, runs) }),
+  });
   const chats = createChatRoutes({
     switchingCli: (provider) => clis.recovering === provider,
-    failover,
+    failover, titles,
     cfg, store, catalog, uploads, runs, projects, machines, remoteHosts: rt.remoteHosts, remoteSvcs: rt.remoteSvcs,
     contextProbe, limits, side, shares, runTools, linkStats, events, projectConfig, memoryMeta: memory.handoffBriefMeta,
     foldRuns: () => ui.get().sidebar.groupScheduled,
@@ -329,17 +390,18 @@ export async function createApp(cfg = loadConfig(), log = console) {
     serviceOf: rt.serviceOf, featuresOf: rt.featuresOf, defaultSel: rt.defaultSel,
     sharedSessions: rt.sharedSessions, runtimeOf: rt.runtimeOf, providerOfTask: rt.providerOfTask,
     dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf, cwdOf, geminiContextOf: geminiContext, geminiPlanOf: geminiSessionPlan, meterOf,
+    agentView: (id) => agents.view(id),
   });
-  const translateRoutes = createTranslateRoutes({
-    translator: new Translator({ cfg, log }), catalog, resolveRuntime: rt.resolveRuntime, serviceOf: rt.serviceOf,
-    dirOf: rt.dirOf, geminiDirOf: rt.geminiDirOf, codexHomeOf: rt.codexHomeOf,
-  });
+  const agentRoutes = createWebhookAgentRoutes({ agents, store, scheduler, events, log, call: agentCall });
+  const translateRoutes = createTranslateRoutes({ translator: new Translator({ cfg, log }), accounts: callAccounts });
+  const hearing = new Hearing({ cfg, log, uploads, accounts: callAccounts, runtimeList: rt.runtimeList, choice: () => prefs.voice });
+  const voiceRoutes = createVoiceRoutes({ hearing });
   const chatExtra = createChatExtraRoutes({ store, runs, projects, shares, side, events, notifications });
   const ptyRoutes = createTerminalWsRoutes({ cfg, sessions, projects, machines, pty });
   const takeover = createTakeover({ cfg, log, remoteHosts: rt.remoteHosts, machines, notifications, runs });
   taskMcp.takeover = takeover;
   const takeoverRoutes = createTakeoverRoutes({ cfg, sessions, hub: takeover });
-  const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, store, runs, cwdOf });
+  const gitRoutes = createGitRoutes({ projects, projectConfig, checkpoints, turnFiles, runs, cwdOf });
   const cookieFlags = `Path=/; HttpOnly; SameSite=Strict${cfg.cookieSecure ? '; Secure' : ''}`;
   const guard = new LoginGuard({ maxInFlight: cfg.maxLoginInFlight });
   const twoFactor = await new TwoFactor(cfg.configDir).load();
@@ -350,6 +412,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
 
   scheduler.fire = failover.attach(chats, taskMcp);
+  scheduler.reruns = new LimitRerun({
+    scheduler, store, runs, chats, limitOver: rt.limitOver, lookAgainMs: cfg.limitLookAgainMs,
+    readUsage: (id) => readUsage(rt, rt.resolveRuntime(id) || {}, { force: true }),
+  });
   if (cfg.durableRuns) {
     await recoverRuns(runs, {
       remoteOf: chats.remoteOf,
@@ -357,11 +423,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
       restoreTools: (...a) => runTools.restore(...a),
     });
   }
+  turnFiles.recover().catch((err) => log.warn('上次没有记完的文件改动处理失败', err.message));
   const running = new Set([...runs.active.values()].map((r) => r.id));
   // One that cannot be settled must not keep the service from starting.
   await scheduler.settleLeftovers((rec) => ([rec.runId, ...(rec.aliases || [])].some((id) => running.has(id)) ? null : leftoverOutcome(store.get(rec.conversationId), rec)))
     .catch((err) => log.error('任务记录收尾失败', err.message));
   scheduler.start();
+  titles.resume();
   // By now every state file has been read.
   const health = watchHealth({ lastExit: cfg.lastExit, damaged, notifications, log });
 
@@ -388,8 +456,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
     codex: rt.codex, codexService: rt.codexService, visibleCodexAccounts: rt.visibleCodexAccounts,
     activeCodexAccount: rt.activeCodexAccount, codexAccountById: rt.codexAccountById,
-    remoteSvcs: rt.remoteSvcs, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover,
-    getPrefs: () => prefs, setPrefs, prefsView: rt.prefsView, provider: rt.provider,
+    remoteSvcs: rt.remoteSvcs, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover, titles,
+    getPrefs: () => prefs, setPrefs, shownPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
     refreshClaudeAccountsLazy: rt.refreshClaudeAccountsLazy, visibleClaudeAccounts: rt.visibleClaudeAccounts,
@@ -417,12 +485,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (pub && method === 'GET') {
       const s = shares.get(pub[1]);
       if (!s) throw new HttpError(404, '分享链接不存在或已失效');
-      return sendJson(res, 200, { title: s.title, updatedAt: s.updatedAt, expiresAt: s.expiresAt || null, messages: s.messages }, { 'X-Robots-Tag': 'noindex, nofollow' });
+      return sendJson(res, 200, { title: s.title, updatedAt: s.updatedAt, expiresAt: s.expiresAt || null, messages: sharedWithMarks(s.messages, (id) => uploads.cleaned(id)) }, { 'X-Robots-Tag': 'noindex, nofollow' });
     }
     const pubMedia = path.match(/^\/api\/share\/([^/]+)\/media\/([^/]+)$/);
     if (pubMedia && (method === 'GET' || method === 'HEAD')) {
       const [, shareTok, uploadId] = pubMedia;
       if (!ID_RE.test(uploadId) || !shares.allowsMedia(shareTok, uploadId)) throw new HttpError(404, '文件不存在或分享已失效');
+      if (uploads.cleaned(uploadId)) throw new HttpError(410, '文件已清理');
       const u = uploads.get(uploadId);
       const st = u ? await stat(u.path).catch(() => null) : null;
       if (!u || !st?.isFile()) throw new HttpError(404, '文件已丢失');
@@ -442,6 +511,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (ECOSYSTEM_PATH.test(path)) return ecosystemRoutes.api(req, res, url, method);
     if (SNIPPETS_PATH.test(path)) return snippets.api(req, res, url, method);
     if (HANDOFF_DOC_PATH.test(path)) return handoffDocs.api(req, res, url, method);
+    if (STORAGE_PATH.test(path)) return storageRoutes.api(req, res, url, method);
     if (CLI_PATH.test(path)) return cliRoutes.api(req, res, url, method);
     if (PTY_PATH.test(path)) return ptyRoutes.api(req, res, url, method);
     if (TAKEOVER_PATH.test(path)) return takeoverRoutes.api(req, res, url, method);
@@ -455,7 +525,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const modelsPayload = () => ({
       ...catalog.publicList(), prefs: rt.prefsView(), runtimes: rt.runtimeList(), defaultRuntime: idOfRuntime(rt.defaultRuntime()),
       uiConfig: ui.get(), uiMeta: ui.meta(), lifecycle: ui.lifecycle(), version: versionService.summary(),
-      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false, geminiLogin: rt.geminiLogin.supported(), codexLogin: rt.codexLogin.supported() },
+      serverFeatures: { browser: Boolean(cfg.browserEnabled), planner: Boolean(center.planner?.enabled), monitor: cfg.monitorEnabled !== false, geminiLogin: rt.geminiLogin.supported(), codexLogin: rt.codexLogin.supported(), hearing: hearing.ready() },
     });
     if (path === '/api/models' && method === 'GET') {
       if (cfg.remoteProbe !== false) rt.remoteSvcs.refreshStale();
@@ -472,6 +542,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     }
     if (path === '/api/prefs' && method === 'PUT') return accounts.updatePrefs(req, res);
     if (TRANSLATE_PATH.test(path)) return translateRoutes.api(req, res, path, method);
+    if (VOICE_PATH.test(path)) return voiceRoutes.api(req, res, path, method);
     if (UI_API_PATH.test(path)) return accounts.uiApi(req, res, path, method);
     if (NOTIFY_PATH.test(path)) return notifyRoutes.api(req, res, url, method);
     if (MEMORY_API_PATH.test(path)) return memory.ownerApi(req, res, url, method);
@@ -483,6 +554,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/claude-accounts' && method === 'GET') return accounts.claudeAccountsApi(res);
     if (path.startsWith('/api/gemini-accounts') && await geminiAccountRoutes(req, res, path, method)) return;
     if (path.startsWith('/api/codex-accounts') && await codexAccountRoutes(req, res, path, method)) return;
+    if (AGENTS_PATH.test(path)) return agentRoutes.api(req, res, path, method);
     if (path === '/api/account' && method === 'GET') return accounts.accountApi(res, url);
     if (path === '/api/account/reset-credit' && method === 'POST') return accounts.resetCredit(req, res);
     if (path === '/api/commands' && method === 'GET') return accounts.commandsApi(res, url);
@@ -525,7 +597,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (cpm && ID_RE.test(cpm[1])) {
       const conv = store.get(cpm[1]);
       if (!conv) throw new HttpError(404, '对话不存在');
-      return gitRoutes.handleCheckpoints(req, res, method, conv, cpm[2], cpm[3]);
+      return gitRoutes.handleCheckpoints(req, res, method, conv, cpm[2], cpm[3], url.searchParams.get('path'));
     }
     const m = path.match(/^\/api\/conversations\/([^/]+)(?:\/(messages|commands|followups|regenerate|stop|steer|events|approvals|share|status|btw|fork|search|read)(?:\/([^/]+))?)?$/);
     if (!m || !ID_RE.test(m[1])) throw new HttpError(404, '接口不存在');
@@ -586,15 +658,16 @@ export async function createApp(cfg = loadConfig(), log = console) {
   });
   server.requestTimeout = 60000;
   rt.remoteHosts.tunnelPort = () => server.address()?.port || cfg.port; // where remote runs' tunnels lead
+  const linkDoor = createLinkDoor({ configDir: cfg.configDir, port: cfg.sshPort, log });
   server.on('upgrade', (req, socket, head) => {
-    if (ptyRoutes.handleUpgrade(req, socket) || takeoverRoutes.handleUpgrade(req, socket)) return;
+    if (linkDoor.handleUpgrade(req, socket, head) || ptyRoutes.handleUpgrade(req, socket) || takeoverRoutes.handleUpgrade(req, socket)) return;
     panels.onUpgrade(req, socket, head);
   });
 
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
     remoteImages, hostFiles, machines, monitor, linkWatch, side, browser, runs, store, memory, versionService, notifications, clis,
-    pty, projectConfig, checkpoints, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota,
+    pty, projectConfig, checkpoints, turnFiles, snapshots, uploadCleanup, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -617,9 +690,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
       takeover.close();
       projectBrowsers.close();
       side.shutdown();
+      titles.stop();
+      hearing.stop();
+      agentRoutes.stop();
       server.close();
       await Promise.all([rt.geminiLogin.stop(), rt.codexLogin.stop()]);
       await runs.shutdown();
+      await turnFiles.flush();
       server.closeAllConnections();
       await Promise.all([store.flushAll(), linkStats.save(), linkWatch.close(), checkpoints.flush(), usageLedger.flush()]);
       clearInterval(browser?.idleTimer);

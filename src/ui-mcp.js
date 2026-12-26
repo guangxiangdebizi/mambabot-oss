@@ -34,7 +34,7 @@ export const UI_TOOLS = [
       additionalProperties: false,
       properties: {
         surface: { type: 'string', enum: ['both', ...SURFACE_IDS], description: '默认生效端型：both=桌面与手机同时改，desktop=仅键鼠宽屏，touch=仅手机/触屏。单条 op 可覆写。' },
-        reason: { type: 'string', description: '简短中文说明（<=60字），直接展示在网页撤销 Toast 与历史记录中。' },
+        reason: { type: 'string', description: '简短说明（<=60字，用你回复所有者的语言），直接展示在网页撤销 Toast 与历史记录中。' },
         expectedRev: { type: 'integer', description: '可选乐观锁版本号（来自 get_ui_config.rev）。' },
         dryRun: { type: 'boolean', description: 'true 时仅校验与预览 diff/warnings，不落盘不推送。' },
         autoEnableModule: { type: 'boolean', description: '默认 true：将已关闭模块的控件放入槽位时自动开启对应 modules.*。' },
@@ -87,7 +87,7 @@ export const UI_TOOLS = [
       properties: {
         preset: { type: 'string', enum: UI_PRESET_IDS, description: '一键应用预设：simple 极简对话 / standard 标准 / pro 专业极客' },
         density: { type: 'string', enum: DENSITIES, description: '界面密度：compact / comfortable / spacious' },
-        reason: { type: 'string', description: '可选：简短中文改动说明（展示在网页提示与撤销历史中）' },
+        reason: { type: 'string', description: '可选：简短改动说明（用你回复所有者的语言，展示在网页提示与撤销历史中）' },
         expectedRev: { type: 'integer', description: '可选乐观锁版本号' },
         dryRun: { type: 'boolean', description: 'true 时仅预览不落盘' },
         topbar: {

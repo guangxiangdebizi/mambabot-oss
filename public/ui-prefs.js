@@ -300,6 +300,12 @@ export async function resetGuidance() {
 
 /* ---------------- live SSE sync (/api/events) ---------------- */
 
+/** `fn` once a preference that pages show has changed, here or elsewhere (another page, the AI). Returns the way to stop. */
+export function onPrefs(fn) {
+  window.addEventListener('mambabot:prefs', fn);
+  return () => window.removeEventListener('mambabot:prefs', fn);
+}
+
 export function startAppEvents() {
   stopAppEvents();
   if (!hooks.isAuthed?.()) return;
@@ -327,6 +333,10 @@ export function startAppEvents() {
       daily: on((p) => { if (p) hooks.onDailyEvent?.(p); }),
       models: on((p) => { if (p) hooks.onModelsEvent?.(p); }),
       projects: on((p) => { if (p) hooks.onProjectsEvent?.(p); }),
+      // model-picker.js, which holds them, listens first; then what shows them (onPrefs).
+      prefs: on((p) => { if (p?.prefs) window.dispatchEvent(new CustomEvent('mambabot:prefs', { detail: p.prefs })); }),
+      checkpoints: on((p) => { if (p) hooks.onCheckpointsEvent?.(p); }),
+      uploads: on((p) => { if (p) hooks.onUploadsEvent?.(p); }),
     },
     wanted: () => hooks.isAuthed?.(),
   });

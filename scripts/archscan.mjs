@@ -45,10 +45,13 @@ const HTTP_LAYER = new Set([
   'src/routes-security.js',
   'src/routes-snippets.js',
   'src/routes-steer.js',
+  'src/routes-storage.js',
   'src/routes-takeover.js',
   'src/routes-team.js',
   'src/routes-terminal-ws.js',
   'src/routes-translate.js',
+  'src/routes-voice.js',
+  'src/routes-webhook-agents.js',
 ]);
 
 function stripComments(code) {

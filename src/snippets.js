@@ -134,7 +134,7 @@ export const SNIPPET_TOOLS = [
       required: ['name', 'text'],
       additionalProperties: false,
       properties: {
-        name: { type: 'string', description: `简短的中文名字（最多 ${SNIPPET_NAME_MAX} 字），所有者输入 /p 加名字来查找` },
+        name: { type: 'string', description: `简短的名字，用你回复所有者的语言（最多 ${SNIPPET_NAME_MAX} 字），所有者输入 /p 加名字来查找` },
         text: { type: 'string', description: `模板原文（最多 ${SNIPPET_TEXT_MAX} 字）` },
       },
     },

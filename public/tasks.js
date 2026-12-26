@@ -1,10 +1,12 @@
-// Scheduled tasks sheet (#tasks-dialog): scannable L2 list with inline switch + L3 detail & form drilldown.
+// Scheduled tasks sheet (#tasks-dialog): what it knows of the tasks, and the way from the list
+// (task-list.js) to a task's detail and form (task-form.js) and back.
 import { hookPanel, manualInputs } from './task-workflow.js';
-import { icon } from './icons.js';
 import { el } from './dom.js';
-import { createDrillStack, drillGroup, drillRow } from './drilldown.js';
-import { STATUS_TEXT, buildTaskDetail, buildTaskForm, whenInZone } from './task-form.js';
-import { ALL_TASKS, scopeName, scopeSelect, zoneLabel } from './task-scope.js';
+import { createDrillStack } from './drilldown.js';
+import { NO_FILTER } from './task-filter.js';
+import { buildTaskDetail, buildTaskForm, whenInZone } from './task-form.js';
+import { createTaskList } from './task-list.js';
+import { ALL_TASKS } from './task-scope.js';
 
 export { whenInZone };
 
@@ -12,8 +14,10 @@ const $ = (id) => document.getElementById(id);
 
 let h = null;
 let stack = null;
-const tasks = { list: [], timezone: '', error: '', poll: null, loaded: false };
-let scope = ALL_TASKS;
+const tasks = { list: [], rev: '', timezone: '', error: '', poll: null, loaded: false }; // rev: of what was read last
+const filter = { ...NO_FILTER }; // of the list, while a task's detail is open too
+let list = null;
+let detail = null; // { is, runs } of the task that is open
 let generation = 0;
 const taskHooks = () => ({ ...h, tasks: () => tasks.list, projects: () => tasks.projects || h.projects?.() || [] });
 
@@ -27,6 +31,7 @@ export function initTasks(hooks) {
     backBtn: $('tasks-back'),
     dialog: dlg,
   });
+  dlg.addEventListener('cancel', (e) => { if (list?.escaped()) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   dlg.addEventListener('close', () => {
     generation++;
     stopTasksPoll();
@@ -46,7 +51,7 @@ export function onTasksEvent() {
 export function openTasks({ projectId, todo, taskId } = {}) {
   const dlg = $('tasks-dialog');
   if (!dlg) return;
-  scope = projectId === undefined ? h.currentProject?.()?.id || ALL_TASKS : projectId || '';
+  Object.assign(filter, NO_FILTER, { scope: projectId === undefined ? h.currentProject?.()?.id || ALL_TASKS : projectId || '' });
   tasks.loaded = false;
   tasks.error = '';
   tasks.pending = todo || taskId ? { todo, taskId } : null;
@@ -57,14 +62,26 @@ export function openTasks({ projectId, todo, taskId } = {}) {
   tasks.poll = setInterval(() => { if (stack?.depth() <= 1) loadTasks(); }, 15000);
 }
 
+const aboutTask = (id) => JSON.stringify(tasks.list.filter((t) => t.id === id || t.afterTaskId === id));
+
+/** Shows what was read last, leaving alone what still says the same. */
+function redraw() {
+  const { id = '' } = stack?.top() || {};
+  if (stack?.depth() <= 1) list?.paint();
+  else if (id.startsWith('task:') && detail?.is !== aboutTask(id.slice(5))) stack.rerender();
+}
+
 async function loadTasks() {
   const seq = ++generation;
   try {
-    const data = await h.api('/api/tasks');
+    const data = await h.api(`/api/tasks${tasks.rev ? `?rev=${tasks.rev}` : ''}`);
     if (seq !== generation) return;
-    tasks.list = data.tasks;
-    tasks.projects = data.projects;
-    tasks.timezone = data.timezone;
+    if (!data.unchanged) {
+      tasks.list = data.tasks;
+      tasks.projects = data.projects;
+      tasks.timezone = data.timezone;
+      tasks.rev = data.rev;
+    }
     tasks.error = '';
     tasks.loaded = true;
   } catch (err) {
@@ -72,7 +89,7 @@ async function loadTasks() {
     tasks.error = err.message;
   }
   if (!$('tasks-dialog')?.open || !stack) return;
-  if (stack.depth() <= 1 || stack.top()?.id.startsWith('task:')) stack.rerender();
+  redraw();
   if (tasks.pending && tasks.loaded && stack.depth() === 1) {
     const { todo, taskId } = tasks.pending;
     tasks.pending = null;
@@ -84,26 +101,32 @@ async function loadTasks() {
 async function taskAction(fn, okText, popAfter = false) {
   try {
     const data = await fn();
-    if (data?.tasks) tasks.list = data.tasks;
+    if (data?.tasks) {
+      tasks.list = data.tasks;
+      generation += 1; // a list still on its way was read before this change
+    }
     if (okText) h.toast(okText);
     if (popAfter) stack?.pop();
-    else stack?.rerender();
+    else redraw();
   } catch (err) {
     if (err.status !== 401) h.toast(err.message);
   }
 }
 
 function openTaskDetail(taskId) {
+  detail = { is: '', runs: null };
   stack?.push({
     id: `task:${taskId}`,
     title: '任务详情',
     backLabel: '定时任务',
     render: () => {
       const t = tasks.list.find((x) => x.id === taskId);
+      detail.is = aboutTask(taskId);
       if (!t) return el('p', 'sheet-muted', '这条定时任务已不存在。');
       return buildTaskDetail(t, {
         h: taskHooks(),
         timezone: tasks.timezone,
+        known: detail,
         onCloseDialog: () => $('tasks-dialog'),
         onEdit: (item) => openTaskForm(item),
         onHook: () => stack.push({ id: 'task-hook', title: 'n8n / Webhook', render: () => hookPanel(t, h, loadTasks) }),
@@ -118,6 +141,7 @@ function openTaskDetail(taskId) {
           }) });
         },
         onToggle: (item) => taskAction(() => h.api(`/api/tasks/${item.id}`, { method: 'PATCH', body: { enabled: !item.enabled } }), item.enabled ? '已停用' : '已启用'),
+        onSkipRerun: (item) => taskAction(() => h.api(`/api/tasks/${item.id}`, { method: 'PATCH', body: { rerun: null } }), '这次不再跑了'),
         onDelete: async (item) => {
           if (!(await h.confirm('删除定时任务？', `将删除“${item.name}”，之后不会再运行。已产生的对话会保留。`))) return;
           taskAction(() => h.api(`/api/tasks/${item.id}`, { method: 'DELETE' }), '已删除', true);
@@ -134,14 +158,15 @@ function openTaskForm(editing = null, todo = null) {
     backLabel: editing ? '任务详情' : '定时任务',
     render: () => buildTaskForm(editing, {
       h: taskHooks(), todo,
-      defaultProject: scope === ALL_TASKS ? null : scope || null,
+      defaultProject: filter.scope === ALL_TASKS ? null : filter.scope || null,
       timezone: tasks.timezone,
       onCancel: () => stack?.pop(),
       onSaved: (data) => {
         if (data?.tasks) tasks.list = data.tasks;
         if (data?.projects) tasks.projects = data.projects;
         const saved = editing ? tasks.list.find((t) => t.id === editing.id) : data?.task;
-        if (saved && scope !== ALL_TASKS) scope = saved.projectId || '';
+        if (saved && filter.scope !== ALL_TASKS) filter.scope = saved.projectId || '';
+        if (!editing) Object.assign(filter, { query: '', status: 'all' }); // the new one is to be seen
         stack?.pop();
       },
     }),
@@ -153,69 +178,17 @@ function rootFrame() {
     id: 'tasks-root',
     title: '定时任务',
     render: () => {
-      const wrap = el('div', 'dd-view');
-      const bar = el('div', 'tasks-bar');
-      bar.append(el('span', 'sheet-muted', `服务器时间 · ${zoneLabel(tasks.timezone)}`));
-      const addBtn = el('button', 'btn btn-primary btn-sm');
-      addBtn.type = 'button';
-      addBtn.disabled = !tasks.loaded;
-      addBtn.append(icon('plus', 15), el('span', '', '新建任务'));
-      addBtn.addEventListener('click', () => openTaskForm(null));
-      bar.append(addBtn);
-      wrap.append(bar);
-
-      if (tasks.error) wrap.append(el('p', 'sheet-error', tasks.error));
-      if (!tasks.loaded) {
-        if (!tasks.error) wrap.append(el('p', 'sheet-muted', '正在读取…'));
-        return wrap;
-      }
-      const projects = taskHooks().projects();
-      const picker = scopeSelect(projects, scope, { filter: true });
-      picker.id = 'task-scope';
-      picker.addEventListener('change', () => {
-        scope = picker.value;
-        stack.rerender();
-        $('task-scope')?.focus({ preventScroll: true });
+      list = createTaskList({
+        box: $('tasks-body'), filter,
+        data: () => ({ ...tasks, projects: taskHooks().projects() }),
+        on: {
+          create: () => openTaskForm(null),
+          open: (t) => openTaskDetail(t.id),
+          toggle: (t) => taskAction(() => h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body: { enabled: !t.enabled } }), t.enabled ? '已停用' : '已启用'),
+        },
       });
-      wrap.append(picker);
-      const visible = tasks.list.filter((t) => scope === ALL_TASKS || (t.projectId || '') === scope);
-      if (!visible.length) {
-        const empty = el('div', 'tasks-empty');
-        empty.append(el('p', 'sheet-h', '还没有定时任务'), el('p', 'sheet-muted', '点上面的「新建任务」，或直接对助理说“每天早上 9 点帮我……”。'));
-        wrap.append(empty);
-        return wrap;
-      }
-
-      const rows = visible.map((t) => {
-        const sw = el('button', 'switch');
-        sw.type = 'button';
-        sw.setAttribute('role', 'switch');
-        sw.setAttribute('aria-checked', String(t.enabled));
-        sw.setAttribute('aria-label', `${t.enabled ? '停用' : '启用'}「${t.name}」`);
-        sw.addEventListener('click', (e) => {
-          e.stopPropagation();
-          taskAction(() => h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body: { enabled: !t.enabled } }), t.enabled ? '已停用' : '已启用');
-        });
-
-        const subBits = [scopeName(t.projectId, projects), t.scheduleKind === 'once' ? '单次' : t.scheduleText];
-        if (t.enabled && t.nextRunAt) subBits.push(`下次 ${whenInZone(t.nextRunAt, tasks.timezone)}`);
-        else if (!t.enabled) subBits.push('已停用');
-        if (t.lastRunAt) subBits.push(`上次${STATUS_TEXT[t.lastStatus || 'done'] || t.lastStatus}`);
-
-        const isErr = ['failed', 'error', 'timeout'].includes(t.lastStatus);
-        return drillRow({
-          iconName: 'clock',
-          title: t.name,
-          subtitle: subBits.join(' · '),
-          badge: isErr ? '异常' : '',
-          badgeTone: isErr ? 'danger' : '',
-          trailing: sw,
-          onClick: () => openTaskDetail(t.id),
-        });
-      });
-
-      wrap.append(drillGroup(`共 ${visible.length} 个任务`, rows));
-      return wrap;
+      list.paint({ stay: false });
+      return list.node;
     },
   };
 }

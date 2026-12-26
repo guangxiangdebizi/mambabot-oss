@@ -5,7 +5,7 @@ import {
 } from './browser.js';
 import { startTakeover, stopTakeover } from './takeover.js';
 import {
-  closeFiles, initFiles, openFiles, openPath, openRemote, openSource, openUpload, refreshFilesSoon, setFilesRoot,
+  closeFiles, initFiles, openFiles, openPath, openRemote, openSource, openUpload, refreshFilesSoon, resumeFileEdit, setFilesRoot,
 } from './files.js';
 import {
   findMachine, folderPicker, initMachines, loadMachines, machines, onMachinesChange,
@@ -44,7 +44,7 @@ import { Drafts, joinTexts, serializeReady } from './drafts.js';
 import { createDraftTabs } from './draft-tabs.js';
 import { adoptChat, initTranslate, openTranslateSettings, resetChat, syncTranslate, translateSummary, translated, translating, wantsTranslation } from './translate.js';
 import { ownText } from './translate-view.js';
-import { stopVoice } from './voice.js';
+import { adoptVoice, initVoice, stopVoice } from './voice.js';
 import { createUserMessage } from './user-message.js';
 import { initChatLinks } from './chat-link.js';
 import { el, iconButton } from './dom.js';
@@ -61,11 +61,14 @@ import { initSettings } from './settings.js';
 import { initSidebarFooter, renderAccountTrigger } from './sidebar-footer.js';
 import { setVersionState } from './version.js';
 import {
-  EFFORT_LABEL, applyModels, bindModelPickerEvents, currentRuntime, currentSel, effortText, findModel,
-  handleFastCommand, initModelPicker, loadModels, machineOf, modelByResolved, modelsOf, renderModelPop,
-  readableModelId, resolveTierFor, runtimeIdOf, runtimeInfo, runtimeShort, setRuntime, setSelection, toggleFastMode,
+  bindModelPickerEvents, currentRuntime, currentSel, handleFastCommand, initModelPicker, loadModels, machineOf,
+  modelBadge, modelsOf, renderModelPop, runtimeIdOf, runtimeInfo, setRuntime, setSelection, toggleFastMode,
   updateModelChrome, updatePermChip,
 } from './model-picker.js';
+import { isAgentId } from './runtime-id.js';
+import { ENDS, GONE, askAgentSend } from './agent-reply.js';
+import { openAgents } from './agents-settings.js';
+import { createReplyStatus } from './reply-status.js';
 import { dayKey, dayLabel } from './time.js';
 import {
   createSteerController, followupView, replyTime, runtimeDisplayName, syncStopButton,
@@ -93,7 +96,9 @@ import { onDailyEvent } from './daily.js';
 import { initProjectSettings, openProjectSettings } from './project-settings.js';
 import { carryNote } from './carry-note.js';
 import { noteBrowserUse, replyBrowser, syncProjectBrowser } from './project-browser.js';
-import { initGitPanel, openGitPanel } from './git-panel.js';
+import { attachmentView, cleanedFile, createFileWatch, shownFile } from './attachment-view.js';
+import { initGitPanel, onCheckpointsEvent, openGitPanel } from './git-panel.js';
+import { onStorageEvent } from './storage.js';
 import { buildEmptyHandoffNode, handleHandoffCommand, initHandoffDoc, openHandoffDialog } from './handoff-doc.js';
 
 const conversationReads = new LatestRequest();
@@ -188,7 +193,7 @@ function hideBanner() { ui.banner.hidden = true; }
 
 /* ================= connection ================= */
 
-const deliver = createOutbox(api);
+const deliver = createOutbox(api, { ask: askAgentSend });
 const LOST_TEXT = '网络断开，正在自动重连…正在进行的回复不受影响。';
 function startLive() {
   initLive({
@@ -276,6 +281,7 @@ async function showApp() {
   if (id) await openConversation(id);
   else startDraft();
   finishSends();
+  resumeFileEdit();
 }
 
 /* ================= models (delegated to model-picker.js) ================= */
@@ -683,7 +689,7 @@ function applyEvent(ev) {
     if (!msg.parts[ev.index]) msg.parts[ev.index] = { type: 'text', text: '' };
     msg.parts[ev.index].text += ev.delta;
   } else if (ev.type === 'meta') {
-    for (const key of ['modelUsed', 'usage', 'browser']) if (ev[key]) msg[key] = ev[key];
+    for (const key of ['modelUsed', 'usage', 'browser', 'delivery']) if (ev[key]) msg[key] = ev[key];
     if (ev.contextMeter !== undefined) {
       if (state.conv) state.conv.contextMeter = ev.contextMeter;
       setContextMeter(ev.contextMeter);
@@ -699,6 +705,7 @@ function applyEvent(ev) {
     if (ev.status === 'done') { announce('回复完成'); notify(`“${title}”回复完成`); }
     else if (ev.status === 'error') { announce('回复出错'); notify(`“${title}”回复出错`); }
     else if (ev.status === 'stopped') announce('已停止');
+    else if (ENDS[ev.status]) { announce(ENDS[ev.status][0]); notify(`“${title}”${ENDS[ev.status][0]}`); }
   } else if (ev.type === 'end') {
     closeStream();
     refreshFilesSoon();
@@ -779,12 +786,18 @@ function updateChrome() {
   if (!blocked && isAttachmentBlock(ui.composerError.textContent)) setError(ui.composerError, '');
   const hasContent = Boolean(ui.input.value.trim() || state.attachments.some((a) => a.status === 'ready'));
   const rt = runtimeInfo(currentRuntime());
-  const who = runtimeDisplayName(rt);
+  // What is typed while a reply runs joins that one, whatever the chat was moved to meanwhile.
+  const joins = live ? runtimeIdOf(runMessage()?.requested) : null;
+  const waits = isAgentId(joins); // takes nothing more until it has answered
+  const who = runtimeDisplayName(runtimeInfo(joins) || rt);
+  const outside = isAgentId(currentRuntime()); // an agent on another platform
+  const gone = outside && !rt && state.runtimes.length > 0;
+  if (gone !== (ui.composerError.textContent === GONE)) setError(ui.composerError, gone ? GONE : '');
   const canBtw = rt?.features?.btw !== false;
   if (!canBtw && state.askMode === 'ask') state.askMode = 'add';
   const asking = live && canBtw && state.askMode === 'ask';
   const queuedCount = (runMessage()?.queued || []).filter((q) => !q.sending).length;
-  const steerMode = live && !asking && (queuedCount > 0 || hasContent);
+  const steerMode = live && !waits && !asking && (queuedCount > 0 || hasContent);
   const showStop = live && (!hasContent || !asking);
   ui.stop.hidden = !showStop;
   ui.send.hidden = live && !hasContent;
@@ -794,37 +807,41 @@ function updateChrome() {
   const stage = lc?.effectiveStage || 'onboarding';
   const project = currentProject();
   const hasChat = Boolean(state.conv && visiblePath().length > 0);
-  const liveSteer = Boolean(rt?.features?.liveSteer);
+  const liveSteer = Boolean((runtimeInfo(joins) || rt)?.features?.liveSteer);
   if (!live) {
-    if (stage === 'onboarding') {
+    if (outside) {
+      ui.input.placeholder = gone ? '先换一个服务' : `发给「${who}」，只发这段文字`;
+    } else if (stage === 'onboarding') {
       ui.input.placeholder = coarse.matches ? '输入消息，或点 + 传文件与用指令' : '问点什么，支持粘贴图片、拖入文件或输入 / 指令';
     } else if (project && !hasChat) {
       ui.input.placeholder = `在「${project.name}」中发消息…`;
     } else {
       ui.input.placeholder = hasChat ? '继续对话…' : '有什么想聊的？';
     }
+  } else if (waits) {
+    ui.input.placeholder = '等它回应后再发下一条';
   } else if (stage === 'onboarding') {
     ui.input.placeholder = asking ? '旁路提问，不打断当前任务' : (liveSteer ? `发送后将追加到 ${who} 的下一步` : `排队补充给 ${who}（快进键立即打断）`);
   } else {
     ui.input.placeholder = asking ? '旁路提问…' : (liveSteer ? '追加到下一步…' : '继续补充…');
   }
   if (ui.composerHint) {
-    const steerHint = live && !asking && hasContent && lc?.effective?.showSteerHint;
+    const steerHint = live && !waits && !asking && hasContent && lc?.effective?.showSteerHint;
     if (steerHint) {
       ui.composerHint.textContent = liveSteer ? 'Enter 追加到下一步 · ⌘/Ctrl + Enter 立即打断' : 'Enter 排队补充 · ⌘/Ctrl + Enter 立即打断';
       ui.composerHint.dataset.mode = 'steer';
     } else {
-      ui.composerHint.textContent = 'Enter 发送 · Shift + Enter 换行 · / 调出指令';
+      ui.composerHint.textContent = waits ? '等它回应后再发下一条' : 'Enter 发送 · Shift + Enter 换行 · / 调出指令';
       delete ui.composerHint.dataset.mode;
     }
   }
-  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live ? (liveSteer ? '追加到当前任务的下一步' : '排队补充到当前任务') : '发送'));
+  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live && !waits ? (liveSteer ? '追加到当前任务的下一步' : '排队补充到当前任务') : '发送'));
   const stopping = runMessage()?.status === 'stopping';
   syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, blocked, queuedCount });
   syncTranslate();
-  ui.send.disabled = state.sending || translating() || state.loading || Boolean(conv?.failed) || Boolean(blocked)
+  ui.send.disabled = state.sending || waits || translating() || state.loading || Boolean(conv?.failed) || Boolean(blocked)
     || !hasContent || !modelsOf().length;
-  ui.send.title = blocked || (asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
+  ui.send.title = blocked || (waits ? '等它回应后再发下一条' : asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   ui.projChip.hidden = !project;
   ui.projChipName.textContent = project?.name || '';
@@ -834,7 +851,7 @@ function updateChrome() {
     : `项目目录：${project.dir}（点击浏览文件）`) : '';
   const { machineId, path: root, machine: label = '远程机器', display } = project?.remote || {};
   const pr = machineId ? { machineId, root, label: label || '远程机器', display } : null;
-  syncProjectBrowser(project, state.conv, currentRuntime());
+  syncProjectBrowser(outside ? null : project, state.conv, currentRuntime());
   setFilesRoot(project ? project.id : 'default', project?.name || '', pr);
   setTerminalRoot(project ? project.id : 'default', project?.name || '');
   scheduleSlotsRender();
@@ -1093,36 +1110,6 @@ function fillMessage(node, msg) {
 const sentText = (msg) => msg.parts.filter((p) => p.type === 'text').map((p) => p.text || '').join('\n\n');
 const textOf = (msg) => ownText(msg, sentText(msg)); // as written; differs when it was sent translated
 
-function formatSize(n) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function attachmentView(a) {
-  if (a.image) {
-    const link = el('a');
-    link.href = `/api/uploads/${a.id}`;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.dataset.view = a.name;
-    const img = el('img');
-    img.src = `/api/uploads/${a.id}`;
-    img.alt = a.name;
-    img.loading = 'lazy';
-    link.append(img);
-    return link;
-  }
-  const chip = el('a', 'file-chip');
-  chip.href = `/api/uploads/${a.id}`;
-  // Opens in the reader (PDF, Word, Excel, PPT, media…); the reader has the download button.
-  chip.dataset.upload = a.id;
-  chip.dataset.name = a.name;
-  chip.title = `在网页中打开 ${a.name}`;
-  chip.append(icon('file', 18), el('span', 'file-chip-name', a.name), el('span', 'file-chip-size', formatSize(a.size)));
-  return chip;
-}
-
 /* ---------- images in replies ---------- */
 
 // Web images the owner tapped to load (when 外链图片 is set to 点击后显示).
@@ -1137,7 +1124,7 @@ const imageNodes = new Map();
  */
 function imageTarget(srcText, { media = null, resolveLocal }) {
   const src = String(srcText || '').trim();
-  if (media?.[src]) return { url: `/api/uploads/${encodeURIComponent(media[src].id)}` };
+  if (media?.[src]) return media[src].cleaned ? { gone: media[src] } : { url: `/api/uploads/${encodeURIComponent(media[src].id)}` };
   if (isDataImage(src)) return { url: src.replace(/\s+/g, '') };
   if (/^https?:\/\//i.test(src)) {
     const url = remoteImageUrl(src);
@@ -1156,6 +1143,7 @@ function replyMarkdownOptions(msg) {
   return {
     image(tok, block) {
       const t = imageTarget(tok.src, { media: msg.media, resolveLocal: chatFileUrl });
+      if (t.gone) return cleanedFile(t.gone);
       const key = `${block ? 'b' : 'i'}|${t.url}|${t.deferred ? 1 : 0}`;
       const hit = cache.get(key);
       if (hit && !used.has(key)) { used.add(key); return hit.replacement || hit; }
@@ -1180,14 +1168,6 @@ function readerImage(tok, block, src) {
   return mdImage({ ...t, alt: tok.alt, title: tok.title, block, src: tok.src });
 }
 
-/** A file Claude showed with assistant-media show_file. */
-function shownFile(part) {
-  const fig = el('figure', `shown-file${part.attachment?.image ? ' image' : ''}`);
-  fig.append(attachmentView(part.attachment));
-  if (part.caption) fig.append(el('figcaption', '', part.caption));
-  return fig;
-}
-
 function branchNav(msg) {
   const sibs = childrenOf(msg.parentId);
   if (sibs.length < 2) return null;
@@ -1209,26 +1189,6 @@ function branchNav(msg) {
   label.setAttribute('aria-label', `第 ${i + 1} 个版本，共 ${sibs.length} 个`);
   nav.append(prev, label, next);
   return nav;
-}
-
-function modelBadge(msg) {
-  const used = msg.modelUsed;
-  const reqRt = msg.requested ? runtimeIdOf(msg.requested) : currentRuntime();
-  const want = msg.requested?.model ? findModel(msg.requested.model, reqRt) : null;
-  const usedInfo = used ? modelByResolved(used) : null;
-  const name = usedInfo?.displayName || readableModelId(used) || (want ? (want.value === 'default' ? '默认模型' : want.displayName) : '');
-  if (!name) return null;
-  const effVal = msg.requested?.effort || want?.inferredEffort || usedInfo?.inferredEffort || '';
-  const effort = effVal ? ` · ${EFFORT_LABEL[effVal] || effVal}` : '';
-  const tierVal = msg.requested?.serviceTier ? (resolveTierFor(want, msg.requested.serviceTier)?.name || msg.requested.serviceTier) : '';
-  const tier = tierVal ? ` · ⚡ ${tierVal}` : '';
-  const stripEff = (s) => String(s || '').replace(/-(low|medium|high|xhigh|max)$/, '');
-  const sameGemini = (msg.provider === 'gemini' || msg.requested?.provider === 'gemini')
-    && want && (want.value.includes('orchestrator') || stripEff(want.resolvedModel) === stripEff(used));
-  const mismatch = Boolean(used && want && want.resolvedModel !== used && !sameGemini);
-  const b = el('span', `model-badge${mismatch ? ' mismatch' : ''}`, `${name}${effort}${tier}${mismatch ? '（与所选不同）' : ''}`);
-  b.title = used ? `运行时报告的模型：${used}` : '等待运行时确认模型';
-  return b;
 }
 
 const fmtTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n ?? '—'));
@@ -1535,54 +1495,18 @@ function renderApproval(part, msg) {
   return box;
 }
 
-function renderStatus(msg) {
-  const p = el('div', `msg-status status-${msg.status}`);
-  const waiting = msg.parts.some((x) => x.type === 'approval' && x.state === 'pending');
-  switch (msg.status) {
-    case 'running':
-      if (msg.link) { p.append(thinkingDots(), el('span', '', msg.link.starting ? ` 「${linkName(msg)}」刚断开，正在等它连回来，连上就开始` : ` 和「${linkName(msg)}」的连接断了，正在重连。回复在那边继续进行`)); break; }
-      if (waiting) { p.textContent = '等待你的授权…'; break; }
-      if (browserSnapshot().help?.convId === state.conv?.id) { p.textContent = '等待你在浏览器中操作…'; break; }
-      if (msg.background) { p.textContent = `等待 ${msg.background} 个后台任务 · 可以继续发消息`; break; }
-      if (msg.parts.some((x) => x.type !== 'carry')) return null;
-      p.append(thinkingDots(), el('span', 'sr-only', '正在思考'));
-      break;
-    case 'stopping': p.textContent = '正在停止…'; break;
-    case 'switching': p.textContent = '正在换用 AI 服务…'; break;
-    case 'transferred': p.textContent = '已换用其他 AI 服务继续'; break;
-    case 'stopped': p.textContent = '已停止生成'; break;
-    case 'error': {
-      p.setAttribute('role', 'alert');
-      p.append(el('span', '', `出错了：${msg.error || '未知错误'}`));
-      const parent = byId().get(msg.parentId);
-      if (parent && canBranchFrom(parent.parentId) && !isLive()) {
-        const retry = el('button', 'btn btn-ghost btn-sm', '重试');
-        retry.type = 'button';
-        retry.dataset.action = 'regenerate';
-        retry.dataset.id = msg.id;
-        p.append(retry);
-      }
-      break;
-    }
-    case 'interrupted': p.textContent = msg.error || '这条回复已中断'; break;
-    default: return null;
-  }
-  return p;
-}
-
-const linkName = (msg) => state.runtimes.find((r) => r.machine && r.machine === msg.machine)?.machineName || msg.machine || '电脑';
-
-function thinkingDots() {
-  const d = el('span', 'thinking');
-  d.append(el('i'), el('i'), el('i'));
-  return d;
-}
+const renderStatus = createReplyStatus({
+  state, isLive, openAgent: openAgents, browserHelp: () => browserSnapshot().help?.convId,
+  canRetry: (msg) => { const parent = byId().get(msg.parentId); return Boolean(parent && canBranchFrom(parent.parentId)); },
+  sendAgain: (msg) => chatActions.regenerateWith(msg.parentId, { runtime: runtimeIdOf(msg.requested), model: msg.requested.model }),
+});
 
 /* ================= actions ================= */
 
 function selBody() {
   const sel = currentSel();
-  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || undefined, serviceTier: sel.serviceTier || null, contextLimit: sel.contextLimit };
+  // null is a choice too: the engine decides. Left out, the server would fill something in.
+  return { runtime: sel.runtime || undefined, model: sel.model, effort: sel.effort || null, serviceTier: sel.serviceTier || null, contextLimit: sel.contextLimit };
 }
 
 async function ensureConversation() {
@@ -1644,7 +1568,7 @@ async function send(extra = {}) {
     const question = btw ? (btw[1] || '').trim() : text;
     if (!question) { setError(ui.composerError, '用法：/btw 你的问题'); return; }
     if (ready.length) { setError(ui.composerError, '旁路提问不能带附件'); return; }
-    if (runtimeInfo(currentRuntime())?.features?.btw === false) {
+    if (!can('btw')) {
       setError(ui.composerError, '当前服务不支持旁路提问，请直接发送普通消息');
       return;
     }
@@ -1696,6 +1620,7 @@ async function send(extra = {}) {
       res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, ...bodyExtra }, keep);
       Object.assign(conv, res.conversation, { pending: false });
       adoptChat(fromKey, `c:${conv.id}`);
+      adoptVoice(fromKey, `c:${conv.id}`);
       if (state.conv === conv) setChatUrl(`#${conv.id}`);
     } else {
       res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, ...selBody(), ...bodyExtra }, keep);
@@ -1714,7 +1639,7 @@ async function send(extra = {}) {
     const restored = fromComposer ? restoreComposer(saved.text, saved.attachments) : false;
     render();
     if (err.status === 409 && err.data?.remoteOffline && restored) retryOffline = err.message;
-    else if (err.status !== 401) setError(ui.composerError, `发送失败：${err.message}${restored ? '。内容已放回输入框，可以重试' : ''}`);
+    else if (err.status !== 401 && !err.declined) setError(ui.composerError, `发送失败：${err.message}${restored ? '。内容已放回输入框，可以重试' : ''}`);
   } finally {
     state.sending = false;
     updateChrome();
@@ -1840,7 +1765,7 @@ async function startTurn(path, body, before) {
     conv.messages.push(...[res.userMessage, res.assistantMessage].filter(Boolean));
     afterStart(res);
   } catch (err) {
-    if (err.status !== 401) toast(err.message);
+    if (err.status !== 401 && !err.declined) toast(err.message);
   } finally {
     state.sending = false;
     updateChrome();
@@ -1855,10 +1780,12 @@ const steerCtrl = createSteerController({
   state, ui, api, toast, setError, localId, runMessage, selBody, afterStart,
   closeStream, reloadCurrent, restoreComposer, stashDraft, renderAttachments, autosize, updateChrome, drafts, draftKey,
 });
+/** Whether what the chat is on has `feature` (FEATURES in src/runtime-manager.js); unknown counts as yes. */
+const can = (feature) => runtimeInfo(currentRuntime())?.features?.[feature] !== false;
 const chatActions = createChatActions({
   state, ui, api, toast, confirmDialog, openMenu, startTurn,
   openConversation, reloadCurrent, refreshList, renderList, render,
-  byId, isLive, addFiles: (f) => addFiles(f), updateContextMeter: setContextMeter,
+  byId, isLive, addFiles: (f) => addFiles(f), takesFiles: () => can('files'), updateContextMeter: setContextMeter, updateChrome,
 });
 
 async function decide(button) {
@@ -2008,6 +1935,7 @@ initUsage({
 });
 initSettings(settingsHooks);
 initChatLinks({ api });
+const watchFiles = createFileWatch({ state, api, render });
 const fillUser = createUserMessage({
   state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render,
 });
@@ -2028,6 +1956,10 @@ initTranslate({
     if (shown) { loadComposer(); reloadCurrent(); }
   },
   onChange: () => updateChrome(), refreshList,
+});
+initVoice({
+  api, deliver, prefs: () => state.prefs || {}, chatKey: composerKey,
+  serverHears: () => Boolean(state.serverFeatures?.hearing), addToDraft: (key, text) => drafts.append(key, text),
 });
 initSidebarFooter({
   runtimes: () => state.runtimes, defaultRuntime: () => state.defaultRuntime, openSettings,
@@ -2083,7 +2015,7 @@ initSidebar({
 initSide({
   api, toast, announce, bring: bringBtw,
   conv: () => state.conv,
-  supported: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
+  supported: () => can('btw'),
   serviceName: () => runtimeDisplayName(runtimeInfo(currentRuntime())),
   ensureConv: async () => { await ensureConversation(); refreshList(); return state.conv; },
   onPromoted: async (newId) => { await refreshList(); await openConversation(newId); },
@@ -2097,7 +2029,8 @@ initUiPrefs({
   askAi: askAiPrompt,
   onBehaviorEvent: setBehaviorInsights,
   onVersionEvent: setVersionState, onMemoryEvent: () => { refreshMemoryIfOpen(); refreshCenter(); },
-  onNotifyEvent, onConvEvent: chatActions.onConvEvent,
+  onNotifyEvent, onConvEvent: chatActions.onConvEvent, onCheckpointsEvent,
+  onUploadsEvent: (e) => { watchFiles(e); onStorageEvent(); },
   onTasksEvent: (e) => { onTasksEvent(); onDailyEvent(); onSidebarTasks(e.tasks); },
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
   onModelsEvent: () => loadModels(),
@@ -2110,7 +2043,7 @@ setFactsProvider(() => {
     context_pct: m && (m.state === 'ready' || m.state === 'compacted') ? m.usedPct : null,
     run_state: live ? (runMessage()?.status === 'stopping' ? 'stopping' : 'running') : 'idle',
     has_conversation: Boolean(state.conv?.id),
-    can_compact: Boolean(state.conv?.id && !live && (m ? m.canCompact : runtimeInfo(currentRuntime())?.features?.compact !== false)),
+    can_compact: Boolean(state.conv?.id && !live && (m ? m.canCompact : can('compact'))),
     has_unread_notify: Boolean(document.querySelector('[data-widget-id="notify"] .ws-dot')),
     lifecycle_stage: getLifecycle()?.effectiveStage || 'onboarding',
   };
@@ -2143,7 +2076,7 @@ registerWidgetRunners({
 });
 initSlotRenderer({
   prefs: () => state.prefs || { permissionMode: 'auto' },
-  runtimeFeature: (feat) => runtimeInfo(currentRuntime())?.features?.[feat] !== false,
+  runtimeFeature: can,
   onWorkspacePick: noteWorkspacePick,
   openLayoutEditor: () => openSettings('layout-editor'),
 });
@@ -2189,7 +2122,7 @@ initExtras({
 initDownloads();
 initHandoffDoc({
   api, toast, isAuthed: () => authed, currentProject, openPath, openSettings, isLive, isSending: () => state.sending,
-  currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: visiblePath().length > 0 } : null),
+  currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: visiblePath().length > 0 && can('session') } : null),
   sendInCurrent: (prompt) => send({ overrideText: prompt }),
   startWithHandoff: (_relPath, prompt) => { newChat(currentProject()?.id || null); setComposer(prompt); ui.input.focus(); },
 });
@@ -2291,7 +2224,7 @@ ui.messages.addEventListener('keydown', (e) => {
 // Quoting: select text in a message, then 引用 adds it to the composer as a Markdown quote.
 initQuote({
   messages: ui.messages, scroller: ui.scroller, composer: ui.composer, jump: ui.jump,
-  append: appendToComposer, askSide, canSide: () => runtimeInfo(currentRuntime())?.features?.btw !== false,
+  append: appendToComposer, askSide, canSide: () => can('btw'),
 });
 // 补充 / 提问 while a reply runs.
 ui.askMode.addEventListener('click', (e) => {

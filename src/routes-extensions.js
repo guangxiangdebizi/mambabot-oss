@@ -2,7 +2,7 @@ import { fail, textSkill } from './extension-catalog.js';
 import { recoveryOptions, verifyTool } from './tool-recovery.js';
 
 export async function extensionAction({ extensions, runtimeList, projects }, path, method, body) {
-  const routes = runtimeList();
+  const routes = runtimeList().filter(r => !r.agent);
   const runtime = body.runtime ? routes.find(r => r.id === body.runtime) : routes[0];
   const project = body.projectId ? projects.get(body.projectId) : null;
   const source = body.sourceRuntime ? routes.find(r => r.id === body.sourceRuntime) : null;

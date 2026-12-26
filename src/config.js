@@ -51,6 +51,9 @@ export function loadConfig(overrides = {}) {
   return {
     host: env.AW_HOST || '127.0.0.1',
     port: Number(env.AW_PORT || 3400),
+    sshPort: Number(env.AW_SSH_PORT) || 22, // of this server's own SSH server, for second lines (link-door.js)
+    // A speech service with OpenAI's /audio/transcriptions, e.g. https://api.openai.com/v1 (hearing.js).
+    stt: { url: env.AW_STT_URL || '', model: env.AW_STT_MODEL || 'whisper-1', keyFile: env.AW_STT_KEY_FILE || '' },
     // Credentials (password hash, initial secret) live apart from user data and source.
     configDir: env.AW_CONFIG_DIR || join(home, '.config/assistant-web'),
     dataDir: env.AW_DATA_DIR || join(home, '.local/share/assistant-web'),
@@ -117,6 +120,8 @@ export function loadConfig(overrides = {}) {
     conversationCacheBytes: env.AW_CONV_CACHE_MB ? Math.max(0, Number(env.AW_CONV_CACHE_MB) || 0) * 1024 * 1024 : undefined,
     // Daily snapshots of the data directory (snapshots.js): how many are kept, 0 = none.
     snapshotDays: overrides.dataDir ? 0 : Math.max(0, Math.floor(Number(env.AW_SNAPSHOT_DAYS ?? 7) || 0)),
+    // How many turns of a chat can be undone (checkpoints.js); unset = its default.
+    checkpointEntries: Math.floor(Number(env.AW_CHECKPOINTS)) > 0 ? Math.floor(Number(env.AW_CHECKPOINTS)) : undefined,
     // How the last server process ended (serve.sh, service-health.js).
     lastExit: env.AW_LAST_EXIT || '',
     // The live browser panel needs BrowserOS (AppImage AppRun or binary); off when unset.
@@ -136,6 +141,8 @@ export function loadConfig(overrides = {}) {
     // Remote machines (远程机器): largest file copied over SFTP for the reader, in MB. Files go
     // through the owner's tunnel, which a big transfer can clog.
     remoteMaxBytes: Math.max(1, Number(env.AW_REMOTE_MAX_MB) || 20) * 1024 * 1024,
+    // Agents on other platforms (外部智能体): the largest answer that is read, in MB; unset = as agent-call.js has it.
+    agentAnswerBytes: Number(env.AW_AGENT_ANSWER_MB) > 0 ? Number(env.AW_AGENT_ANSWER_MB) * 1024 * 1024 : undefined,
     // Device monitor (设备监控): seconds between scans of one machine while the panel is open,
     // and SSH aliases never connected to (comma-separated; empty = monitor all configured hosts).
     monitorEnabled: env.AW_MONITOR !== '0',

@@ -4,6 +4,9 @@ import { basename, extname } from 'node:path';
 import { pipeline } from 'node:stream';
 import { OFFICE_KINDS, OfficeError, officePart } from './office.js';
 import { officeJob } from './office-job.js';
+import { decodeText, isUtf16, readText } from './text-format.js';
+
+export { decodeText };
 
 // What the in-page reader needs for one file on this host: its kind and, for text, tables
 // and Office documents, the content as plain data. Shared by project files, any host path a
@@ -61,28 +64,6 @@ export function typeOf(name) {
   const ext = extname(String(name)).toLowerCase();
   return IMAGE_TYPES[ext] || VIDEO_TYPES[ext] || AUDIO_TYPES[ext] || (ext === '.pdf' ? 'application/pdf' : null);
 }
-
-/**
- * UTF-8 (BOM or not), UTF-16 with a BOM, else GB18030: Windows tools in China still write
- * GBK text and CSV by default. A multibyte character cut by the size limit is dropped.
- */
-export function decodeText(buf, truncated = false) {
-  if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf.subarray(2));
-  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf.subarray(2));
-  const body = buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? buf.subarray(3) : buf;
-  for (let cut = 0; cut <= (truncated ? 3 : 0); cut += 1) {
-    try {
-      return new TextDecoder('utf-8', { fatal: true }).decode(body.subarray(0, body.length - cut));
-    } catch { /* try a shorter tail, then GB18030 */ }
-  }
-  try {
-    return new TextDecoder('gb18030').decode(body).replace(/�+$/, '');
-  } catch {
-    return new TextDecoder('utf-8').decode(body);
-  }
-}
-
-const isUtf16 = (buf) => (buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff);
 
 /** RFC 4180-ish CSV/TSV: quoted fields, doubled quotes, newlines inside quotes. */
 export function parseDelimited(text, sep) {
@@ -196,7 +177,7 @@ export async function buildPreview(path, { display = basename(path), name = base
     while (skip < 3 && skip < slice.length && (slice[skip] & 0xc0) === 0x80) skip += 1;
     if (skip) slice = slice.subarray(skip);
   }
-  const text = decodeText(slice, truncated && !tailMode);
+  const { text, format } = readText(slice, truncated && !tailMode);
   if (kind === 'table') {
     const table = parseDelimited(text, guessSeparator(text, ext));
     return { ...base, kind: 'table', table: { ...table, truncatedRows: table.truncatedRows || truncated } };
@@ -211,7 +192,8 @@ export async function buildPreview(path, { display = basename(path), name = base
       }
     }
   }
-  return { ...base, kind, text, truncated, ...(tailMode ? { tailMode: true } : {}) };
+  // Part of a file says nothing sure about the rest of it.
+  return { ...base, kind, text, truncated, ...(truncated ? {} : { format }), ...(tailMode ? { tailMode: true } : {}) };
 }
 
 /** Jupyter notebook: Markdown and code cells, text outputs and PNG/JPEG outputs (as data: URLs). */

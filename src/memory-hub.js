@@ -24,7 +24,7 @@ export {
 export const DISTILL_DAYS_OPTIONS = [0, 1, 3, 7, 14];
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const MAX_BODY_BYTES = 16 * 1024;
+export const MAX_BODY_BYTES = 16 * 1024;
 const MAX_CARDS = 400;
 const MAX_HISTORY = 6;
 const MAX_OPLOG = 2000;
@@ -101,10 +101,11 @@ function parseCardMd(text) {
 }
 
 export class MemoryHub {
-  constructor(dataDir, { now = () => Date.now(), nodeId = null, nativeDir = null } = {}) {
+  /** @param texts  () => memoryTexts of the reply language set now, for the index of a native directory */
+  constructor(dataDir, { now = () => Date.now(), nodeId = null, nativeDir = null, texts = undefined } = {}) {
     this.root = join(dataDir, 'memory');
     this.cardsDir = join(this.root, 'cards');
-    this.native = nativeDir ? new NativeMemoryStore(nativeDir, cardHash) : null;
+    this.native = nativeDir ? new NativeMemoryStore(nativeDir, cardHash, texts) : null;
     this.indexPath = join(this.root, this.native ? 'native-' + sha256(nativeDir).slice(0, 16) + '.json' : 'index.json');
     this.tokensPath = join(this.root, 'tokens.json');
     this.oplogPath = join(this.root, 'oplog.jsonl');
@@ -168,6 +169,9 @@ export class MemoryHub {
     if (changed) this.saveIndex().catch(() => {});
     return changed;
   }
+
+  /** The reply language changed: the index of the native directory says so at once, not with the next card. */
+  rewriteNativeIndex() { this.native?.updateIndex(this.cards); }
 
   saveIndex() {
     const payload = { nodeId: this.nodeId, updatedAt: new Date(this.now()).toISOString(), cards: [...this.cards.values()] };

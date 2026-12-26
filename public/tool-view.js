@@ -8,7 +8,7 @@ export const TOOL_LABELS = {
   Bash: '运行命令', commandExecution: '运行命令', Read: '读取文件', Write: '写入文件', Edit: '编辑文件',
   MultiEdit: '编辑文件', fileChange: '修改文件', NotebookEdit: '编辑笔记本', Glob: '查找文件', Grep: '搜索内容',
   WebFetch: '获取网页', WebSearch: '网络搜索', webSearch: '网络搜索', mcpToolCall: '调用工具', dynamicToolCall: '调用工具',
-  'mcp__assistant-media__show_file': '展示文件',
+  'mcp__assistant-media__show_file': '展示文件', 'mcp__assistant-tasks__report_task_outcome': '报告执行结果',
   subAgent: '子代理', missingService: '缺少服务', Agent: '子任务', Task: '子任务', TodoWrite: '更新待办', Skill: '使用技能', ToolSearch: '加载工具',
 };
 export const BROWSER_TOOLS = {
