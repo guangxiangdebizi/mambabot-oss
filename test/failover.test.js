@@ -262,44 +262,45 @@ test('quota warnings: once per threshold per reset window, kept across restarts'
   const sent = [];
   const notifications = { dispatch: async (n) => { sent.push(n); return n; } };
   let limits = [];
-  const sources = () => [{ id: 'claude', name: 'Claude', read: async () => ({ available: true, limits }) }];
-  const make = () => new QuotaWatch({ dataDir: dirs.dataDir, sources, notifications, now: () => now, log: { info() {}, warn() {} } }).load();
+  const make = () => new QuotaWatch({ dataDir: dirs.dataDir, notifications, now: () => now, log: { info() {}, warn() {} } }).load();
   try {
     assert.deepEqual(QUOTA_THRESHOLDS, [85, 95]);
     let watch = await make();
+    const read = async () => { watch.seen({ id: 'claude', name: 'Claude', limits }); await watch.saving; };
     const session = (percent, resetsAt = '2026-12-12T10:00:00Z') => ({ kind: 'session', group: 'session', percent, resetsAt });
     limits = [session(40), { name: 'Codex 主额度', percent: null, resetsAt: null }];
-    await watch.patrol();
+    await read();
     assert.equal(sent.length, 0);
 
     limits = [session(86)];
-    await watch.patrol();
-    await watch.patrol();
+    await read();
+    await read();
     assert.equal(sent.length, 1, 'once per threshold');
     assert.equal(sent[0].kind, 'quota_warning');
     assert.equal(sent[0].severity, 'normal');
+    assert.equal(sent[0].open, '~usage/claude');
     assert.match(sent[0].title, /^Claude 5 小时额度已用 86%$/);
     assert.match(sent[0].body, /重置/);
 
     // A restart in between: still known.
     watch = await make();
     limits = [session(90, '2026-12-12T10:03:00Z')];
-    await watch.patrol();
+    await read();
     assert.equal(sent.length, 1, 'the same window, its reset time reported a little differently');
     limits = [session(97)];
-    await watch.patrol();
+    await read();
     assert.equal(sent.length, 2);
     assert.equal(sent[1].severity, 'high');
-    await watch.patrol();
+    await read();
     assert.equal(sent.length, 2);
 
     // The window resets: a new one warns again, straight at its highest crossed threshold only.
     now = Date.parse('2026-12-12T10:30:00Z');
     limits = [session(96, '2026-12-12T15:00:00Z')];
-    await watch.patrol();
+    await read();
     assert.equal(sent.length, 3);
     assert.match(sent[2].title, /96%/);
-    await watch.patrol();
+    await read();
     assert.equal(sent.length, 3);
     const saved = JSON.parse(await readFile(join(dirs.dataDir, 'quota-alerts.json'), 'utf8'));
     assert.deepEqual(Object.keys(saved.alerts), ['claude|session']);
@@ -314,7 +315,7 @@ test('quota warnings: once per threshold per reset window, kept across restarts'
   }
 });
 
-test('the quota patrol reads the usage the services already report', async () => {
+test('a warning follows from any reading of the usage, once per window', async () => {
   const dirs = await makeDirs();
   const usageFile = join(dirs.root, 'claude-usage.json');
   const resetsAt = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
@@ -324,11 +325,11 @@ test('the quota patrol reads the usage the services already report', async () =>
   const ctx = await startApp(dirs, { codexBin: process.execPath, codexPrefixArgs: [CODEX], codexHome: dirs.root });
   try {
     const { app } = ctx;
-    await app.quota.patrol();
+    await app.planUsage.look();
     const items = () => app.notifications.list().items.filter((n) => n.kind === 'quota_warning');
     assert.deepEqual(items().map((n) => n.title).sort(), ['Claude 每周额度已用 88%', 'Codex · ChatGPT 主额度已用 96%']);
-    app.accountService(null).data = null;
-    await app.quota.patrol();
+    app.planUsage.expire('claude');
+    await app.planUsage.look();
     assert.equal(items().length, 2, 'no repeats within the window');
   } finally {
     delete process.env.FAKE_CLAUDE_USAGE;

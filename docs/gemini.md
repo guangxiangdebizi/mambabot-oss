@@ -29,7 +29,7 @@ AW_GEMINI_DIR=/absolute/private/google-profile
 
 MambaBot automatically reads the signed-in email from the profile, the plan tier
 from ACP `_meta.antigravity.tier`, and the 5-hour / weekly subscription quota
-buckets via `agy usage --json` (cached, zero token usage).
+buckets via `agy usage --json` (zero token usage; when it is asked: `src/plan-usage.js`).
 
 ## 2. `@google/gemini-cli` / Gemini API Key / Vertex AI
 

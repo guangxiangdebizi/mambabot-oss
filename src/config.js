@@ -120,6 +120,10 @@ export function loadConfig(overrides = {}) {
     conversationCacheBytes: env.AW_CONV_CACHE_MB ? Math.max(0, Number(env.AW_CONV_CACHE_MB) || 0) * 1024 * 1024 : undefined,
     // Daily snapshots of the data directory (snapshots.js): how many are kept, 0 = none.
     snapshotDays: overrides.dataDir ? 0 : Math.max(0, Math.floor(Number(env.AW_SNAPSHOT_DAYS ?? 7) || 0)),
+    // How often the use of a plan may be asked for (plan-usage.js); unset = its default.
+    usageEveryMin: Number(env.AW_USAGE_EVERY_MIN) > 0 ? Number(env.AW_USAGE_EVERY_MIN) : undefined,
+    // Going through `claude auth login` on the page (claude-logins.js); off, the page names the command.
+    claudeWebLogin: /^(1|true|on)$/i.test(env.AW_CLAUDE_WEB_LOGIN || ''),
     // How many turns of a chat can be undone (checkpoints.js); unset = its default.
     checkpointEntries: Math.floor(Number(env.AW_CHECKPOINTS)) > 0 ? Math.floor(Number(env.AW_CHECKPOINTS)) : undefined,
     // How the last server process ended (serve.sh, service-health.js).

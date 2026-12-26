@@ -18,7 +18,7 @@ export const REMOTE_FEATURES = {
 
 /** A usage limit, by whatever name: 「hit your limit」, 「hit your 5-hour limit」, 「hit your Sonnet 5 limit」. */
 export const LIMIT_REACHED = /usage limit|limit reached|hit your (?:\S+ ){0,4}limit|out of credits|quota/i;
-export const ACCOUNT_FAILURE = new RegExp(`Failed to authenticate|Insufficient (account )?balance|credit balance|invalid api key|not logged in|unauthorized|${LIMIT_REACHED.source}|API Error: 40[123]`, 'i');
+export const ACCOUNT_FAILURE = new RegExp(`Failed to authenticate|Insufficient (account )?balance|credit balance|invalid api key|not logged in|authentication expired|unauthorized|${LIMIT_REACHED.source}|API Error: 40[123]`, 'i');
 
 /** Tool versions as the CLIs print them: `2.1.337 (Claude Code)`, `codex-cli 0.169.0`. */
 export const shortVersion = (v) => (String(v || '').match(/\d+\.\d+\.\d+[\w.-]*/) || [''])[0];

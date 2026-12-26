@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { usageOfEvent } from './account.js';
 import { claudeEnv } from './claude-accounts.js';
 import { buildClaudeArgs } from './claude-args.js';
 import { FILE_HOOKS, hookAnswer, hookOf, noteClaudeTools } from './claude-files.js';
@@ -42,6 +43,8 @@ export class RunManager {
     this.onApprovalChange = null;
     this.onRunSettled = null;
     this.onRunEnd = null;
+    this.readPlan = null; // (run) => the plan's use as it is now (plan-usage.js)
+    this.onPlanUsage = null; // (run, usage): the plan's windows as the reply's own stream names them
     this.beforeSave = null;
     this.handoffExtra = '';
     this.systemKernel = null;
@@ -314,6 +317,7 @@ export class RunManager {
       return undefined;
     }
     if (m.type === 'user' && m.isReplay && run.sent.has(m.uuid)) return this.delivered(run, m.uuid);
+    if (m.type === 'rate_limit_event') return this.onPlanUsage?.(run, usageOfEvent(m.rate_limit_info));
     if (m.type === 'assistant') noteClaudeTools(this.turnFiles, run, m.message);
     run.translator.handle(m);
     if (m.parent_tool_use_id) return;

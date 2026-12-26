@@ -1,13 +1,18 @@
-// Plan usage (额度与用量): the first category of Settings. Checking the 5-hour / weekly limits makes
-// one request (/api/account?runtime=...) and shows account identity, CLI version, quota cards and
-// reset cards in a single scannable pane. Every other place (model picker, sidebar footer, /usage,
-// ⌘K, /status) only shows a reading or links here.
+// Plan usage (额度与用量): the first category of Settings: who is signed in, the CLI's version, what
+// is left of each limit, reset cards. Every other place (model picker, sidebar footer, /usage, ⌘K,
+// /status) shows one number or links here.
+//
+// The server holds one reading per account (src/plan-usage.js) and tells every page when it changes
+// (`usage` events), so nothing here asks on a timer. Opening this page or the list of services asks
+// the server to look; it reads the service only when its numbers are too old.
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
 import { whenInZone as when } from './tasks.js';
 import { uploadsEntry } from './storage.js';
 import { analyticsBlock, setPendingAnalyticsTab } from './usage-analytics-ui.js';
+import { openClaudeLogin } from './claude-login.js';
+import { loginBox } from './cli-settings.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -28,8 +33,8 @@ function until(iso) {
   const d = Math.floor(m / 1440);
   const hr = Math.floor((m % 1440) / 60);
   const mi = m % 60;
-  if (d) return `${d} 天 ${hr} 小时后`;
-  if (hr) return `${hr} 小时 ${mi} 分后`;
+  if (d) return `${d} 天${hr ? ` ${hr} 小时` : ''}后`;
+  if (hr) return `${hr} 小时${mi ? ` ${mi} 分` : ''}后`;
   return `${mi} 分钟后`;
 }
 
@@ -40,13 +45,15 @@ let mounted = null; // the settings pane currently showing usage
 const state = {
   runtime: null,
   data: null,
-  loading: false,
+  loading: false, // nothing to show yet, or the owner pressed 刷新
+  reading: false, // shown, and the server is reading newer numbers
+  howOpen: false, // how to sign in again is shown (a redraw keeps it)
   error: '',
   seq: 0,
   ctrl: null,
-  cache: new Map(), // runtimeId -> { at, data }
-  reads: new Map(),
+  cache: new Map(), // runtime id -> what the page last showed of it
 };
+let glances = {}; // runtime id -> { at, failed, windows: [{ percent, resetsAt }] }, as the server last said
 const listeners = new Set();
 
 function notify() {
@@ -60,50 +67,45 @@ export function onUsageCacheChange(fn) {
   return () => listeners.delete(fn);
 }
 
+/** The account behind a runtime changed: what was shown of it is not its own any more. */
 export function invalidateUsage(runtime) {
-  state.reads.set(runtime, (state.reads.get(runtime) || 0) + 1);
   state.cache.delete(runtime);
   if (state.data?.runtime === runtime) state.data = null;
 }
 
-const GLANCE_TTL_MS = 5 * 60 * 1000;
-let prefetching = null;
-
-/**
- * Reads the plan usage of `ids` that were not read in the last minutes, one after another (each
- * read may start that service's CLI on the server), so the model picker can show how much is left
- * where the owner chooses a service. Listeners hear about each one as it arrives.
- */
-export function prefetchGlances(ids) {
-  if (prefetching || !h) return prefetching;
-  const due = ids.filter((id) => !(Date.now() - (state.cache.get(id)?.at || 0) < GLANCE_TTL_MS));
-  if (!due.length) return null;
-  prefetching = (async () => {
-    for (const id of due) {
-      const version = state.reads.get(id) || 0;
-      try {
-        const data = await h.api(`/api/account?runtime=${encodeURIComponent(id)}`);
-        if (version !== (state.reads.get(id) || 0)) continue;
-        state.cache.set(id, { at: Date.now(), data });
-        notify();
-      } catch { /* that service has no usage to show now */ }
-    }
-  })().finally(() => { prefetching = null; });
-  return prefetching;
+/** The server has other numbers than it said last (they came with a reply, or somebody looked). */
+export function onUsageEvent(next) {
+  glances = next || {};
+  notify();
+  const at = Date.parse(glances[state.runtime]?.at || '');
+  if (mounted?.isConnected && !state.loading && !state.reading && at > Date.parse(state.data?.fetchedAt || 0)) loadUsage(false);
 }
 
-/** A short cached reading of a runtime's plan usage (sidebar footer, model picker). */
+/** The list of services is being opened: numbers that are too old are read, and arrive as events. */
+export function lookAtUsage() {
+  h?.api('/api/account/look', { method: 'POST', body: {} }).then((r) => onUsageEvent(r.glances)).catch(() => {});
+}
+
+/** The fullest window by this page's own clock: one that has reset since is empty. */
+function usedOf(id) {
+  const used = (glances[id]?.windows || []).map((w) => (Date.parse(w.resetsAt || '') <= Date.now() ? 0 : w.percent));
+  return used.length ? Math.max(0, Math.min(100, Math.round(Math.max(...used)))) : null;
+}
+
+/** 「（3 小时前）」 for numbers that are not from the last hour. */
+function ageOf(iso) {
+  const hours = Math.floor((Date.now() - Date.parse(iso)) / 3600_000);
+  if (!(hours >= 1)) return '';
+  return hours < 24 ? `（${hours} 小时前）` : `（${Math.floor(hours / 24)} 天前）`;
+}
+
+/** One short number of a runtime's plan (sidebar footer, model picker). */
 export function getCachedUsageGlance(rtId) {
-  const cached = state.cache.get(rtId)?.data;
-  if (cached?.usage?.failed) return null;
-  const limits = cached?.usage?.limits || [];
-  if (!limits.length) return null;
-  const highest = [...limits].filter((l) => typeof l.percent === 'number').sort((a, b) => b.percent - a.percent)[0];
-  if (!highest) return null;
-  const pct = Math.max(0, Math.min(100, Math.round(highest.percent)));
-  const rem = Math.max(0, 100 - pct);
-  const level = pct >= 90 || highest.exhausted ? 'out' : pct >= 75 ? 'warn' : 'ok';
-  return { usedPercent: pct, remainingPercent: rem, level, label: pct >= 75 ? `已用 ${pct}%` : `剩 ${rem}%` };
+  const pct = usedOf(rtId);
+  if (pct === null) return null;
+  const rem = 100 - pct;
+  const level = pct >= 90 ? 'out' : pct >= 75 ? 'warn' : 'ok';
+  return { usedPercent: pct, remainingPercent: rem, level, label: `${pct >= 75 ? `已用 ${pct}%` : `剩 ${rem}%`}${ageOf(glances[rtId].at)}` };
 }
 
 const runtimeOf = (id) => h?.runtimes().find((r) => r.id === id) || null;
@@ -119,12 +121,8 @@ function pillShortName(r) {
 
 function pillDotLevel(r) {
   if (!r.available) return 'out';
-  const cached = state.cache.get(r.id)?.data;
-  if (cached?.usage?.failed) return 'unknown';
-  const limits = cached?.usage?.limits || [];
-  if (limits.some((l) => l.exhausted || (l.percent ?? 0) >= 95)) return 'out';
-  if (limits.some((l) => (l.percent ?? 0) >= 75 || l.severity === 'warning' || l.severity === 'critical')) return 'warn';
-  return cached ? 'ok' : 'unknown';
+  const pct = usedOf(r.id);
+  return pct === null ? 'unknown' : pct >= 95 ? 'out' : pct >= 75 ? 'warn' : 'ok';
 }
 
 const resetOutcomes = {
@@ -155,9 +153,7 @@ async function redeem(data, card, button) {
       } });
       h.toast(resetOutcomes[outcome] || resetOutcomes.uncertain);
     } catch { h.toast(resetOutcomes.uncertain); }
-    state.reads.set(runtime, (state.reads.get(runtime) || 0) + 1);
     state.cache.delete(runtime);
-    notify();
     if (state.runtime === runtime && mounted?.isConnected) await loadUsage(true, runtime);
   } finally {
     pendingCredits.delete(card.ref);
@@ -166,11 +162,15 @@ async function redeem(data, card, button) {
   }
 }
 
+/** Why there are no reset cards to show: not read yet, not read this time, or none given. */
+const noCards = (usage, failed, none) => (usage?.reading ? '正在读取重置卡信息…' : usage?.failed || failed ? '重置卡信息这次没有读到。'
+  : usage && !usage.wholeAt ? '重置卡信息还没有读到。' : none);
+
 function codexCards(data) {
   const r = data.usage?.resets;
   const box = el('div', 'us-extra-box');
   if (r?.state !== 'reported') {
-    box.append(el('p', 'sheet-muted', r?.state === 'failed' ? '额度重置卡查询失败，请刷新重试。' : '当前 Codex 未提供重置卡信息。'));
+    box.append(el('p', 'sheet-muted', noCards(data.usage, r?.state === 'failed', '当前 Codex 未提供重置卡信息。')));
     return box;
   }
   const head = el('div', 'us-extra-head');
@@ -194,10 +194,11 @@ function codexCards(data) {
   return box;
 }
 
-function resetCardsBlock(r) {
+function resetCardsBlock(usage) {
   const box = el('div', 'us-extra-box');
+  const r = usage?.resets;
   if (!r) {
-    box.append(el('p', 'sheet-muted', '当前 Claude Code 未提供重置卡信息。'));
+    box.append(el('p', 'sheet-muted', noCards(usage, false, '当前 Claude Code 未提供重置卡信息。')));
     return box;
   }
   const lines = [];
@@ -235,35 +236,71 @@ async function loadUsage(force, targetRuntime = state.runtime) {
   const my = ++state.seq;
   if (runtimeOf(rt)?.features?.quota === false) { // nothing to read: see unknownQuota
     state.ctrl?.abort();
-    Object.assign(state, { data: null, loading: false, error: '' });
+    Object.assign(state, { data: null, loading: false, reading: false, error: '' });
     renderUsage();
     return;
   }
-  state.reads.set(rt, (state.reads.get(rt) || 0) + 1);
   state.ctrl?.abort();
   const ctrl = new AbortController();
   state.ctrl = ctrl;
-  const hit = !force ? state.cache.get(rt) : null;
-  state.data = hit ? hit.data : (state.data?.runtime === rt ? state.data : null);
-  state.loading = true;
-  state.error = '';
+  if (state.data?.runtime !== rt) state.data = state.cache.get(rt) || null;
+  Object.assign(state, { loading: force || !state.data, reading: false, error: '' });
   renderUsage();
+  const show = async (how) => {
+    const data = await h.api(`/api/account?runtime=${encodeURIComponent(rt)}${how}`, { signal: ctrl.signal });
+    if (my !== state.seq) return false;
+    state.cache.set(rt, data);
+    Object.assign(state, { data, loading: false, reading: Boolean(data.usage?.reading) });
+    renderUsage();
+    return state.reading;
+  };
   try {
-    const qs = `?runtime=${encodeURIComponent(rt)}${force ? '&refresh=1' : ''}`;
-    const data = await h.api(`/api/account${qs}`, { signal: ctrl.signal });
-    if (my !== state.seq) return;
-    state.cache.set(rt, { at: Date.now(), data });
-    notify();
-    state.data = data;
+    // What the server has is shown at once; when it is reading newer numbers, those follow.
+    if (await show(force ? '&refresh=1' : '')) await show('&wait=1');
   } catch (err) {
     if (err.name === 'AbortError' || my !== state.seq || err.status === 401) return;
     state.error = err.message;
   } finally {
-    if (my === state.seq) {
-      state.loading = false;
+    if (my === state.seq && (state.loading || state.reading || state.error)) {
+      Object.assign(state, { loading: false, reading: false });
       renderUsage();
     }
   }
+}
+
+/** When the Claude login ends, and how to sign in again; the last days before stand out. */
+function signInLine(data, rt) {
+  if (!data?.signIn) return null;
+  const { endsAt, onPage, step } = data.signIn;
+  const ends = Date.parse(endsAt || '');
+  const days = (ends - Date.now()) / 86400_000;
+  const line = el('div', `us-signin${days <= 5 ? ' is-soon' : ''}`);
+  line.append(el('span', '', Number.isFinite(ends) ? (days > 0 ? `登录 ${when(endsAt)} 到期（${until(endsAt)}）` : `登录已在 ${when(endsAt)} 到期`) : '登录到期时间：未知'));
+  const again = el('button', 'link-btn', onPage ? '重新登录' : '怎么重新登录');
+  again.type = 'button';
+  line.append(again);
+  if (onPage) {
+    again.addEventListener('click', () => openClaudeLogin({
+      api: h.api, runtime: data.runtime, email: data.account?.email, where: data.machineName || '',
+      reloadModels: async () => { invalidateUsage(data.runtime); await h.reloadModels?.(); if (mounted?.isConnected) await loadUsage(false, rt); },
+    }));
+    return line;
+  }
+  const how = loginBox({ ...step, hint: `${step.hint}登录完成之前，现在的登录照常可用。` });
+  how.id = 'us-signin-how';
+  again.setAttribute('aria-controls', how.id);
+  const show = (on) => { state.howOpen = on; how.hidden = !on; again.setAttribute('aria-expanded', String(on)); };
+  show(state.howOpen);
+  again.addEventListener('click', () => show(how.hidden));
+  line.append(how);
+  return line;
+}
+
+/** What to say above the numbers when the last read got none. */
+function failedNote(data) {
+  const u = data.usage;
+  const later = u.refused && Date.parse(u.retryAt) > Date.now() ? `服务暂时不给查，${when(u.retryAt)} 后才会再读。` : '可以点「刷新」再试。';
+  return u.stale ? `额度这次没有读到，下面是 ${when(data.fetchedAt)} 的数。${later}` : `额度没有读到，也没有以前的数可以显示。${later}`;
 }
 
 /** An agent on another platform: what it costs is settled there, and nothing here can read it. */
@@ -279,7 +316,7 @@ function unknownQuota(rt) {
 function renderUsage() {
   const body = quotaZone;
   if (!body?.isConnected) return;
-  const { data, error, loading, runtime } = state;
+  const { data, error, loading, reading, runtime } = state;
   const runtimes = h.runtimes();
   const defRt = h.defaultRuntime();
   const selectedRt = runtimeOf(runtime) || runtimeOf(defRt) || runtimes[0] || null;
@@ -346,24 +383,23 @@ function renderUsage() {
   if (data?.fetchedAt) idRight.append(el('span', 'sheet-meta', `更新于 ${when(data.fetchedAt)}`));
   const refBtn = el('button', 'btn btn-ghost btn-sm');
   refBtn.type = 'button';
-  refBtn.disabled = loading;
-  refBtn.append(icon('refresh', 14), el('span', '', loading ? '读取中…' : '刷新'));
+  refBtn.disabled = loading || reading;
+  refBtn.append(icon('refresh', 14), el('span', '', loading || reading ? '读取中…' : '刷新'));
   refBtn.addEventListener('click', () => loadUsage(true, state.runtime));
   idRight.append(refBtn);
   idCard.append(idLeft, idRight);
+  const signIn = signInLine(data, runtime);
+  if (signIn) idCard.append(signIn);
   body.append(idCard);
 
   // 3. Quota cards grid
   const panel = el('div', 'us-panel');
   panel.setAttribute('aria-busy', String(loading));
-  if (data?.usage?.failed) {
-    const note = data.usage.stale ? '额度读取失败，以下是上次成功读取的旧数据。' : '额度读取失败，暂无数据。';
-    panel.append(el('p', 'sheet-error', `${note}最近尝试：${when(data.usage.attemptedAt)}`));
-  }
+  if (data?.usage?.failed) panel.append(el('p', 'sheet-error', failedNote(data)));
   if (error) panel.append(el('p', 'sheet-error', `读取失败：${error}`));
   else if (!data) panel.append(el('p', 'sheet-muted us-loading', '正在读取实时配额…'));
   else if (!data.usage?.available) {
-    if (!data.usage?.failed) panel.append(el('p', 'sheet-muted', '当前服务暂未返回配额明细。'));
+    if (!data.usage?.failed) panel.append(el('p', 'sheet-muted', '这个账号没有可以显示的套餐额度（比如按用量付费的）。'));
   }
   else {
     const limits = data.usage.limits || [];
@@ -392,9 +428,11 @@ function renderUsage() {
       fill.style.width = `${pct ?? 0}%`;
       bar.append(fill);
 
-      const foot = el('p', 'us-card-reset', l.resetsAt
-        ? `${until(l.resetsAt)}重置 · ${when(l.resetsAt)}`
-        : (l.idle ? '尚未开始计时（首次调用后开启窗口）' : '按订阅套餐窗口自动重置'));
+      const foot = el('p', 'us-card-reset', l.wasReset ? `已在 ${when(l.resetsAt)} 重置，用过之后才有新的数`
+        : l.resetsAt ? `${until(l.resetsAt)}重置 · ${when(l.resetsAt)}`
+          : (l.idle ? '尚未开始计时（首次调用后开启窗口）' : '按订阅套餐窗口自动重置'));
+      // Replies name the main windows only: the others may be some hours older.
+      if (Date.parse(data.fetchedAt) - Date.parse(l.at || '') > 3600_000) foot.append(` · ${when(l.at)} 的数`);
       card.append(top, nums, bar, foot);
       grid.append(card);
     }
@@ -402,12 +440,12 @@ function renderUsage() {
 
     // Provider-specific extra notes & reset cards
     const extra = el('div', 'us-footnote');
-    const xu = data.usage.extraUsage || {};
+    const xu = data.usage.extraUsage;
     if (data.provider === 'gemini') {
       extra.append(el('p', 'sheet-muted', '额度来自当前 Google AI（Antigravity）套餐，查询配额不调用模型、不消耗额度。'));
     } else if (data.provider === 'codex') {
       extra.append(el('p', 'sheet-muted', '查询 ChatGPT 额度不消耗重置卡。使用前需确认账号和重置范围。'));
-    } else if (data.provider === 'claude') {
+    } else if (data.provider === 'claude' && xu) {
       extra.append(el('p', 'sheet-muted', xu.enabled
         ? `额外用量：已开启${xu.utilization !== null ? `，已用 ${xu.utilization}%` : ''}`
         : '额外用量：未开启（达到限额后会暂停等待重置，不会额外扣费）'));
@@ -416,7 +454,7 @@ function renderUsage() {
   }
   if (data && !error) {
     if (data.provider === 'codex') panel.append(codexCards(data));
-    else if (data.provider === 'claude') panel.append(resetCardsBlock(data.usage?.resets));
+    else if (data.provider === 'claude') panel.append(resetCardsBlock(data.usage));
     else panel.append(el('p', 'sheet-muted', '当前 CLI 不支持查询重置卡，自动恢复时间不代表重置卡。'));
   }
   body.append(panel);
@@ -449,22 +487,12 @@ export function usagePane(nav = null) {
   body.append(quotaZone, analyticsEl, ...(nav ? [uploadsEntry(h, nav)] : []), footBar);
   const rt = wantRuntime || state.runtime || h.defaultRuntime() || h.runtimes()[0]?.id || 'claude';
   wantRuntime = null;
-  const hit = state.cache.get(rt);
-  // A reading from the last minutes is shown as is; 刷新 reads again.
-  if (hit && Date.now() - hit.at < GLANCE_TTL_MS) {
-    state.runtime = rt;
-    state.data = hit.data;
-    state.error = '';
-    state.loading = false;
-    queueMicrotask(renderUsage);
-  } else {
-    queueMicrotask(() => loadUsage(false, rt));
-  }
+  queueMicrotask(() => loadUsage(false, rt));
   body._cleanup = () => {
     if (mounted !== body) return;
     state.ctrl?.abort();
     state.seq += 1;
-    state.loading = false;
+    state.loading = state.reading = false;
     analyticsEl?._cleanup?.();
     analyticsEl = null;
     quotaZone = null;

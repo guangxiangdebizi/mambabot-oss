@@ -40,6 +40,8 @@ export const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*requ
 // half a minute at times, and long threads take a while to load; a process that dies says so at once.
 const ANSWER_MS = 120 * 1000;
 const OUTPUT_EVERY_MS = 250;
+/** Who is signed in and which models there are is asked again after this. */
+const FRESH_MS = 10 * 60 * 1000;
 
 export class CodexClient {
   constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, codexHome = cfg.codexHome, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null,
@@ -218,10 +220,9 @@ export class CodexService {
     return this.setAvailability('error', this.remote ? `Codex 暂不可用：${error.message}` : 'Codex 连接未通过检查');
   }
   async read(client) {
-    const [account, models, usage, skills, collab] = await Promise.all([
+    const [account, models, skills, collab] = await Promise.all([
       this.custom ? null : client.request('account/read'),
       this.custom ? { data: [{ model: this.cfg.codexProviderModel }] } : client.request('model/list', { includeHidden: false }),
-      this.custom ? null : client.request('account/rateLimits/read').catch(() => null),
       client.request('skills/list', {}).catch(() => null),
       client.request('collaborationMode/list', {}).catch(() => null),
     ]);
@@ -233,7 +234,7 @@ export class CodexService {
     this.commandsList = codexCommands(skills);
     this.collaborationModes = Array.isArray(collab?.data) ? collab.data : [];
     const workspaceName = account?.account?.workspaceName || this.workspaceName || '';
-    const chatgptAccountId = account?.workspaceRouting?.chatgptAccountId || usage?.accountId || this.chatgptAccountId || '';
+    const chatgptAccountId = account?.workspaceRouting?.chatgptAccountId || this.chatgptAccountId || '';
     if (!this.custom) {
       const prevMeta = `${this.workspaceName}|${this.detectedEmail}|${this.planType}|${this.chatgptAccountId}`;
       this.detectedEmail = account.account.email || this.detectedEmail;
@@ -247,8 +248,24 @@ export class CodexService {
     }
     this.account = this.custom ? { email: '', plan: this.defaultModel, provider: this.custom }
       : { email: account.account.email, plan: account.account.planType, ...(workspaceName ? { workspaceName, organization: workspaceName } : {}), ...(chatgptAccountId ? { accountId: chatgptAccountId } : {}), provider: 'ChatGPT / Codex' };
-    this.usage = codexUsage(usage, this.account.email); this.fetchedAt = new Date().toISOString();
+    this.fetchedAt = new Date().toISOString();
     this.version = client.info?.userAgent?.match(/^[^/\s]+\/(\d+\.\d+\.\d+[^\s]*)/)?.[1] || null;
+  }
+  /** Who is signed in, for plan-usage.js: the same person in the same workspace has the same limits. */
+  get who() { return !this.custom && this.email ? ['codex', this.email, this.chatgptAccountId].join('|') : null; }
+  /** How much of the plan is used: the one request that asks OpenAI (plan-usage.js decides when). */
+  async readUsage() {
+    if (this.custom) return codexUsage(null);
+    if (!this.account) await this.refresh(); // a reset card is tied to the e-mail it belongs to
+    const client = new CodexClient(this.cfg, { codexHome: this.dir });
+    try {
+      await client.open();
+      const raw = await client.request('account/rateLimits/read');
+      if (raw?.accountId && !this.chatgptAccountId) { this.chatgptAccountId = raw.accountId; this.account.accountId = raw.accountId; }
+      return codexUsage(raw, this.account.email);
+    } catch (error) {
+      throw /\b429\b|too many requests/i.test(error.message) ? Object.assign(error, { refused: true }) : error;
+    } finally { await client.close(); }
   }
   async resetCredit(request) {
     if (this.custom) return 'nothingToReset';
@@ -263,8 +280,6 @@ export class CodexService {
         this.heldUntil = 0;
         if (this.remote && this.availability.state === 'error') await this.setAvailability('unknown', '额度已重置，等待重新检查');
       }
-      await this.probing?.catch(() => {});
-      this.fetchedAt = new Date(0).toISOString();
       return outcome;
     } finally {
       this.resetting = false;
@@ -276,7 +291,8 @@ export class CodexService {
     this.probing = (async () => { const client = new CodexClient(this.cfg, { codexHome: this.dir }); try { await client.open(); await this.read(client); } finally { await client.close(); } })().finally(() => { this.probing = null; });
     return this.probing;
   }
-  async get({ force = false } = {}) { if (force || !this.account || Date.now() - Date.parse(this.fetchedAt) > 60000) await this.refresh(); return { account: this.account, usage: this.usage, version: this.version, fetchedAt: this.fetchedAt }; }
+  info() { return this.account ? { account: this.account, version: this.version, fetchedAt: this.fetchedAt } : null; }
+  async get({ force = false } = {}) { if (force || !this.account || Date.now() - Date.parse(this.fetchedAt) > FRESH_MS) await this.refresh(); return this.info(); }
   check({ force = false } = {}) {
     if (this.checking) return this.checking;
     if (this.remote) {
@@ -463,6 +479,8 @@ export class CodexRunner {
       flushQueuedSteers(this.manager, run);
     }
     if (method === 'mcpServer/startupStatus/updated') this.manager.onMcp?.(run, [params]);
+    // The plan's own windows; other `limitId`s count single features.
+    if (method === 'account/rateLimits/updated' && [undefined, null, 'codex'].includes(params.rateLimits?.limitId)) this.manager.onPlanUsage?.(run, codexUsage(params));
     if (method === 'turn/completed') {
       run.inTurn = false;
       if (params.threadId === run.client.threadId) {

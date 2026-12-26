@@ -8,14 +8,12 @@
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { getVersionState, hasVersionBadge, onVersionChange, versionBadgeText } from './version.js';
-import { getCachedUsageGlance, onUsageCacheChange, prefetchGlances } from './usage.js';
+import { getCachedUsageGlance, onUsageCacheChange } from './usage.js';
 import { getLifecycle, onLifecycleChange } from './ui-prefs.js';
 import { onBehaviorInsightsChange, pickActiveNudge } from './behavior.js';
 
 const $ = (id) => document.getElementById(id);
-const QUOTA_EVERY_MS = 10 * 60 * 1000;
 let h = null;
-let lastPrefetch = 0;
 
 function defaultRuntime() {
   const runtimes = h?.runtimes?.() || [];
@@ -38,15 +36,6 @@ function statusLine() {
   return null;
 }
 
-/** Reads the default service's quota now and then, so the warning above can appear at all. */
-function refreshQuota(force = false) {
-  const rt = defaultRuntime();
-  if (!rt?.available || document.visibilityState !== 'visible') return;
-  if (!force && Date.now() - lastPrefetch < QUOTA_EVERY_MS) return;
-  lastPrefetch = Date.now();
-  prefetchGlances([rt.id]);
-}
-
 function setDot(host, st) {
   if (!host) return;
   host.querySelector(':scope > .acct-dot')?.remove();
@@ -59,7 +48,6 @@ function setDot(host, st) {
 export function renderAccountTrigger() {
   const btn = $('account-btn');
   if (!btn || !h) return;
-  refreshQuota();
   const st = statusLine();
   const avatar = $('account-avatar');
   if (avatar) {
@@ -91,7 +79,5 @@ export function initSidebarFooter(hooks) {
   onUsageCacheChange(renderAccountTrigger);
   onLifecycleChange(renderAccountTrigger);
   onBehaviorInsightsChange(renderAccountTrigger);
-  setInterval(() => refreshQuota(), QUOTA_EVERY_MS);
-  document.addEventListener('visibilitychange', () => refreshQuota());
   renderAccountTrigger();
 }

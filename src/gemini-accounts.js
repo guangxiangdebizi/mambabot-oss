@@ -62,10 +62,8 @@ async function renewProfile(dir, target) {
     return { phase: 'failed', message: '登录身份不匹配或授权不完整，原账号未更改。请使用原邮箱重新登录。' };
   }
   await writeJsonAtomic(path, replacement);
-  svc.usageAt = svc.usageAttemptedAt = 0;
-  svc.usageFailed = false;
-  svc.usageData = { available: false, limits: [] };
-  await Promise.allSettled([svc.refresh(), svc.check({ force: true }), svc.probeUsage({ force: true })]);
+  svc.signedInAt = Date.now();
+  await Promise.allSettled([svc.refresh(), svc.check({ force: true })]);
   return { phase: 'done', email: target.email, message: '原账号已重新授权。' + svc.availability.message };
 }
 

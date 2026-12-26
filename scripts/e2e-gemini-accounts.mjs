@@ -73,7 +73,7 @@ async function exercise(mobile) {
     await page.keyboard.press('Escape');
     await open('额度与用量');
     await hit('.usage-pill', '备用');
-    await page.locator('.us-panel .sheet-error', { hasText: '额度读取失败' }).waitFor();
+    await page.locator('.us-panel .sheet-error', { hasText: '额度没有读到' }).waitFor();
     await shot('quota');
     await hit('#settings-dialog [data-close]');
     await open('AI 服务与记忆');

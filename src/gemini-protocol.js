@@ -12,8 +12,11 @@ const EPOCH_YEAR_2000 = Date.UTC(2000, 0, 1);
 export const VERIFICATION_REQUIRED = /VALIDATION_REQUIRED|Verification Required|Verify your account|真人验证|设备验证/i;
 export const VERIFICATION_ERROR = 'Google 账号验证未放行（VALIDATION_REQUIRED）';
 
+const lastLine = (text) => text.trimEnd().split('\n').at(-1).trim();
 /** What Antigravity adds as the last line of an answer it could not finish: 「⚠ Individual quota reached. … Resets in 2h」. */
-export const limitNotice = (text) => /^⚠\s+(.*\b(?:quota|limit) reached\b.*)$/i.exec(text.trimEnd().split('\n').at(-1).trim())?.[1] || null;
+export const limitNotice = (text) => /^⚠\s+(.*\b(?:quota|limit) reached\b.*)$/i.exec(lastLine(text))?.[1] || null;
+/** The same for a sign-in that is over: 「Authentication expired. Please log back in.」 */
+export const signedOutNotice = (text) => /^(?:⚠\s+)?(authentication (?:has )?expired\b.{0,80}\blog (?:back )?in\b.*)$/i.exec(lastLine(text))?.[1] || null;
 
 export const isGeminiModel = (id) => String(id || '').startsWith('gemini-');
 const VENDORS = [[/^claude-/, 'Anthropic'], [/^(gpt-|o\d)/, 'OpenAI']];

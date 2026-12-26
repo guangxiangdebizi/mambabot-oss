@@ -51,6 +51,7 @@ select.cli-input { padding-right: 6px; }
   flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; min-width: 0;
   border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-subtle, var(--border));
 }
+.cli-login[hidden] { display: none; }
 .cli-login-where { font-size: 13px; font-weight: 500; color: var(--text); }
 .cli-login-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cli-login-cmd {
@@ -77,6 +78,7 @@ select.cli-input { padding-right: 6px; }
   .cli-row:not(.is-inline) .cli-row-ctl > * { width: 100%; }
 }
 @media (pointer: coarse) {
+  .cli-copy { min-height: 44px; }
   .cli-input { min-height: 40px; font-size: 16px; }
   .ctx-pop-cli .seg button { min-height: 40px; }
   .ctx-pop-cli .link-btn.cli-link { min-height: 40px; }

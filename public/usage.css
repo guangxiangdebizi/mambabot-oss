@@ -18,6 +18,17 @@
 .us-id-sub { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .us-id-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
+/* When the login ends and signing in again: a line of its own under the account. */
+.us-signin {
+  flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px;
+  padding-top: 8px; border-top: 1px solid var(--border-subtle, var(--border)); font-size: 12.5px; color: var(--text-2);
+}
+.us-signin.is-soon > span { color: var(--warn); font-weight: 600; }
+.us-signin .link-btn { padding-inline: 0; } /* its text in line with what is above */
+.us-signin .link-btn:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
+.us-signin .cli-login { margin-top: 6px; }
+.us-signin.is-soon .link-btn { color: var(--accent); font-weight: 600; }
+
 .us-panel { display: flex; flex-direction: column; gap: 14px; transition: opacity .15s ease; min-width: 0; }
 .us-panel[aria-busy="true"] { opacity: .65; }
 .us-loading { padding: 18px 0; text-align: center; }
@@ -59,6 +70,9 @@
 
 @media (max-width: 767px) {
   .us-grid { grid-template-columns: 1fr; }
+}
+@media (pointer: coarse) {
+  .us-id-right .btn, .us-signin .link-btn { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .us-panel { transition: none; }

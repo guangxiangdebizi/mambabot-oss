@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { remoteFixture } from '../test/fixtures/remote-work.mjs';
 
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
 const browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' });
 const out = process.env.E2E_OUT || join(tmpdir(), 'mambabot-remote-work');
 await mkdir(out, { recursive: true });

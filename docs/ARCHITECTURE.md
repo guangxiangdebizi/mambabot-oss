@@ -60,18 +60,36 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   server's own browser refuses that reply's calls. `message.browser` records what was attached.
 - **Codex sub-agents** (`codex-agents.js`): events are told apart by thread id. Only the main thread
   writes the reply and ends its turn; each sub-agent is one entry in the activity list.
-- **Usage & account** (`用量与设置`, `/api/account`): the CLI's own `initialize` (account,
-  plan, version) and `get_usage` (5-hour / weekly limits, reset times, usage credits) control
-  requests (`skip_behaviors`: no scan of local transcripts), in a short-lived process with
-  `--no-session-persistence`. Limit resets (`/limit-reset`) come from the same reply's
-  `cedar_ember` / `juniper_tide` blocks when the server includes them; MambaBot never calls the
-  usage API itself, since that would need the CLI's credentials. No model call, so it
-  costs no quota; cached 60 s, manual refresh at most every 10 s.
+- **Who is signed in** (`src/account.js`, `codex.js`, `gemini.js`): account, plan, version, models and
+  commands from the CLI's own `initialize` (or its counterpart), which asks the vendor nothing.
+  Health checks, model lists and the start of the server use only this.
+- **Plan usage** (`src/plan-usage.js`, `/api/account`): one reading per account, kept in
+  `plan-usage.json` and shared by every device. Runtimes signed in to the same account share it.
+  1. Free sources first. Claude Code's `rate_limit_event` and Codex's `account/rateLimits/updated`
+     name the main windows with every reply (`RunManager.onPlanUsage`); Claude Code also keeps its
+     own last read in `.claude.json` (`keptUsage`, only when it belongs to the account signed in).
+  2. The service is asked (`readUsage`: `get_usage`, `account/rateLimits/read`, `agy usage`) when a
+     page shows the numbers, a reply has ended or a run waits for a reset, and a window is older than
+     a twentieth of its length: 15 minutes for the 5-hour one (`AW_USAGE_EVERY_MIN`), 8.4 hours for
+     the week and for what no reply names. **Nothing reads on a timer.** Each read is one log line.
+  3. A refused read (Claude Code: `rate_limits_available` without `rate_limits`, its answer to a 429)
+     keeps the old numbers, marks them `failed` / `stale`, and is not repeated for 15, 30, then 60
+     minutes, by hand either. Other failures may be retried by hand, and at once after a new sign-in.
+  Changes reach the pages as `usage` events (`public/usage.js`), warnings as `quota-watch.js`.
+  MambaBot never calls a usage API itself, since that would need the CLI's credentials.
+- **When a Claude login ends** (`src/sign-in-watch.js`): `claude auth status` says so without asking
+  anybody; each account's CLI is asked once a day, other computers' too. Notices five days and one
+  day before; a renewed login withdraws them. The page names the command to run and where
+  (`src/login-step.js`, also after installing a CLI). **Signing in on the page**
+  (`src/claude-login.js`, `/api/claude-login`) is off unless the owner sets `AW_CLAUDE_WEB_LOGIN`,
+  as Anthropic does not permit third-party applications to offer Claude.ai login: `claude auth
+  login` on that computer prints the address and takes the pasted code; the CLI stores the login.
+  Notices lead to a place in the page by an address like `#~usage/<runtime id>` (`public/places.js`).
 - **Claude accounts** (`AW_CLAUDE_ACCOUNTS`, `/api/claude-accounts`): several of the owner's
   own Claude Code config directories, each signed in with `claude`'s own `/login`. The one
   picked in Settings (`prefs.claudeAccount`) is passed as `CLAUDE_CONFIG_DIR` to every CLI child
   (replies, tasks, probes); the default `~/.claude` runs with it unset, since setting it moves
-  `.claude.json`. Usage is cached per account. Chats resume sessions by id, so accounts are
+  `.claude.json`. Chats resume sessions by id, so accounts are
   expected to share `~/.claude/projects` (a symlink); one that does not is flagged in Settings.
   MambaBot never reads or copies the credentials themselves.
 - **`/` commands**: typing `/` lists the CLI's slash commands (from `initialize`, via

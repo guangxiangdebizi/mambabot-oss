@@ -1,5 +1,5 @@
 // Stand-in for `claude -p --input-format stream-json --output-format stream-json`.
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve as fullPath } from 'node:path';
 import { START_MS, change, pathOf, sleep, stepsIn } from './fake-files.mjs';
 import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
@@ -9,6 +9,41 @@ import { fakeTitle, isTitlePrompt } from './fake-title.mjs';
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2);
+/** FAKE_CLAUDE_LOG: a file with a line for every question put to the CLI ("get_usage <config dir>"). */
+const tell = (what) => { if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, `${what} ${process.env.CLAUDE_CONFIG_DIR || '-'}\n`); };
+const inHours = (h) => new Date(Date.now() + h * 3600_000).toISOString();
+/** FAKE_CLAUDE_USAGE: a JSON file with the limits to report; `null` in it is an endpoint that says no. */
+const usageFile = () => (process.env.FAKE_CLAUDE_USAGE ? JSON.parse(readFileSync(process.env.FAKE_CLAUDE_USAGE, 'utf8')) : [
+  { kind: 'session', group: 'session', percent: 9, severity: 'normal', resets_at: inHours(3) },
+  { kind: 'weekly_all', group: 'weekly', percent: 11, severity: 'normal', resets_at: inHours(80) },
+]);
+// `claude auth status --json`; the end of the sign-in is what the file FAKE_CLAUDE_ENDS holds.
+const ENDS = process.env.FAKE_CLAUDE_ENDS;
+if (args[0] === 'auth' && args[1] === 'status') {
+  tell('auth-status');
+  process.stdout.write(JSON.stringify({ loggedIn: true, loginExpiresAt: ENDS && existsSync(ENDS) ? readFileSync(ENDS, 'utf8').trim() || null : null }, null, 2));
+  process.exit(0);
+}
+// `claude auth login` without a terminal, word for word as 2.1.352 says it.
+if (args[0] === 'auth' && args[1] === 'login') {
+  tell(`auth-login ${args.slice(2).join(' ')}`);
+  process.stdout.write('Opening browser to sign in…\nIf the browser didn\'t open, visit: https://claude.ai/oauth/authorize?code=true&state=fake\nPaste code here if prompted > ');
+  await new Promise((resolve) => {
+    let typed = '';
+    process.stdin.on('data', (chunk) => {
+      typed += chunk;
+      if (!typed.includes('\n')) return;
+      const code = typed.trim();
+      typed = '';
+      if (!code.includes('#')) { process.stderr.write('That doesn\'t look like the full code. Copy all of it, including the # in the middle.\n'); return; }
+      if (!code.startsWith('good-code')) { process.stderr.write('Login failed: Request failed with status code 400\n'); process.exit(1); }
+      if (ENDS && code !== 'good-code#unsaved') writeFileSync(ENDS, inHours(30 * 24));
+      process.stdout.write('Login successful.\n');
+      resolve();
+    });
+  });
+  process.exit(0);
+}
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 const has = (name) => args.includes(name);
 // --fork-session gives the continued conversation a new id, as the real CLI does.
@@ -122,6 +157,8 @@ async function fileStep(step, i) {
 async function onUser(content) {
   const text = textOf(content);
   out({ type: 'system', subtype: 'init', session_id: sessionId, model: runtimeModel });
+  // FAKE_CLAUDE_RATE: a JSON file with what the reply says of the plan (`rate_limit_info`).
+  if (process.env.FAKE_CLAUDE_RATE) out({ type: 'rate_limit_event', rate_limit_info: JSON.parse(readFileSync(process.env.FAKE_CLAUDE_RATE, 'utf8')), session_id: sessionId });
   if (has('--safe-mode') && isTitlePrompt(text)) {
     const answer = await fakeTitle(text, { by: 'claude', args, cwd: process.cwd(), system: flag('--system-prompt') });
     if (answer.text) result(answer.text);
@@ -310,12 +347,13 @@ process.stdin.on('data', (chunk) => {
     if (m.type === 'control_request' && m.request.subtype === 'initialize') {
       hooks = m.request.hooks?.PreToolUse || [];
       const unlogged = (process.env.FAKE_UNLOGGED_DIRS || '').split(',').filter(Boolean).includes(process.env.CLAUDE_CONFIG_DIR || '');
+      tell('initialize');
       out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {
         models: MODELS,
         account: unlogged
           ? { email: null, organization: null, subscriptionType: null, apiProvider: 'firstParty' }
           : { email: process.env.CLAUDE_CONFIG_DIR ? `${basename(process.env.CLAUDE_CONFIG_DIR)}@example.test` : 'owner@example.test', organization: 'Test Org', subscriptionType: 'Claude Pro', apiProvider: 'firstParty' },
-        claude_code_version: '9.9.9',
+        claude_code_version: process.env.FAKE_CLAUDE_VERSION || '9.9.9',
         commands: [
           { name: 'compact', description: 'Free up context', argumentHint: '<instructions>' },
           { name: 'usage', description: 'Show plan usage', argumentHint: '' },
@@ -323,16 +361,10 @@ process.stdin.on('data', (chunk) => {
         ],
       } } });
     } else if (m.type === 'control_request' && m.request.subtype === 'get_usage') {
+      tell('get_usage');
+      const limits = usageFile();
       out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {
-        subscription_type: 'pro', rate_limits_available: true,
-        rate_limits: {
-          extra_usage: { is_enabled: false },
-          // FAKE_CLAUDE_USAGE: a JSON file with the limits to report (quota warnings).
-          limits: process.env.FAKE_CLAUDE_USAGE ? JSON.parse(readFileSync(process.env.FAKE_CLAUDE_USAGE, 'utf8')) : [
-            { kind: 'session', group: 'session', percent: 9, severity: 'normal', resets_at: '2026-10-28T12:20:00.487730+00:00' },
-            { kind: 'weekly_all', group: 'weekly', percent: 11, severity: 'normal', resets_at: '2026-10-28T16:00:00+00:00' },
-          ],
-        },
+        subscription_type: 'pro', rate_limits_available: true, rate_limits: limits && { extra_usage: { is_enabled: false }, limits },
       } } });
     } else if (m.type === 'control_request' && m.request.subtype === 'get_context_usage') {
       out({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: {

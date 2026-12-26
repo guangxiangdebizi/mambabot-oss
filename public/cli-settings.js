@@ -195,9 +195,10 @@ export function cliSettingsLink(providerId, nav) {
 
 /* ---------------- one-tap install ---------------- */
 
-function loginBox(login) {
+/** What to run to sign in to a CLI, and where (src/login-step.js). */
+export function loginBox(login) {
   const box = el('div', 'cli-login');
-  box.append(el('span', 'cli-login-where', `下一步登录：${login.where}`));
+  box.append(el('span', 'cli-login-where', login.where));
   const line = el('div', 'cli-login-line');
   const code = el('code', 'cli-login-cmd', login.command);
   const copy = el('button', 'btn btn-sm btn-ghost cli-copy');
@@ -281,7 +282,7 @@ export function cliInstallSection(section, h) {
         });
         row.append(btn);
       }
-      if (it.login) row.append(loginBox(it.login));
+      if (it.login) row.append(loginBox({ ...it.login, where: `下一步登录：${it.login.where}` }));
       if (it.state === 'installed' && !done.has(it.id)) {
         done.add(it.id);
         h.reloadModels?.();

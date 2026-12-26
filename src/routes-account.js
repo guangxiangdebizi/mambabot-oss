@@ -17,7 +17,7 @@ export function createAccountRoutes({
   cfg, log, catalog, configured, gemini, geminiBrand = 'Antigravity',
   geminiService = () => gemini, visibleGeminiAccounts = () => [], activeGeminiAccount = () => null, geminiAccountById = () => null,
   codex, codexService = () => codex, visibleCodexAccounts = () => [], activeCodexAccount = () => null, codexAccountById = () => null,
-  remoteSvcs, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, titles = null, buildId = null,
+  remoteSvcs, planUsage, signInOf, ui, events, versionService = null, notifications = null, cliVersions = () => [], clis = null, failover = null, titles = null, buildId = null,
   getPrefs, setPrefs, shownPrefs, prefsView, provider, providerService, providerName,
   resolveRuntime, defaultRuntime, runtimeList, featuresOf,
   refreshClaudeAccountsLazy, visibleClaudeAccounts, activeAccount, accountById,
@@ -170,6 +170,7 @@ export function createAccountRoutes({
         ui: { uiConfig: ui.get(), ...ui.meta(), lifecycle: ui.lifecycle(), init: true, mutation: null },
         behavior: { insights: ui.behavior.insights() },
         prefs: { prefs: shownPrefs() },
+        usage: { glances: planUsage.glances() },
       };
       if (versionService) init.version = { version: versionService.summary() };
       if (notifications) init.notify = { unread: notifications.unreadCount() };
@@ -348,36 +349,45 @@ export function createAccountRoutes({
     });
   }
 
+  /**
+   * Who is signed in and how much of the plan is used. What is known is shown at once; `usage.reading`
+   * says that newer numbers are being read, and `wait=1` answers when they are there.
+   */
   async function accountApi(res, url) {
     const requested = url.searchParams.get('runtime');
     const rt = requested ? resolveRuntime(requested) : defaultRuntime();
     if (requested && !rt) throw new HttpError(400, '没有这个 AI 服务或账号');
-    const force = url.searchParams.get('refresh') === '1';
+    const manual = url.searchParams.get('refresh') === '1';
+    const id = idOfRuntime(rt);
+    const where = {
+      provider: rt.provider, runtime: id,
+      ...(rt.machine ? { machine: rt.machine, machineName: remoteSvcs.nameOf(rt.machine) } : {}),
+      ...(!rt.machine && ['claude', 'codex', 'gemini'].includes(rt.provider) ? { [`${rt.provider}Account`]: rt.account } : {}),
+    };
+    if (isAgent(rt)) return sendJson(res, 200, { account: null, version: null, usage: null, fetchedAt: null, ...where });
     try {
-      if (rt.machine) {
-        const svc = remoteSvcs.service(catalogKey(rt));
-        if (!svc) throw new Error('这台电脑没有接入');
-        const { account: acct, version, usage, fetchedAt } = await svc.get({ force });
-        return sendJson(res, 200, {
-          account: acct, version, usage, fetchedAt, provider: rt.provider, runtime: idOfRuntime(rt),
-          machine: rt.machine, machineName: remoteSvcs.nameOf(rt.machine),
-        });
-      }
-      if (rt.provider === 'gemini') {
-        const svc = geminiService(rt.account);
-        return sendJson(res, 200, { ...(await svc.get({ force })), provider: 'gemini', geminiAccount: rt.account, runtime: runtimeId('gemini', rt.account) });
-      }
-      if (rt.provider === 'codex') {
-        const svc = codexService(rt.account);
-        return sendJson(res, 200, { ...(await svc.get({ force })), provider: 'codex', codexAccount: rt.account, runtime: runtimeId('codex', rt.account) });
-      }
-      if (isAgent(rt)) return sendJson(res, 200, { account: null, version: null, usage: null, fetchedAt: null, provider: rt.provider, runtime: idOfRuntime(rt) });
-      if (acpAdapter(rt.provider)) return sendJson(res, 200, { ...(await providerService(rt.provider).get({ force })), provider: rt.provider, runtime: rt.provider });
-      const { account: acct, version, usage, fetchedAt } = await accountService(rt.account).get({ force });
-      return sendJson(res, 200, { account: acct, version, usage, fetchedAt, provider: 'claude', claudeAccount: rt.account, runtime: runtimeId('claude', rt.account) });
+      const svc = rt.machine ? remoteSvcs.service(catalogKey(rt)) : rt.provider === 'claude' ? accountService(rt.account) : providerService(catalogKey(rt));
+      if (!svc) throw new Error('这台电脑没有接入');
+      if (!svc.readUsage) return sendJson(res, 200, { ...(await svc.get({ force: manual })), ...where });
+      const known = planUsage.view(id);
+      const read = planUsage.read(id, { trigger: manual ? 'manual' : 'page', manual });
+      // Who is signed in is answered from what is known too; a change from outside shows the next time.
+      const who = svc.get({ force: manual }).catch((err) => { if (!known?.at && !svc.info()) throw err; return svc.info(); });
+      who.catch(() => {});
+      if (manual || !known?.at || url.searchParams.get('wait') === '1') await read;
+      const { account = null, version = null } = (manual ? null : svc.info()) || await who || {};
+      const usage = planUsage.view(id);
+      const signIn = rt.provider === 'claude' ? await signInOf(id) : null;
+      return sendJson(res, 200, { account, version, usage, fetchedAt: usage?.at ?? null, ...(signIn ? { signIn } : {}), ...where });
     } catch (err) {
       throw new HttpError(502, `读取账号信息失败：${err.message}`);
     }
+  }
+
+  /** The list of services was opened on some page: numbers that are too old are read, and reach every page as events. */
+  function lookAtUsage(res) {
+    planUsage.look();
+    return sendJson(res, 202, { glances: planUsage.glances() });
   }
 
   async function resetCredit(req, res) {
@@ -389,6 +399,7 @@ export function createAccountRoutes({
     if (!svc?.resetCredit) throw new HttpError(409, '该运行环境不支持重置卡');
     try {
       const outcome = await svc.resetCredit(body);
+      planUsage.expire(body.runtime);
       return sendJson(res, 200, { outcome, runtime: body.runtime });
     } catch {
       throw new HttpError(502, '无法核对重置状态，请刷新该账号额度后再确认');
@@ -427,5 +438,5 @@ export function createAccountRoutes({
     return sendJson(res, 200, { commands: list, loading: Boolean(!list.length && (svc.probing || svc.checking)) });
   }
 
-  return { updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, accountApi, resetCredit, commandsApi };
+  return { updatePrefs, uiApi, providersApi, checkProvider, acpDiagnostics, claudeAccountsApi, accountApi, lookAtUsage, resetCredit, commandsApi };
 }

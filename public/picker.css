@@ -36,7 +36,7 @@ button.picker-crumb:hover, button.picker-crumb:focus-visible, .picker-up:hover, 
 .glogin-open { align-self: flex-start; text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
 .glogin-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .glogin-code { flex: 1 1 220px; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); }
-.glogin-form .btn { min-height: 44px; }
+.glogin-form .btn, .glogin-body > .btn { min-height: 44px; }
 .glogin-error { color: var(--danger); margin: 0; font-size: 14px; }
 
 /* Service rows with a name of the owner's own (runtime-alias.js) */

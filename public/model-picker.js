@@ -7,7 +7,7 @@ import { isConnectionError, reportLost, whenOnline } from './live.js';
 import { setLifecycle, setServerFeatures, setUiConfig } from './ui-prefs.js';
 import { setVersionState } from './version.js';
 import { renderAccountTrigger } from './sidebar-footer.js';
-import { getCachedUsageGlance, onUsageCacheChange, prefetchGlances } from './usage.js';
+import { getCachedUsageGlance, lookAtUsage, onUsageCacheChange } from './usage.js';
 import { PERM_LABEL, PERM_SHORT, setWidgetState } from './widget-registry.js';
 import { setContextMeter } from './context-meter.js';
 import { openGeminiLogin } from './gemini-login.js';
@@ -286,7 +286,7 @@ function renderRuntimes(sel, { canAddGemini, canAddCodex }) {
     text.append(el('span', 'model-opt-name', r.name));
     const from = r.alias ? [r.baseName] : [];
     const desc = !r.available ? [...from, (r.provider === 'gemini' || r.provider === 'codex') && r.detail, r.message].filter(Boolean).join(' · ') : [...from, r.detail].filter(Boolean).join(' · ');
-    // How much of the plan is left, where the owner picks a service (read lazily, see usage.js).
+    // How much of the plan is left, where the owner picks a service (usage.js).
     const glance = r.features?.quota === false ? { level: 'ok', label: '：未知' } : r.available ? getCachedUsageGlance(r.id) : null;
     if (desc || glance) {
       const d = el('span', 'model-opt-desc', desc || '');
@@ -364,7 +364,6 @@ export function renderModelPop() {
   // that was removed leaves nothing else to choose from than the services.
   const agent = isAgentId(sel.runtime);
   ui.runtimeBox.hidden = state.runtimes.length < 2 && !canAddGemini && !canAddCodex && !agent;
-  if (!ui.runtimeBox.hidden) prefetchGlances(state.runtimes.filter((r) => r.available && r.features?.quota !== false).map((r) => r.id));
   // A name being typed is not swept away by a quota figure arriving.
   if (!isEditingAlias()) renderRuntimes(sel, { canAddGemini, canAddCodex });
 

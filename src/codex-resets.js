@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isoOfSec } from './account.js';
 
 // app-server v2: GetAccountRateLimitsResponse.rateLimitResetCredits is independent of
 // rateLimits.credits (paid usage). Never expose the backend's opaque credit id.
@@ -39,7 +40,7 @@ export function codexUsage(raw, email) {
   const rate = response.rateLimits || Object.values(response.rateLimitsByLimitId || {})[0];
   const limits = ['primary', 'secondary'].filter(k => rate?.[k]).map(k => ({
     name: k === 'primary' ? 'Codex 主额度' : 'Codex 长周期额度', percent: rate[k].usedPercent,
-    resetsAt: rate[k].resetsAt ? new Date(rate[k].resetsAt * 1000).toISOString() : null,
+    resetsAt: rate[k].resetsAt ? isoOfSec(rate[k].resetsAt) : null,
     // Before the protocol told the length, the first window was the 5-hour one and the second the weekly.
     windowMins: rate[k].windowDurationMins || (k === 'primary' ? 5 * 60 : 7 * 24 * 60),
   }));

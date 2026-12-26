@@ -99,11 +99,11 @@ export function cleanSubscription(raw) {
   return { endpoint, keys: { p256dh: b64u(p256dh), auth: b64u(auth) } };
 }
 
-/** What the service worker shows: title, text, and which conversation a tap opens. */
+/** What the service worker shows: title, text, and which conversation or page a tap opens. */
 export function pushPayload(item) {
   const data = {
     id: item.id, title: item.title || 'MambaBot', body: item.body || '', severity: item.severity || 'normal',
-    kind: item.kind || 'info', ts: item.ts, ...(item.convId ? { convId: item.convId } : {}),
+    kind: item.kind || 'info', ts: item.ts, ...(item.convId ? { convId: item.convId } : {}), ...(item.open ? { url: `/#${item.open}` } : {}),
   };
   let text = JSON.stringify(data);
   while (Buffer.byteLength(text) > MAX_PLAINTEXT && data.body) {

@@ -228,6 +228,30 @@ test('Antigravity provider switching, grouped models + effort, quota, session re
   } finally { await ctx.app.close(); await dirs.cleanup(); }
 });
 
+test('a sign-in that is over ends the reply as failed; an answer that only quotes the notice does not', async () => {
+  const dirs = await makeDirs();
+  const fixture = fileURLToPath(new URL('./fixtures/fake-gemini.mjs', import.meta.url));
+  const ctx = await startApp(dirs, { geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: dirs.root, geminiEmail: 'gemini@example.test' });
+  try {
+    const cookie = await login(ctx.port, ctx.password);
+    const api = (method, path, body) => request(ctx.port, method, path, { body, cookie });
+    assert.equal((await api('PUT', '/api/prefs', { provider: 'gemini' })).status, 200);
+    const conv = (await api('POST', '/api/conversations', {})).json.conversation.id;
+    const ask = async (text) => {
+      const sent = await api('POST', `/api/conversations/${conv}/messages`, { text });
+      assert.equal(sent.status, 201, sent.text);
+      return (await readEvents(ctx.port, `/api/conversations/${conv}/events?run=${sent.json.run.id}&after=0`, cookie)).events;
+    };
+    assert.equal(finalStatus(await ask('mention sign-out')), 'done');
+    const events = await ask('sign-out');
+    assert.equal(finalStatus(events), 'error');
+    assert.match(events.find((e) => e.type === 'status' && e.error).error, /登录已失效，需要重新登录：Authentication expired/);
+    const { availability } = (await api('GET', '/api/providers')).json.providers.find((p) => p.id === 'gemini');
+    assert.equal(availability.state, 'authentication_required');
+    assert.equal((await api('POST', `/api/conversations/${conv}/messages`, { text: 'again' })).status, 409);
+  } finally { await ctx.app.close(); await dirs.cleanup(); }
+});
+
 test('verification-required account is visible but cannot replace Claude or create a broken chat', async () => {
   const dirs = await makeDirs();
   const fixture = fileURLToPath(new URL('./fixtures/fake-gemini.mjs', import.meta.url));

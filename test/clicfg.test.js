@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CliSettings, coerce, fieldsOf, nest, toolOf } from '../src/cli-settings.js';
 import { CliInstaller } from '../src/cli-install.js';
+import { loginStep } from '../src/login-step.js';
 import { RemoteHosts } from '../src/remote-runtimes.js';
 import { isSafeUiMcpTool } from '../src/ui-mcp.js';
 import { finalStatus, login, makeDirs, readEvents, request, startApp, textOf } from './helpers.js';
@@ -234,8 +235,8 @@ test('one-tap install: a missing CLI installs, its service appears without a res
       await sleep(100);
     }
     assert.equal(item.state, 'installed', item.message);
-    assert.match(item.login.command, /^CODEX_HOME=\S+ \S+ login --device-auth$/);
-    assert.match(item.login.where, /终端/);
+    assert.match(item.login.command, /CODEX_HOME=.+ login --device-auth$/);
+    assert.match(item.login.where, /终端|PowerShell/);
     const runtimes = (await api('GET', '/api/models')).json.runtimes;
     assert.ok(runtimes.some((r) => r.id === 'codex'), runtimes.map((r) => r.id).join());
     assert.equal((await api('PUT', '/api/prefs', { provider: 'codex' })).status, 200);
@@ -386,4 +387,16 @@ test('Antigravity defaultEffort setting updates /api/models, provider switching,
     await ctx.app.close();
     await dirs.cleanup();
   }
+});
+
+test('the sign-in command names the CLI here and the folder of the login, in the words of the shell there', () => {
+  const linux = (tool, o) => loginStep(tool, { windows: false, ...o }).command;
+  const windows = (tool, o) => loginStep(tool, { windows: true, ...o }).command;
+  assert.equal(linux('claude', { bin: '/home/me/.local/bin/claude' }), '/home/me/.local/bin/claude auth login');
+  assert.equal(linux('claude', { bin: '/opt/claude', dir: "/home/me/it's two" }), "CLAUDE_CONFIG_DIR='/home/me/it'\\''s two' /opt/claude auth login");
+  assert.equal(linux('codex', { bin: '/opt/codex', dir: '/home/me/codex' }), 'CODEX_HOME=/home/me/codex /opt/codex login --device-auth');
+  assert.equal(linux('agy', { bin: '/opt/agy', dir: '/home/me/agy' }), '/opt/agy acp --login --gemini-dir /home/me/agy');
+  assert.equal(windows('claude', { bin: 'C:\\My Tools\\claude.exe' }), "& 'C:\\My Tools\\claude.exe' auth login");
+  assert.equal(windows('claude', { bin: 'C:\\claude.exe', dir: 'C:\\two' }), "$env:CLAUDE_CONFIG_DIR='C:\\two'; & 'C:\\claude.exe' auth login");
+  assert.equal(loginStep('claude', { machine: '书房电脑' }).command, 'claude auth login');
 });

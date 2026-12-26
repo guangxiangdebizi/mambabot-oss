@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   CLI_TOOLS, UPDATE_TIMEOUT, binVersion, discoverBins, installManaged, npmManifest, npmRegistries, runCommand,
 } from './cli-tools.js';
+import { loginStep } from './login-step.js';
 import { REMOTE_TOOLS, TOOL_NAME } from './remote-runtimes.js';
 
 const REMOTE_CLI = { gemini: 'agy' };
@@ -21,7 +22,6 @@ const PROVIDER = { claude: 'claude', codex: 'codex', agy: 'gemini' };
 const WIN = process.platform === 'win32';
 
 const exists = (p) => access(p).then(() => true, () => false);
-const quote = (s) => (/^[\w./:@=-]+$/.test(String(s)) ? String(s) : WIN ? `"${String(s).replace(/"/g, '\\"')}"` : `'${String(s).replace(/'/g, "'\\''")}'`);
 const lastLine = (s) => String(s || '').trim().split('\n').map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 200) || '';
 
 export class CliInstaller {
@@ -153,28 +153,7 @@ export class CliInstaller {
   /** What the owner runs once to sign in, and where. */
   loginStep(tool, host) {
     const { cfg } = this;
-    const args = CLI_TOOLS[tool].login.join(' ');
-    if (host) {
-      return {
-        where: `在「${this.rt.remoteSvcs?.nameOf?.(host) || host}」上打开终端运行`,
-        command: `${CLI_TOOLS[tool].bin} ${args}`,
-        hint: tool === 'agy' ? '请在那台电脑上按官方提示登录 Google 账号，完成后回到这里检查连接。'
-          : tool === 'codex' ? '会显示一个网址和验证码，在手机或电脑上打开网址、输入验证码即可。' : '按提示在浏览器里登录，再把授权码粘回终端。',
-      };
-    }
-    const bin = quote(cfg[BIN_FIELD[tool]]);
-    if (tool === 'codex') {
-      return {
-        where: '在服务器终端（工具栏 › 终端）里运行', command: `CODEX_HOME=${quote(cfg.codexHome)} ${bin} ${args}`,
-        hint: '会显示一个网址和验证码，在手机或电脑上打开网址、输入验证码即可。',
-      };
-    }
-    if (tool === 'agy') {
-      return {
-        where: '在服务器终端（工具栏 › 终端）里运行', command: `${bin} ${args} --gemini-dir ${quote(cfg.geminiDir)}`,
-        hint: '按提示打开 Google 登录链接，授权后回到这里。',
-      };
-    }
-    return { where: '在服务器终端（工具栏 › 终端）里运行', command: `${bin} ${args}`, hint: '按提示在浏览器里登录，再把授权码粘回终端。' };
+    if (host) return loginStep(tool, { machine: this.rt.remoteSvcs?.nameOf?.(host) || host });
+    return loginStep(tool, { bin: cfg[BIN_FIELD[tool]], dir: { codex: cfg.codexHome, agy: cfg.geminiDir }[tool] });
   }
 }

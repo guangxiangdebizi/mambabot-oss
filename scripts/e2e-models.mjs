@@ -16,7 +16,7 @@ let failed = 0;
 async function shard(browser, size) {
   const touch = size !== '1440x900';
   const dirs = await makeDirs();
-  const ctx = await startApp(dirs);
+  const ctx = await startApp(dirs, { durableRuns: false });
   const c = await client(ctx);
   const models = await until(async () => {
     const list = (await c.api('GET', '/api/models')).runtimes[0].models.filter((m) => m.efforts.includes('high'));

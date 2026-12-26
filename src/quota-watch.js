@@ -1,15 +1,11 @@
-// Quota warnings: every half hour the plan usage each service already reports (Claude Code's
-// get_usage, Codex's account/rateLimits/read, Antigravity's `usage`; the same reads 「额度与用量」
-// shows, cached a minute, no model call) is checked, and a limit that crosses 85% and then 95%
-// is announced once per reset window. What was announced survives restarts
-// (<dataDir>/quota-alerts.json) and is forgotten once its window has reset.
+// Quota warnings: a limit that crosses 85% and then 95% is announced once per reset window, as soon
+// as a reading of the plan says so (plan-usage.js; most come with the replies themselves). What was
+// announced survives restarts (<dataDir>/quota-alerts.json) and is forgotten once its window has reset.
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { runtimeId } from './runtimes.js';
+import { usagePlace } from './notify.js';
 
 export const QUOTA_THRESHOLDS = [85, 95];
-const PATROL_MS = 30 * 60 * 1000;
-const FIRST_PATROL_MS = 3 * 60 * 1000;
 // The same window reported twice may differ by a little in its reset time.
 const SAME_WINDOW_MS = 10 * 60 * 1000;
 // A limit without a reset time counts as one window for a day.
@@ -28,64 +24,31 @@ export function sameWindow(prev, resetsAt, now) {
   return now - Date.parse(prev?.at || 0) < UNKNOWN_WINDOW_MS;
 }
 
-/** The plan usage a runtime reports about its own account; `force`: not the copy of the last minute. */
-export async function readUsage(rt, { provider, account = null, machine = null }, { force = false } = {}) {
-  if (machine) return (await rt.remoteSvcs.service(runtimeId(provider, null, machine))?.get({ force }))?.usage;
-  if (provider === 'gemini') return (await rt.geminiService(account).get({ force })).usage;
-  if (provider === 'codex') return (await rt.codexService(account).get({ force })).usage;
-  if (provider === 'claude') return (await rt.accountService(account).get({ force })).usage;
-  return null;
-}
-
-/** Where usage is read: every runtime that can take replies now (runtime-manager.js). */
-export function usageSources(rt) {
-  return () => rt.runtimeList().filter((r) => r.available).map((r) => ({ id: r.id, name: r.short || r.name, read: () => readUsage(rt, r) }));
-}
-
 const when = (iso) => new Date(iso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 
 export class QuotaWatch {
-  /** @param rt  runtime-manager.js (or `sources`: () => [{ id, name, read }]) */
-  constructor({ dataDir, rt = null, sources = rt ? usageSources(rt) : () => [], notifications = null, log = console, now = () => Date.now(), patrol = false }) {
-    Object.assign(this, { sources, notifications, log, now, auto: patrol });
+  constructor({ dataDir, notifications = null, log = console, now = () => Date.now() }) {
+    Object.assign(this, { notifications, log, now });
     this.file = join(dataDir, 'quota-alerts.json');
     this.alerts = {}; // `<runtime>|<limit>` → { level, resetsAt, at }
-    this.running = null;
-    this.timers = [];
+    this.saving = Promise.resolve();
   }
 
   async load() {
     const data = await readJson(this.file, {});
     this.alerts = data?.alerts && typeof data.alerts === 'object' ? data.alerts : {};
-    if (this.auto) this.start();
     return this;
   }
 
-  start() {
-    const run = () => this.patrol().catch((err) => this.log.warn('额度巡检失败', err.message));
-    this.timers.push(setTimeout(run, FIRST_PATROL_MS), setInterval(run, PATROL_MS));
-    for (const t of this.timers) t.unref?.();
-  }
-
-  stop() {
-    for (const t of this.timers) clearTimeout(t);
-    this.timers = [];
-  }
-
-  /** One round over every source, one at a time (each read may start a CLI). */
-  patrol() {
-    if (this.running) return this.running;
-    this.running = (async () => {
-      const now = this.now();
-      let changed = this.prune(now);
-      for (const src of this.sources()) {
-        let usage = null;
-        try { usage = await src.read(); } catch { continue; }
-        for (const l of usage?.limits || []) changed = this.check(src, l, now) || changed;
-      }
-      if (changed) await writeJsonAtomic(this.file, { alerts: this.alerts });
-    })().finally(() => { this.running = null; });
-    return this.running;
+  /** A reading came in: `id` and `name` are the first runtime on that account. */
+  seen({ id, name, limits }) {
+    const now = this.now();
+    let changed = this.prune(now);
+    for (const l of limits) changed = this.check({ id, name }, l, now) || changed;
+    if (changed) {
+      this.saving = this.saving.then(() => writeJsonAtomic(this.file, { alerts: this.alerts }))
+        .catch((err) => this.log.warn('额度提醒记录保存失败', err.message));
+    }
   }
 
   /** Drops what was said about windows that have reset. */
@@ -118,6 +81,7 @@ export class QuotaWatch {
       kind: 'quota_warning', severity: level >= 95 ? 'high' : 'normal',
       title: `${src.name} ${brand && label.startsWith(`${brand} `) ? label.slice(brand.length + 1) : label}已用 ${Math.round(percent)}%`,
       body: `${limit.resetsAt ? `${when(limit.resetsAt)} 重置。` : ''}可在「额度与用量」查看。`,
+      open: usagePlace(src.id),
     }).catch(() => {});
     this.log.info(`额度提醒 ${key} ${Math.round(percent)}%`);
     return true;

@@ -56,7 +56,8 @@ import {
 } from './ui-prefs.js';
 import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights, syncBehaviorDock } from './behavior.js';
 import { initMemory, openMemory, refreshMemoryIfOpen } from './memory.js';
-import { initUsage } from './usage.js';
+import { initUsage, lookAtUsage, onUsageEvent } from './usage.js';
+import { initPlaces, openPlace } from './places.js';
 import { initSettings } from './settings.js';
 import { initSidebarFooter, renderAccountTrigger } from './sidebar-footer.js';
 import { setVersionState } from './version.js';
@@ -278,7 +279,8 @@ async function showApp() {
   startTakeover(browserHooks);
   if (!store.get('aw.sb') && getUiConfig().sidebar?.defaultCollapsed && !narrow.matches) document.body.classList.add('sb-collapsed');
   const id = location.hash.slice(1);
-  if (id) await openConversation(id);
+  if (openPlace(id)) startDraft();
+  else if (id) await openConversation(id);
   else startDraft();
   finishSends();
   resumeFileEdit();
@@ -302,6 +304,7 @@ function openModelPop(anchor = ui.modelBtn) {
   (ui.modelPop.querySelector('[aria-checked="true"]') || ui.modelPop.querySelector('.model-opt'))?.focus();
   // Service states change (a check finishing after a restart, a computer coming online).
   loadModels();
+  lookAtUsage();
 }
 
 /* ================= projects ================= */
@@ -1931,8 +1934,9 @@ initUsage({
   defaultRuntime: () => state.defaultRuntime,
   projects: () => state.projects,
   openConversation: (cid) => openConversation(cid),
-  openStatus, openSettings,
+  openStatus, openSettings, reloadModels: loadModels,
 });
+initPlaces({ usage: openUsage });
 initSettings(settingsHooks);
 initChatLinks({ api });
 const watchFiles = createFileWatch({ state, api, render });
@@ -2033,7 +2037,7 @@ initUiPrefs({
   onUploadsEvent: (e) => { watchFiles(e); onStorageEvent(); },
   onTasksEvent: (e) => { onTasksEvent(); onDailyEvent(); onSidebarTasks(e.tasks); },
   onTodosEvent: () => { onTodosEvent(); refreshCenter(); }, onDailyEvent: () => { onDailyEvent(); refreshCenter(); },
-  onModelsEvent: () => loadModels(),
+  onModelsEvent: () => loadModels(), onUsageEvent,
   onProjectsEvent: (e) => { refreshList(); onTeamEvent(e); },
 });
 setFactsProvider(() => {
@@ -2286,7 +2290,8 @@ document.addEventListener('keydown', (e) => {
 narrow.addEventListener('change', () => { setDrawer(false); closePops(); });
 window.addEventListener('hashchange', () => {
   const id = location.hash.slice(1);
-  if (id && id !== state.conv?.id) openConversation(id);
+  if (openPlace(id)) history.replaceState(history.state, '', state.conv ? `#${state.conv.id}` : location.pathname);
+  else if (id && id !== state.conv?.id) openConversation(id);
   else if (!id && state.conv?.id) startDraft(state.draftProject); // Back to where a new chat was begun
 });
 document.addEventListener('visibilitychange', () => {

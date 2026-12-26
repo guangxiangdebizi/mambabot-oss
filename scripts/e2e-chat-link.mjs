@@ -22,7 +22,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN |
 
 async function onScreen(name, screen) {
   const dirs = await makeDirs();
-  const ctx = await startApp(dirs);
+  const ctx = await startApp(dirs, { durableRuns: false });
   const c = await client(ctx);
   const phone = Boolean(screen.hasTouch);
   const check = (what, ok, got = '') => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${what}${ok ? '' : ` (${JSON.stringify(got)})`}`); };

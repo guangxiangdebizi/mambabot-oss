@@ -8,6 +8,7 @@ import { liveAnchor } from './popover-ui.js';
 import { whenInZone as when } from './tasks.js';
 import { segControl, toggleRow } from './settings-sections.js';
 import { devicePushRow } from './push-ui.js';
+import { openPlace } from './places.js';
 
 const NOTIFY_KEY = 'aw.notify';
 const $ = (id) => document.getElementById(id);
@@ -33,17 +34,19 @@ export function registerServiceWorker(onOpenConv) {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js').then((reg) => { swReg = reg; }).catch(() => {});
   navigator.serviceWorker.addEventListener('message', (e) => {
-    if (e.data?.type === 'mambabot:open-conv' && e.data.convId) onOpenConv?.(e.data.convId);
+    if (e.data?.type !== 'mambabot:open-conv') return;
+    if (e.data.convId) onOpenConv?.(e.data.convId);
+    else openPlace(String(e.data.url || '').replace(/^\//, ''));
   });
 }
 
 const notifyEnabled = () => { try { return localStorage.getItem(NOTIFY_KEY) === '1'; } catch { return false; } };
 
-export function showSystemNotification(title, body, { convId = null, tag = null } = {}) {
+export function showSystemNotification(title, body, { convId = null, tag = null, open = null } = {}) {
   if (document.visibilityState === 'visible') return;
   if (!document.title.startsWith('● ')) document.title = `● ${document.title}`;
   if (!notifyEnabled() || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-  const opts = { body: body || title, tag: tag || (convId ? `mb-${convId}` : `mb-${Date.now()}`), icon: '/icon.svg', data: { convId } };
+  const opts = { body: body || title, tag: tag || (convId ? `mb-${convId}` : `mb-${Date.now()}`), icon: '/icon.svg', data: { convId, ...(open ? { url: `/#${open}` } : {}) } };
   if (swReg?.showNotification) {
     swReg.showNotification(title || 'MambaBot', opts).catch(() => {});
     return;
@@ -53,6 +56,7 @@ export function showSystemNotification(title, body, { convId = null, tag = null 
     n.onclick = () => {
       window.focus();
       if (convId) h?.openConversation?.(convId);
+      else openPlace(open);
       n.close();
     };
   } catch { /* ignored */ }
@@ -85,9 +89,9 @@ export function onNotifyEvent(payload) {
       if (document.visibilityState === 'visible' && it.convId !== h?.currentConvId?.()) {
         h?.showBanner?.(`${it.title}${it.body ? `：${it.body}` : ''}`, it.severity === 'urgent' ? 'warn' : 'info');
       }
-      showSystemNotification(it.title, it.body, { convId: it.convId, tag: it.id });
+      showSystemNotification(it.title, it.body, { convId: it.convId, tag: it.id, open: it.open });
     } else {
-      showSystemNotification(it.title, it.body, { convId: it.convId, tag: it.id });
+      showSystemNotification(it.title, it.body, { convId: it.convId, tag: it.id, open: it.open });
     }
   }
   if (inboxOpen) renderInbox();
@@ -193,6 +197,7 @@ async function renderInbox() {
           if (!it.read) h.api('/api/notifications/read', { method: 'POST', body: { id: it.id } }).catch(() => {});
           closeNotifyInbox();
           if (it.convId) h.openConversation?.(it.convId);
+          else openPlace(it.open);
         });
         list.append(row);
       }

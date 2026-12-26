@@ -7,14 +7,14 @@ import { ACP_ADAPTERS, acpConfig, runnerKey } from '../src/acp-adapters.js';
 import { parseRuntime } from '../src/runtimes.js';
 import { managedSpawnOptions } from '../src/proc.js';
 import { computeContextMeter } from '../src/context-meter.js';
-import { usageSources } from '../src/quota-watch.js';
+import { usageServiceOf } from '../src/plan-usage.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/acp-example.mjs', import.meta.url));
 
 test('ACP without a quota or meter does not inherit the Claude account', async () => {
   const rt = { provider: 'qwen', id: 'qwen', available: true };
-  const source = usageSources({ runtimeList: () => [rt], accountService: () => assert.fail('wrong account') })()[0];
-  assert.equal(await source.read(), null);
+  const none = usageServiceOf({ resolveRuntime: () => rt, serviceOf: () => ({ get: async () => ({}) }), accountService: () => assert.fail('wrong account') }, 'qwen');
+  assert.equal(none, null);
   const conv = { settings: rt, messages: [] };
   assert.equal(computeContextMeter(conv).state, 'unsupported');
 });

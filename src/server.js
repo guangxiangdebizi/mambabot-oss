@@ -82,7 +82,11 @@ import { UsageLedger } from './usage-analytics.js';
 import { UnifiedAnalyticsEngine } from './analytics-engine.js';
 import { Failover } from './failover.js';
 import { LimitRerun } from './limit-rerun.js';
-import { QuotaWatch, readUsage } from './quota-watch.js';
+import { QuotaWatch } from './quota-watch.js';
+import { PlanUsage, usageServiceOf } from './plan-usage.js';
+import { runtimeOfReply } from './handoff.js';
+import { createClaudeLogins } from './claude-logins.js';
+import { CLAUDE_LOGIN_PATH, createClaudeLoginRoutes } from './routes-claude-login.js';
 import { ECOSYSTEM_PATH, createEcosystemRoutes } from './routes-ecosystem.js';
 import { SNIPPETS_PATH, createSnippetRoutes } from './routes-snippets.js';
 import { HANDOFF_DOC_PATH, createHandoffDocRoutes } from './routes-handoff.js';
@@ -346,8 +350,26 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const runTools = new RunTools({ dataDir: cfg.dataDir, taskMcp, mediaMcp, browser, projectBrowsers });
 
   const failover = new Failover({ log, rt, catalog, runs, store, audit, notifications, scheduler, getPrefs: () => prefs, setPrefs });
-  wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine, turnFiles, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover });
-  const quota = await new QuotaWatch({ dataDir: cfg.dataDir, rt, notifications, log, patrol: cfg.autoCheckServices !== false }).load();
+  const quota = await new QuotaWatch({ dataDir: cfg.dataDir, notifications, log }).load();
+  const planUsage = await new PlanUsage({
+    dataDir: cfg.dataDir, everyMin: cfg.usageEveryMin, log, service: (id) => usageServiceOf(rt, id),
+    runtimes: () => rt.runtimeList().map((r) => ({ id: r.id, name: r.short || r.name, available: r.available })),
+    onReading: (reading) => quota.seen(reading), onChange: (glances) => events.emit('usage', { glances }),
+  }).load();
+  runs.onPlanUsage = (run, usage) => planUsage.note(runtimeOfReply(run.msg), usage);
+  const usageNow = (id, trigger) => planUsage.read(id, { trigger, within: Math.min(10_000, cfg.limitLookAgainMs ?? 10_000) });
+  runs.readPlan = (run) => usageNow(runtimeOfReply(run.msg), 'limit');
+  wireRunHooks({
+    runs, events, notifications, policy, audit, usageLedger, analyticsEngine, turnFiles, scheduler, runTools, hostFiles, uploads, provider: rt.provider, failover,
+    // For the warnings: what a service did not say in the reply itself is asked for once the reply is over.
+    onReplied: cfg.autoCheckServices === false ? null : (msg) => planUsage.read(runtimeOfReply(msg), { trigger: 'reply' }),
+  });
+
+  const claudeLogins = await createClaudeLogins({
+    cfg, log, rt, notifications, tasksOn: (id) => scheduler.tasks.filter((t) => t.enabled && idOfRuntime(t) === id).length,
+  });
+  if (cfg.autoCheckServices !== false) claudeLogins.watch.start();
+  const claudeLoginRoutes = createClaudeLoginRoutes(claudeLogins);
 
   const serverZone = serverTimeZone();
   const panels = createPanelRoutes({
@@ -414,7 +436,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   scheduler.fire = failover.attach(chats, taskMcp);
   scheduler.reruns = new LimitRerun({
     scheduler, store, runs, chats, limitOver: rt.limitOver, lookAgainMs: cfg.limitLookAgainMs,
-    readUsage: (id) => readUsage(rt, rt.resolveRuntime(id) || {}, { force: true }),
+    readUsage: (id) => usageNow(id, 'rerun'),
   });
   if (cfg.durableRuns) {
     await recoverRuns(runs, {
@@ -456,7 +478,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     activeGeminiAccount: rt.activeGeminiAccount, geminiAccountById: rt.geminiAccountById,
     codex: rt.codex, codexService: rt.codexService, visibleCodexAccounts: rt.visibleCodexAccounts,
     activeCodexAccount: rt.activeCodexAccount, codexAccountById: rt.codexAccountById,
-    remoteSvcs: rt.remoteSvcs, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover, titles,
+    remoteSvcs: rt.remoteSvcs, planUsage, signInOf: claudeLogins.signInOf, ui, events, buildId, versionService, notifications, cliVersions: rt.cliVersions, clis, failover, titles,
     getPrefs: () => prefs, setPrefs, shownPrefs, prefsView: rt.prefsView, provider: rt.provider,
     providerService: rt.providerService, providerName: rt.providerName,
     resolveRuntime: rt.resolveRuntime, defaultRuntime: rt.defaultRuntime, runtimeList: rt.runtimeList, featuresOf: rt.featuresOf,
@@ -554,8 +576,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/claude-accounts' && method === 'GET') return accounts.claudeAccountsApi(res);
     if (path.startsWith('/api/gemini-accounts') && await geminiAccountRoutes(req, res, path, method)) return;
     if (path.startsWith('/api/codex-accounts') && await codexAccountRoutes(req, res, path, method)) return;
+    if (CLAUDE_LOGIN_PATH.test(path)) return claudeLoginRoutes.api(req, res, method);
     if (AGENTS_PATH.test(path)) return agentRoutes.api(req, res, path, method);
     if (path === '/api/account' && method === 'GET') return accounts.accountApi(res, url);
+    if (path === '/api/account/look' && method === 'POST') return accounts.lookAtUsage(res);
     if (path === '/api/account/reset-credit' && method === 'POST') return accounts.resetCredit(req, res);
     if (path === '/api/commands' && method === 'GET') return accounts.commandsApi(res, url);
     if (path === '/api/system' && method === 'GET') {
@@ -667,7 +691,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   return {
     server, secretPath, accountService: rt.accountService, scheduler, taskMcp, mediaMcp, catalog, uploads,
     remoteImages, hostFiles, machines, monitor, linkWatch, side, browser, runs, store, memory, versionService, notifications, clis,
-    pty, projectConfig, checkpoints, turnFiles, snapshots, uploadCleanup, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota,
+    pty, projectConfig, checkpoints, turnFiles, snapshots, uploadCleanup, policy, audit, devices, extensions, usageLedger, analyticsEngine, failover, quota, planUsage, claudeLogins,
     listen() {
       return new Promise((resolve) => server.listen(cfg.port, cfg.host, () => resolve(server.address())));
     },
@@ -678,7 +702,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       memory.stop();
       versionService.stop();
       clis.stop();
-      quota.stop();
+      claudeLogins.watch.stop();
       analyticsEngine.stop();
       health.stop();
       disk.stop();
@@ -694,11 +718,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
       hearing.stop();
       agentRoutes.stop();
       server.close();
-      await Promise.all([rt.geminiLogin.stop(), rt.codexLogin.stop()]);
+      await Promise.all([rt.geminiLogin.stop(), rt.codexLogin.stop(), claudeLogins.login.stop()]);
       await runs.shutdown();
       await turnFiles.flush();
       server.closeAllConnections();
-      await Promise.all([store.flushAll(), linkStats.save(), linkWatch.close(), checkpoints.flush(), usageLedger.flush()]);
+      await Promise.all([store.flushAll(), linkStats.save(), linkWatch.close(), checkpoints.flush(), usageLedger.flush(), planUsage.close()]);
       clearInterval(browser?.idleTimer);
     },
   };

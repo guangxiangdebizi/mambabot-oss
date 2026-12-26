@@ -25,6 +25,9 @@ export class NotifyError extends Error {
   }
 }
 
+/** Where on the page a notification leads that is about no conversation (public/places.js reads it). */
+export const usagePlace = (runtime) => `~usage/${encodeURIComponent(runtime)}`;
+
 export function defaultNotifyConfig() {
   return {
     enabled: true,
@@ -83,7 +86,8 @@ export function isInQuietHours(qh, now = new Date()) {
 }
 
 export function buildChannelRequest(ch, item, baseUrl = '') {
-  const link = item.convId && baseUrl ? `${baseUrl.replace(/\/+$/, '')}/#${encodeURIComponent(item.convId)}` : '';
+  const place = item.convId ? encodeURIComponent(item.convId) : item.open;
+  const link = place && baseUrl ? `${baseUrl.replace(/\/+$/, '')}/#${place}` : '';
   const title = `MambaBot · ${item.title}`;
   const text = [item.body, link ? `链接：${link}` : ''].filter(Boolean).join('\n');
 
@@ -278,6 +282,11 @@ export class NotificationHub {
     return this.list();
   }
 
+  /** What these said no longer holds: they stop asking for attention. */
+  withdraw(ids) {
+    return this.markMatching((item) => ids.includes(item.id));
+  }
+
   async clear() {
     this.inbox = [];
     await this.saveInbox();
@@ -328,8 +337,11 @@ export class NotificationHub {
     });
   }
 
-  /** Records an in-app notification, broadcasts live over SSE, and dispatches outbound channels. */
-  async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null, replyId = null } = {}) {
+  /**
+   * Records an in-app notification, broadcasts live over SSE, and dispatches outbound channels.
+   * `open`: where a click leads when that is no conversation (usagePlace).
+   */
+  async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null, replyId = null, open = null } = {}) {
     const sev = SEVERITIES.includes(severity) ? severity : 'normal';
     const item = {
       id: randomUUID(),
@@ -341,6 +353,7 @@ export class NotificationHub {
       ...(convId ? { convId } : {}),
       ...(replyId ? { replyId } : {}),
       ...(taskId ? { taskId } : {}),
+      ...(open ? { open } : {}),
       read: false,
     };
     this.inbox.unshift(item);

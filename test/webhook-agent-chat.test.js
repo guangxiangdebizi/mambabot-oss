@@ -341,7 +341,7 @@ test('it is offered as what it is: no default, no model, no quota, no side quest
   assert.deepEqual([mine.name, mine.models], [agent.label, undefined]);
   assert.ok(!(await app.taskMcp.call('get_failover_chain', {})).runtimes.some((r) => r.runtime === agent.runtime));
   app.quota.alerts = {};
-  await app.quota.patrol();
+  await app.planUsage.look();
   assert.deepEqual(Object.keys(app.quota.alerts).filter((k) => k.startsWith('webhook')), []);
   assert.ok(!(await c.api('GET', '/api/doctor')).checks.find((x) => x.id === 'runtimes').detail.includes(agent.name));
 });

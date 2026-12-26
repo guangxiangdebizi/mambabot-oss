@@ -192,6 +192,7 @@ async function renewCodexProfile(dir, target) {
     return { phase: 'failed', message: '选中的空间或邮箱与原账号不一致，原账号未更改。请选中原空间重新登录。' };
   }
   await writeJsonAtomic(path, rawReplacement);
+  svc.signedInAt = Date.now();
   await svc.readAccount();
   await svc.check({ force: true }).catch(() => {});
   const label = svc.workspaceName || svc.email || target.email || '原空间';

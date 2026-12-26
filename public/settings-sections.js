@@ -87,6 +87,8 @@ export function providersSection(section, h, nav = null) {
           row.append(text);
           item.append(row);
           const cli = cliSettingsLink(p.id, nav);
+          const claude = /^claude(@|$)/.test(p.id) && (p.machine ? p.id : h.runtimes?.().find((r) => r.provider === 'claude' && !r.machine)?.id);
+          const signIn = claude && h.openUsage ? linkBtn('登录到期与重新登录', 'link-btn', () => h.openUsage(claude)) : null;
           if (p.availability) {
             const meta = el('div', 'set-radio-meta');
             const st = el('span', 'sheet-muted', p.availability.message);
@@ -114,9 +116,9 @@ export function providersSection(section, h, nav = null) {
             if (cli) acts.append(cli);
             meta.append(st, acts);
             item.append(meta);
-          } else if (cli) {
+          } else if (cli || signIn) {
             const meta = el('div', 'set-radio-meta set-radio-meta-end');
-            meta.append(cli);
+            meta.append(...[signIn, cli].filter(Boolean));
             item.append(meta);
           }
           list.append(item);

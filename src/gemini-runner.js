@@ -9,7 +9,7 @@ import { buildContextMeter, createMeterEmitter, extractGeminiContext } from './c
 import { pathTo } from './store.js';
 import {
   VERIFICATION_ERROR, VERIFICATION_REQUIRED, acpContent, acpToolOutput, clipStr, geminiSessionPlan,
-  historyText, limitNotice, normalizeAcpTool, resolveGeminiMode, resolveGeminiSelection, safeAcpJson,
+  historyText, limitNotice, normalizeAcpTool, resolveGeminiMode, resolveGeminiSelection, safeAcpJson, signedOutNotice,
 } from './gemini-protocol.js';
 import { usedUp } from './limit-reset.js';
 import { killProcessTree } from './proc.js';
@@ -337,20 +337,23 @@ export class GeminiRunner {
     const text = `${run.msg.parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n')}\n${extraText}`;
     // Antigravity reports a blocked account as message text, but the model can also just talk about
     // verification (e.g. a site's captcha). Only the fixed no-tool probe can tell the two apart.
-    if (!this.adapter && VERIFICATION_REQUIRED.test(text) && await this.accountBlocked(run)) throw new Error(VERIFICATION_ERROR);
+    if (!this.adapter && VERIFICATION_REQUIRED.test(text) && await this.accountIs('verification_required', run)) throw new Error(VERIFICATION_ERROR);
+    // So is a sign-in that is over.
+    const signedOut = !this.adapter && signedOutNotice(text);
+    if (signedOut && !run.stopRequested && await this.accountIs('authentication_required', run)) throw new Error(`登录已失效，需要重新登录：${signedOut}`);
     // A turn cut off by a limit also ends as if done. Its usage tells that from an answer about limits.
     const limit = !this.adapter && limitNotice(text);
     if (limit && !run.stopRequested && await this.atLimit(run)) throw new Error(limit);
     if (result?.stopReason !== 'end_turn' && !run.stopRequested) throw new Error(`${this.name} 本轮未完成，请检查连接或模型限制`);
   }
 
-  async accountBlocked(run) {
+  async accountIs(state, run) {
     const svc = run.geminiService;
-    return svc ? (await svc.check({ force: true, probe: true })).state === 'verification_required' : true;
+    return svc ? (await svc.check({ force: true, probe: true })).state === state : true;
   }
 
   async atLimit(run) {
-    const usage = await run.geminiService?.probeUsage?.({ force: true });
+    const usage = await this.manager.readPlan?.(run);
     return usedUp(usage, run.msg.modelUsed || run.msg.requested?.model).length > 0;
   }
 

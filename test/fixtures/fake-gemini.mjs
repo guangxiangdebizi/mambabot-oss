@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve as fullPath } from 'node:path';
 import { START_MS, change, pathOf, readText, sleep, stepsIn } from './fake-files.mjs';
 import { fromAcp, isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
@@ -20,6 +20,7 @@ if (args[0] === 'login') {
   await new Promise(() => {});
 }
 if (args[0] === 'usage') {
+  if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, 'usage\n');
   const home = process.env.HOME || '';
   const link = join(home, '.gemini');
   if (existsSync(join(link, 'fake-no-quota'))) {
@@ -38,15 +39,15 @@ if (args[0] === 'usage') {
           {
             name: 'Gemini Models',
             buckets: [
-              { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.72, reset_time: '2026-12-09T12:00:00Z' },
-              { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.996, reset_time: '2026-12-15T16:00:00Z' },
+              { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.72, reset_time: new Date(Date.now() + 3 * 3600_000).toISOString() },
+              { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.996, reset_time: new Date(Date.now() + 90 * 3600_000).toISOString() },
             ],
           },
           {
             name: 'Claude and GPT models',
             buckets: [
               { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
-              { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.85, reset_time: '2026-12-15T16:00:00Z' },
+              { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.85, reset_time: new Date(Date.now() + 90 * 3600_000).toISOString() },
             ],
           },
         ],
@@ -71,6 +72,9 @@ const saveSessions = (data) => {
 // Once Google blocks the account, every prompt (the readiness probe too) gets the notice.
 const blockedPath = geminiDir ? join(geminiDir, 'fake-blocked') : '';
 const blocked = () => Boolean(blockedPath) && existsSync(blockedPath);
+// The same once its sign-in is over.
+const SIGNED_OUT = 'Authentication expired. Please log back in.';
+const signedOutPath = geminiDir ? join(geminiDir, 'fake-signed-out') : '';
 
 let seq = 0;
 let sessionId = 'fake-gemini-session';
@@ -320,6 +324,11 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       const priorTurns = sessions[sessionId] || 0;
       if (blocked()) {
         answer(m.id, '⚠ Verification Required');
+      } else if (signedOutPath && (text === 'sign-out' || existsSync(signedOutPath))) {
+        writeFileSync(signedOutPath, '1');
+        answer(m.id, SIGNED_OUT);
+      } else if (text === 'mention sign-out') {
+        answer(m.id, `网站上的提示是：\n${SIGNED_OUT}`);
       } else if (text.includes('<source-')) { // 发送前翻译 (translate.js)
         if (text.includes('translate-quota')) answer(m.id, '\n⚠ Individual quota reached. Resets in 3h.\n');
         else if (text.includes('translate-tool')) {

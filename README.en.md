@@ -155,6 +155,8 @@ File links and back-quoted paths in replies, your attachments, delivered file ca
 - **Antigravity / Gemini**: the Antigravity CLI (`agy`) or the official `gemini` CLI, listing every model your plan offers.
 - **Agents on other platforms**: Feishu aily, Doubao AI coworkers and any other webhook service can be picked in chats and scheduled tasks. Only the text of that one message is sent; see [docs/external-agents.md](docs/external-agents.md) (Chinese).
 - **Switch over when a quota runs out**: order your services under Settings › AI 服务 › 额度用完时自动换用. When one runs out of quota, is logged out or its computer cannot be reached, the reply moves on to the next and opens by saying what moved and why; this can be limited to scheduled tasks. You are warned once at 85% and once at 95%.
+- **Plan usage, read only when needed**: the 5-hour and weekly limits of every service are under Settings › 额度与用量. Most numbers come with the replies themselves; an account nobody uses or looks at is never asked. When a service gives no numbers, the page says so and keeps the last ones.
+- **Told before a sign-in ends**: five days and one day before a Claude login runs out you get a notice. It leads to the command that signs you in again and says where to run it, for connected computers too.
 - **Context travels with a switch**: when a chat moves to another service, account or computer, the new one gets the commands run, files changed, errors and recent pictures of each earlier turn, within a fixed budget that drops the oldest turns first.
 - Every chat and every scheduled task keeps its own service and account; the model picker at the top of a chat decides where new chats start. Each service's 5-hour and weekly usage is under Settings › 额度与用量.
 
@@ -448,6 +450,8 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | Workbench › daily tasks: your planner service and its bearer token file; hidden when unset |
 | `TZ` | `UTC` in `serve.sh` | Scheduled tasks run in this time zone |
 | `AW_SNAPSHOT_DAYS` | `7` | Daily data snapshots kept, in `…-snapshots` next to the data directory; `0` turns them off |
+| `AW_USAGE_EVERY_MIN` | `15` | Minutes between two reads of an account's 5-hour limit; the weekly one waits in proportion (about 8 hours) |
+| `AW_CLAUDE_WEB_LOGIN` | `0` | `1`: go through `claude auth login` on the page (open the address, paste the code back). Only for a MambaBot you run for yourself, see [Accounts and Anthropic's terms](#accounts-and-anthropics-terms) |
 | `AW_CHECKPOINTS` | `30` | File snapshot entries kept per chat; older ones can no longer be undone |
 | `AW_CONV_CACHE_MB` | 1% of memory | Whole conversations kept in memory, by size on disk; the others are read when opened |
 | `AW_CASEBOOK` | `~/.claude/casebook/cases.jsonl` | Your past corrections, one JSON object per line; the closest few go along with each message, whichever AI answers. Nothing is added without the file; empty turns it off |
@@ -565,6 +569,7 @@ MambaBot is a web front end for the official Claude Code using your own account,
 
 - It runs only the unmodified `claude` CLI published by Anthropic and never replaces its login.
 - "Several Claude accounts" only switches `CLAUDE_CONFIG_DIR`; you sign each account in yourself with `/login` on the server.
+- Anthropic [does not permit third-party applications to offer Claude.ai login](https://code.claude.com/docs/en/legal-and-compliance), so before a login ends the page only names the command to run. If you turn on `AW_CLAUDE_WEB_LOGIN` for yourself, the page shows the address that `claude auth login` prints and hands it the one-time code you paste, without keeping or logging it; `claude` itself signs in. Leave it off on a site that others use.
 - It never reads, stores or relays your Claude credentials. The web login secret only opens MambaBot and has nothing to do with your Claude account; the whole `~/.claude` directory is blocked in the file panel, the reader and `show_file`.
 
 **What to keep in mind**

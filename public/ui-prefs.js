@@ -332,6 +332,7 @@ export function startAppEvents() {
       todos: on((p) => { if (p) hooks.onTodosEvent?.(p); }),
       daily: on((p) => { if (p) hooks.onDailyEvent?.(p); }),
       models: on((p) => { if (p) hooks.onModelsEvent?.(p); }),
+      usage: on((p) => { if (p?.glances) hooks.onUsageEvent?.(p.glances); }),
       projects: on((p) => { if (p) hooks.onProjectsEvent?.(p); }),
       // model-picker.js, which holds them, listens first; then what shows them (onPrefs).
       prefs: on((p) => { if (p?.prefs) window.dispatchEvent(new CustomEvent('mambabot:prefs', { detail: p.prefs })); }),

@@ -1,7 +1,7 @@
 // Multi-provider, multi-account & remote runtime orchestration extracted from src/server.js
 // so server.js stays slim and within architectural line-count guardrails. Pure domain module
 // with zero HTTP/route imports.
-import { rm } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { GeminiService } from './gemini.js';
@@ -21,6 +21,7 @@ import { resolveServiceTier, semverGte } from './vendor-caps.js';
 
 const RECHECK_FAILED_MS = 10 * 60 * 1000;
 const RECHECK_ACCOUNT_MS = 30 * 1000;
+const RECHECK_UNSIGNED_MS = 10 * 60 * 1000;
 
 export const FEATURES = {
   ...ACP_FEATURES,
@@ -279,9 +280,19 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs, agents
     lastAccountCheck = Date.now();
     for (const [i, a] of claudeAccounts.entries()) {
       const svc = accountServices.get(a.id);
-      if (i > 0 && svc && svc.authState !== 'ready' && !svc.probing) svc.get({ force: true }).catch(() => {});
-      else if (i === 0 && svc && !svc.data && !svc.probing) svc.get().catch(() => {});
+      if (!svc || svc.probing) continue;
+      if (i > 0 && svc.authState !== 'ready') askUnsigned(a, svc).catch(() => {});
+      else if (i === 0 && !svc.data) svc.get().catch(() => {});
     }
+  }
+  /** Asking starts a CLI: one that is not signed in is asked again when its sign-in file has changed, and now and then (macOS keeps none). */
+  const unsigned = new Map(); // account id -> { stamp, at } of the last question
+  async function askUnsigned(a, svc) {
+    const stamp = await stat(join(a.dir || join(homedir(), '.claude'), '.credentials.json')).then((s) => s.mtimeMs, () => 0);
+    const last = unsigned.get(a.id);
+    if (last?.stamp === stamp && Date.now() - last.at < RECHECK_UNSIGNED_MS) return;
+    unsigned.set(a.id, { stamp, at: Date.now() });
+    await svc.get({ force: true });
   }
 
   const visibleClaudeAccounts = () => claudeAccounts.filter((a, i) => i === 0 || accountServices.get(a.id)?.authState !== 'logged_out');

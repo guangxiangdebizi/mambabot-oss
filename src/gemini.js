@@ -21,8 +21,6 @@ export {
 const VERIFICATION_STATUS = `${VERIFICATION_ERROR}，当前无法调用。网页登录或扫码成功不代表服务资格校验通过，请勿反复扫码。Gemini 网页可单独使用。`;
 const INITIAL_BLOCKED_VARIANTS = ['claude-opus-5-5-low'];
 const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
-const USAGE_FRESH_MS = 60 * 1000;
-const USAGE_FORCE_MIN_MS = 10 * 1000;
 const USAGE_TIMEOUT_MS = 15 * 1000;
 
 export class GeminiService {
@@ -30,7 +28,7 @@ export class GeminiService {
    * `cfg.geminiSpawn` set: `agy` on one of the owner's other computers (remote-runtimes.js). Its
    * state is kept in memory only, its login is whatever that computer has, and the check reads
    * the session and models without a model call (a reply that says the account is blocked still
-   * gets the probe, see GeminiRunner.accountBlocked).
+   * gets the probe, see GeminiRunner.accountIs).
    */
   constructor(cfg, { dir = cfg.geminiDir, accountId = null } = {}) {
     this.cfg = cfg;
@@ -48,10 +46,6 @@ export class GeminiService {
     this.detectedEmail = '';
     this.tier = '';
     this.blocked = new Map(INITIAL_BLOCKED_VARIANTS.map((id) => [id, { at: Date.now() }]));
-    this.usageData = { available: false, limits: [], extraUsage: { enabled: false, utilization: null }, resets: null };
-    this.usageAt = 0;
-    this.usageAttemptedAt = 0;
-    this.usageFailed = false;
     this.usageProbing = null;
   }
 
@@ -195,75 +189,72 @@ export class GeminiService {
     return this.probing;
   }
 
-  probeUsage({ force = false } = {}) {
+  /** Who is signed in, for plan-usage.js; unknown on another computer. */
+  get who() { return this.email ? `gemini|${this.email}` : null; }
+
+  /** How much of the plan is used, by the CLI's own `usage` command (plan-usage.js decides when); throws without numbers. */
+  readUsage() {
     if (!this.cfg.geminiBin || (!this.dir && !this.remote) || this.flavor === 'gemini-cli' || usesGeminiEnvAuth(this.cfg, this.flavor)) {
-      return Promise.resolve(this.usageData);
+      return Promise.resolve(normalizeGeminiUsage(null, this.plan || null));
     }
-    if (this.usageProbing) return this.usageProbing;
-    const age = Date.now() - (this.usageFailed ? this.usageAttemptedAt : this.usageAt);
-    if (age < (force ? USAGE_FORCE_MIN_MS : USAGE_FRESH_MS)) return Promise.resolve(this.usageData);
-    this.usageProbing = (async () => {
-      this.usageAttemptedAt = Date.now();
-      const shadow = this.remote ? null : await ensureShadowHome(this.dir);
-      const env = shadow && buildGeminiEnv(this.cfg, { HOME: shadow.home, USERPROFILE: shadow.home, XDG_CONFIG_HOME: shadow.xdgConfig, XDG_CACHE_HOME: shadow.xdgCache });
-      const args = [...(this.cfg.geminiPrefixArgs || []), 'usage', '--json'];
-      const { stdout, failure } = await new Promise((resolveOut) => {
-        let child;
-        try {
-          child = this.remote ? this.cfg.geminiSpawn(this.cfg.geminiBin, args, { remoteCwd: '', stdio: ['pipe', 'pipe', 'pipe'] })
-            : spawn(this.cfg.geminiBin, args, { cwd: this.cfg.claudeCwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-          child.stdin?.end();
-        } catch {
-          resolveOut({ stdout: '' });
-          return;
-        }
-        let out = '';
-        let diagnostic = '';
-        child.stderr?.on('data', (chunk) => { diagnostic = (diagnostic + chunk).slice(-8192); });
-        let done = false;
-        const finish = (code) => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          resolveOut({ stdout: code === 0 ? out : '', failure: geminiFailureKind(diagnostic + ' ' + out) });
-        };
-        const timer = setTimeout(() => { child.kill('SIGKILL'); finish(); }, USAGE_TIMEOUT_MS);
-        child.stdout.setEncoding('utf8');
-        child.stdout.on('data', (c) => { if (out.length < 262144) out += c; });
-        child.on('error', finish);
-        child.on('close', finish);
-      });
-      const parsed = normalizeGeminiUsage(stdout, this.plan || null);
-      if (parsed.available) {
-        this.usageData = parsed;
-        this.usageAt = Date.now();
-        this.usageFailed = false;
-      } else {
-        this.usageFailed = true;
-        if (failure === 'auth' || failure === 'verification_required') await this.noteFailure({ kind: failure });
-      }
-      return this.usageData;
-    })().catch(() => { this.usageFailed = true; return this.usageData; }).finally(() => { this.usageProbing = null; });
+    this.usageProbing ||= this.askUsage().finally(() => { this.usageProbing = null; });
     return this.usageProbing;
   }
 
-  async get({ force = false } = {}) {
-    const jobs = [this.probeUsage({ force })];
-    if (force || !this.fetchedAt) jobs.unshift(this.refresh().catch(async (err) => {
-      if (this.remote || this.flavor === 'gemini-cli') throw err;
-      if (err.kind === 'auth' || err.kind === 'verification_required') await this.noteFailure(err);
-      await this.readAccount();
-    }));
-    else jobs.unshift(this.readAccount());
-    await Promise.all(jobs);
+  async askUsage() {
+    const shadow = this.remote ? null : await ensureShadowHome(this.dir);
+    const env = shadow && buildGeminiEnv(this.cfg, { HOME: shadow.home, USERPROFILE: shadow.home, XDG_CONFIG_HOME: shadow.xdgConfig, XDG_CACHE_HOME: shadow.xdgCache });
+    const args = [...(this.cfg.geminiPrefixArgs || []), 'usage', '--json'];
+    const { stdout, failure } = await new Promise((resolveOut) => {
+      let child;
+      try {
+        child = this.remote ? this.cfg.geminiSpawn(this.cfg.geminiBin, args, { remoteCwd: '', stdio: ['pipe', 'pipe', 'pipe'] })
+          : spawn(this.cfg.geminiBin, args, { cwd: this.cfg.claudeCwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        child.stdin?.end();
+      } catch {
+        resolveOut({ stdout: '' });
+        return;
+      }
+      let out = '';
+      let diagnostic = '';
+      child.stderr?.on('data', (chunk) => { diagnostic = (diagnostic + chunk).slice(-8192); });
+      let done = false;
+      const finish = (code) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolveOut({ stdout: code === 0 ? out : '', failure: geminiFailureKind(diagnostic + ' ' + out) });
+      };
+      const timer = setTimeout(() => { child.kill('SIGKILL'); finish(); }, USAGE_TIMEOUT_MS);
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (c) => { if (out.length < 262144) out += c; });
+      child.on('error', finish);
+      child.on('close', finish);
+    });
+    const usage = normalizeGeminiUsage(stdout, this.plan || null);
+    if (usage.available) return usage;
+    if (failure === 'auth' || failure === 'verification_required') await this.noteFailure({ kind: failure });
+    throw new Error(`Antigravity 没有给出额度${failure ? `（${failure}）` : ''}`); // never its own words: they may hold a token
+  }
+
+  info() {
+    if (!this.fetchedAt) return null;
     const cliLabel = this.flavor === 'gemini-cli' ? 'Gemini CLI' : 'Antigravity CLI';
     return {
       account: { email: this.email || null, plan: this.plan || null, provider: this.flavor === 'gemini-cli' ? 'Google · Gemini CLI' : 'Google · Antigravity' },
-      version: `${cliLabel} ${this.version || ''}`.trim(),
-      usage: { ...this.usageData, plan: this.plan || this.usageData.plan || null,
-        attemptedAt: this.usageAttemptedAt ? new Date(this.usageAttemptedAt).toISOString() : null,
-        failed: this.usageFailed, stale: this.usageFailed && Boolean(this.usageAt) },
-      fetchedAt: this.usageAt ? new Date(this.usageAt).toISOString() : null,
+      version: `${cliLabel} ${this.version || ''}`.trim(), fetchedAt: this.fetchedAt,
     };
+  }
+
+  async get({ force = false } = {}) {
+    if (force || !this.fetchedAt) {
+      await this.refresh().catch(async (err) => {
+        if (this.remote || this.flavor === 'gemini-cli') throw err;
+        if (err.kind === 'auth' || err.kind === 'verification_required') await this.noteFailure(err);
+        await this.readAccount();
+        this.fetchedAt ||= new Date().toISOString();
+      });
+    } else await this.readAccount();
+    return this.info();
   }
 }

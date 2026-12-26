@@ -23,7 +23,7 @@ export const ACP_METHODS = new Set([
 export function geminiFailureKind(value) {
   const s = String(value ?? '');
   if (/\b(?:VALIDATION_REQUIRED|verification required|verify your account)\b/i.test(s)) return 'verification_required';
-  if (/\b(?:invalid_grant|unauthenticated|auth_required)\b/i.test(s)) return 'auth';
+  if (/\b(?:invalid_grant|unauthenticated|auth_required|authentication expired)\b/i.test(s)) return 'auth';
   if (/\b(?:quota_exhausted|quota exceeded|quota exhausted)\b/i.test(s)) return 'quota_exhausted';
   if (/\b(?:ETIMEDOUT|DEADLINE_EXCEEDED|context deadline exceeded)\b/i.test(s)) return 'timeout';
   return undefined;

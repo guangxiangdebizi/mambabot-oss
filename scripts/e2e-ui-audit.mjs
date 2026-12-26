@@ -445,6 +445,7 @@ async function runProfile(browser, ctx, seeded, profile) {
     surface: 'both',
     reason: 'AI 已把上下文环和权限放进输入栏',
     ops: [
+      { op: 'remove', widget: 'voice', slot: 'composer_bar' }, // a phone has room for three
       { op: 'place', widget: 'context', slot: 'composer_bar' },
       { op: 'place', widget: 'perm', slot: 'composer_bar', position: 'start' },
     ],

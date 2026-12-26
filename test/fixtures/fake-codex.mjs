@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { createInterface } from 'node:readline';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve as fullPath } from 'node:path';
 import { START_MS, change, pathOf, readText, sleep, stepsIn, unifiedDiff } from './fake-files.mjs';
 import { isMcpPrompt, mcpPrompt } from './fake-mcp-call.mjs';
@@ -221,6 +221,7 @@ input.on('line', line => {
       });
     }
     case 'account/rateLimits/read': {
+      if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, 'rateLimits\n');
       const resets = join(process.env.CODEX_HOME || '/tmp', 'fake-reset.json');
       if (existsSync(resets)) return reply(message.id, JSON.parse(readFileSync(resets, 'utf8')));
       // fake-codex-usage.json in CODEX_HOME: the primary limit to report (quota warnings).
@@ -281,6 +282,9 @@ input.on('line', line => {
       threads[threadId].push(active); save();
       reply(message.id, { turn: { id: active, status: 'inProgress' } });
       notify('turn/started', { threadId, turn: { id: active, status: 'inProgress' } });
+      // fake-codex-updated.json in CODEX_HOME: what each turn says of the plan's windows.
+      const told = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-updated.json');
+      if (existsSync(told)) notify('account/rateLimits/updated', { rateLimits: JSON.parse(readFileSync(told, 'utf8')) });
       const text = message.params.input.filter(p => p.type === 'text').at(-1)?.text || '';
       if (text.includes('MAMBABOT_READY')) return finish('MAMBABOT_READY');
       if (process.argv.includes('--demo-invoices') && text === '把本周发票整理成表格' && !demoInvoices()) {

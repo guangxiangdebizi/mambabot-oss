@@ -19,7 +19,7 @@ async function run(label, { width, height, touch }) {
   const log = join(dirs.root, 'translate.log');
   await writeFile(log, '');
   process.env.FAKE_TRANSLATE_LOG = log;
-  const ctx = await startApp(dirs);
+  const ctx = await startApp(dirs, { durableRuns: false });
   const [name, value] = (await login(ctx.port, ctx.password)).split('=');
   const check = (what, ok, got = '') => { if (!ok) failed += 1; console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}: ${what}${ok || got === '' ? '' : ` (got ${JSON.stringify(got)})`}`); };
   const errors = [];
@@ -132,7 +132,7 @@ async function run(label, { width, height, touch }) {
     check('重试 asks again once', await calls() === beforeRetry + 1);
     await pressText('#translate-strip button', '本次发原文');
     await page.waitForFunction(() => document.getElementById('input').value === '');
-    await idle();
+    await idle(before + 1);
     msgs = userMessages();
     check('发原文 sends it as written', msgs.length === before + 1 && msgs.at(-1).parts[0].text === 'translate-quota 额度' && !msgs.at(-1).translation, msgs.at(-1));
 
@@ -174,10 +174,11 @@ async function run(label, { width, height, touch }) {
     if (touch) await edit.tap(); else await edit.click();
     await page.waitForSelector('.edit-box textarea');
     check('编辑 opens the original', await page.inputValue('.edit-box textarea') === 'translate-delay 回来太早');
+    before = userMessages().length;
     await page.fill('.edit-box textarea', '改过的问题');
     await pressText('.edit-box button', '发送');
     await page.waitForFunction(() => [...document.querySelectorAll('.msg-user .bubble')].some((n) => n.textContent === '改过的问题'));
-    await idle();
+    await idle(before + 1);
     check('the edit is translated as a new branch', userMessages().at(-1).parts[0].text === 'EN: 改过的问题');
 
     // The answer is lost on the way once: asked again under the same id, translated once.
@@ -247,7 +248,7 @@ async function run(label, { width, height, touch }) {
     before = userMessages().length;
     await send('关掉后直接发');
     await page.waitForFunction(() => [...document.querySelectorAll('.msg-user .bubble')].some((n) => n.textContent === '关掉后直接发'));
-    await idle();
+    await idle(before + 1);
     check('switched off: no translation call, sent as written', await calls() === off && userMessages().length === before + 1 && userMessages().at(-1).parts[0].text === '关掉后直接发');
     check('no errors in the page', !errors.length, errors);
   } catch (err) {

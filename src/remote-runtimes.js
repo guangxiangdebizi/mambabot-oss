@@ -414,7 +414,7 @@ class RemoteClaude {
     this.availability = { state: 'unknown', message: '正在检查…', checkedAt: null };
     // Account, plan usage and the model list from that computer's own CLI (no model call).
     this.account = new AccountService({
-      cfg: owner.cfg, log: owner.log, catalog: { update: (raw) => this.update(raw) },
+      remote: true, cfg: owner.cfg, log: owner.log, catalog: { update: (raw) => this.update(raw) },
       spawnImpl: owner.hosts.spawner(host, 'claude', { dropPrefix: owner.cfg.claudePrefixArgs || [], env: { NO_COLOR: '1' } }),
     });
   }
@@ -444,7 +444,13 @@ class RemoteClaude {
     }
   }
 
+  get who() { return this.account.who; }
+  info() { return this.account.info(); }
   get(opts) { return this.account.get(opts); }
+  probe() { return this.account.probe(); }
+  readUsage() { return this.account.readUsage(); }
+  signInEnds(opts) { return this.account.signInEnds(opts); }
+  get takesLogin() { return this.account.takesLogin; }
   commands() { return this.account.commands(); }
 
   noteFailure() { return Promise.resolve(this.set('error', `「${this.owner.nameOf(this.host)}」上的 Claude Code 登录可能已失效`)); }
@@ -452,8 +458,8 @@ class RemoteClaude {
 
 /**
  * The services on the owner's other computers: one per computer and CLI, keyed `claude@host` /
- * `codex@host` (the same text as the runtime id). Each knows its model list, account, plan usage
- * and whether it can take a reply now.
+ * `codex@host` (the same text as the runtime id). Each knows its model list, its account and
+ * whether it can take a reply now, and can read its plan's use (plan-usage.js decides when).
  */
 export class RemoteServices {
   constructor({ cfg, log = console, hosts }) {
@@ -510,7 +516,7 @@ export class RemoteServices {
   fetchedAt(key) { return this.services.get(key)?.fetchedAt || null; }
 
   /**
-   * Re-probes the computer (`force`) and checks the service: account, models, usage. A failure
+   * Re-probes the computer (`force`) and checks the service: account and models. A failure
    * noted from a reply holds for a few minutes unless the owner asks for the check (`manual`).
    */
   refresh(key, { force = false, manual = false } = {}) {

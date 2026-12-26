@@ -83,7 +83,7 @@ test('per-account checks, summary, picker and explicit renewal preserve identity
   }
 });
 
-test('failed quota probes preserve success time, support cold failure and recover without exposing diagnostics', async () => {
+test('a failed quota read keeps its diagnostics to itself, marks a lost sign-in and recovers', async () => {
   const { dirs, primary } = await boot();
   const svc = new GeminiService({ ...dirs, geminiBin: process.execPath, geminiPrefixArgs: [fixture], geminiDir: primary });
   const marker = join(primary, 'fake-no-quota');
@@ -92,30 +92,14 @@ test('failed quota probes preserve success time, support cold failure and recove
       assert.equal((await svc.noteFailure({ kind, message: 'oauth connection failed' })).state, state);
     }
     await writeFile(marker, '1');
-    const cold = await svc.get();
-    assert.equal(cold.fetchedAt, null);
-    assert.equal(cold.usage.available, false);
-    assert.equal(cold.usage.failed, true);
-    await unlink(marker);
-    svc.usageAttemptedAt = 0;
-    const ok = await svc.get();
-    assert.equal(ok.usage.available, true);
-    svc.usageAt -= 3600000;
-    const old = new Date(svc.usageAt).toISOString();
-    await writeFile(marker, '1');
-    const stale = await svc.get();
-    assert.deepEqual(stale.usage.limits, ok.usage.limits);
-    assert.equal(stale.fetchedAt, old);
-    assert.equal(stale.usage.stale, true);
-    assert.ok(stale.usage.attemptedAt > old);
+    await assert.rejects(svc.readUsage(), (err) => !/sensitive-diagnostic/.test(err.message) && /没有给出额度/.test(err.message));
     assert.equal(svc.availability.state, 'authentication_required');
-    assert.doesNotMatch(JSON.stringify(stale), /sensitive-diagnostic/);
     await unlink(marker);
-    svc.usageAttemptedAt = 0;
-    const fresh = await svc.get();
-    assert.ok(fresh.fetchedAt > old);
-    assert.equal(fresh.usage.stale, false);
-    assert.equal(fresh.usage.failed, false);
+    const usage = await svc.readUsage();
+    assert.deepEqual([usage.available, usage.limits.length], [true, 4]);
+    const info = await svc.get();
+    assert.equal(info.account.email, 'main@example.test');
+    assert.equal(info.usage, undefined, 'who is signed in says nothing of the quota');
   } finally { await dirs.cleanup(); }
 });
 

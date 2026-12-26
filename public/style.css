@@ -596,7 +596,7 @@ button { -webkit-tap-highlight-color: transparent; }
 @media (hover: hover) {
   .usage-pill:not([aria-selected="true"]):hover { color: var(--text); border-color: var(--text-3); background: var(--hover); }
 }
-.pill-label { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
+.pill-label { max-width: 12em; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; } /* room for y and g */
 .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
 .pill-dot[data-level="warn"] { background: var(--warn); }
 .pill-dot[data-level="out"] { background: var(--danger); }

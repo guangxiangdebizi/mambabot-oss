@@ -46,7 +46,7 @@ function questionOf({ conv, msg }) {
 }
 
 /** Reply lifecycle hooks on the run manager. */
-export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine = null, turnFiles, scheduler, runTools, hostFiles, uploads, provider, failover = null }) {
+export function wireRunHooks({ runs, events, notifications, policy, audit, usageLedger, analyticsEngine = null, turnFiles, scheduler, runTools, hostFiles, uploads, provider, failover = null, onReplied = null }) {
   runs.beforeSave = (run) => snapshotReplyImages(run, { hostFiles, uploads, runs });
   runs.turnFiles = turnFiles;
   runs.onRunEnd = (run) => {
@@ -125,6 +125,7 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
     if (run.conv?.id) analyticsEngine?.invalidateConv(run.conv.id);
   };
   runs.onRunSettled = (run, status, error) => {
+    if (status === 'done') onReplied?.(run.msg).catch(() => {});
     // A reply moving to the next runtime of the owner's chain (failover.js) leaves its outcome to the new one.
     const moving = failover?.take(run, status, error);
     if (moving) {

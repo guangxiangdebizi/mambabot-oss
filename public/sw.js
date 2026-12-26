@@ -1,5 +1,5 @@
 // MambaBot Service Worker:
-// 1. Reliable Android/desktop system notifications + deep-link click routing (/#<convId>).
+// 1. Reliable Android/desktop system notifications + deep-link click routing (/#<convId>, /#~<page>/<…>).
 // 2. Web Push from the server (src/webpush.js): shown even with every tab closed or the phone locked.
 // 3. Lightweight static shell cache (network-first for HTML, stale-while-revalidate for icons/CSS/JS);
 //    the page lists what it loaded ('mambabot:warm') so the very first visit also works offline.
@@ -87,7 +87,7 @@ self.addEventListener('push', (event) => {
     badge: '/icon-192.png',
     timestamp: Date.parse(d.ts) || Date.now(),
     requireInteraction: d.severity === 'urgent',
-    data: { convId: d.convId || null },
+    data: { convId: d.convId || null, url: d.url || null },
   }));
 });
 

@@ -144,6 +144,7 @@ async function verify(touch) {
       rateLimits: { primary: { usedPercent: 30 } },
       rateLimitResetCredits: { availableCount: 0, credits: [paused, expired] },
     }));
+    await page.waitForTimeout(3100); // pressed sooner, it is the same question
     await click(refresh);
     await page.locator('.us-reset-line', { hasText: '已过期' }).waitFor();
     await page.locator('.us-reset-line', { hasText: '已暂停' }).waitFor();
@@ -153,7 +154,7 @@ async function verify(touch) {
       provider: 'codex', runtime: 'codex', account: { email: 'codex@example.test' }, usage: { available: false, resets: { state: 'failed' } },
     } }));
     await click(refresh);
-    await page.locator('.us-extra-box', { hasText: '查询失败' }).waitFor();
+    await page.locator('.us-extra-box', { hasText: '重置卡信息这次没有读到' }).waitFor();
     assert.equal(await use.count(), 0);
     await shot('offline');
     assert.deepEqual(errors, []);
