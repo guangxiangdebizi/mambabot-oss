@@ -62,7 +62,7 @@ export async function memberRpc(ctx, msg) {
   const { team, files, project, actor, origin } = ctx;
   if (msg?.id === undefined || msg.id === null) return null;
   const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
-  const tools = actor.role === 'editor' ? [...READ_TOOLS, ...EDIT_TOOLS] : READ_TOOLS;
+  const tools = ['editor', 'manager'].includes(actor.role) ? [...READ_TOOLS, ...EDIT_TOOLS] : READ_TOOLS;
   if (msg.method === 'initialize') {
     return reply({
       protocolVersion: msg.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} },
@@ -90,7 +90,7 @@ export async function memberRpc(ctx, msg) {
       case 'list_tasks': return { tasks: team.tasks(project.id).filter((t) => !a.status || t.status === a.status) };
       case 'file_transfer': return transferHelp(origin);
       case 'write_file': {
-        const file = await files.write(project.id, a.path, a.content, { expectedMtimeMs: a.mtimeMs ?? null });
+        const file = await files.write(project.id, a.path, a.content, { expectedMtimeMs: a.mtimeMs ?? null, authorize: ctx.authorize });
         await team.record(project.id, actor, `改了 ${file.path}`);
         return { file };
       }

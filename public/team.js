@@ -6,14 +6,17 @@ import { icon } from './icons.js';
 import { closePops, initPopoverUi, openMenu, toast } from './popover-ui.js';
 import { createTeamFiles } from './team-files-view.js';
 import { activityList, askForm, button, createTaskBoard } from './team-view.js';
+import { parseInvitation, roleName, until } from './workspace-access.js';
+import { discussion, management, syncPublished } from './workspace-discussion.js';
 
 const $ = (id) => document.getElementById(id);
-const TABS = [['tasks', '任务'], ['files', '文件'], ['activity', '动态']];
-const ROLE = { editor: '可编辑', viewer: '可看' };
-const EVERY_MS = 15000;
+const TABS = [['tasks', '任务'], ['files', '文件'], ['discussion', '讨论'], ['activity', '动态']];
+const mount = location.pathname === '/workspace' && /^[0-9a-f-]{36}$/.test(location.search.slice(1)) ? location.search.slice(1) : '';
+const endpoint = (path) => path.startsWith('/administrators/') ? '/api' + path : (mount ? '/api/mounts' : '/api/team') + path;
 
 const st = { me: null, projects: [], id: null, data: null, tab: 'tasks', aboutOpen: true };
-const canEdit = () => st.data?.me.role === 'editor';
+const manager = () => st.data?.me.role === 'manager';
+const canEdit = () => st.data?.me.role === 'editor' || manager();
 
 class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
@@ -21,7 +24,7 @@ class ApiError extends Error {
 async function api(path, { method = 'GET', body, raw, signal } = {}) {
   let res;
   try {
-    res = await fetch(`/api/team${path}`, {
+    res = await fetch(endpoint(path), {
       method, signal, credentials: 'same-origin',
       headers: raw ? { 'Content-Type': 'application/octet-stream' } : body === undefined ? {} : { 'Content-Type': 'application/json' },
       body: raw || (body === undefined ? undefined : JSON.stringify(body)),
@@ -31,10 +34,11 @@ async function api(path, { method = 'GET', body, raw, signal } = {}) {
     throw new ApiError('连不上服务器，请检查网络', 0);
   }
   const data = await res.json().catch(() => null);
+  signal?.throwIfAborted();
   if (!res.ok) throw new ApiError(data?.error || `请求失败（${res.status}）`, res.status);
   return data;
 }
-const at = (rest = '') => `/projects/${st.id}${rest}`;
+const at = (rest = '') => (mount ? '/' + mount : '/projects/' + st.id) + rest;
 
 /* ---------- getting in ---------- */
 
@@ -51,34 +55,72 @@ function gate(title, text, action = null) {
   if (action) card.append(action);
   $('gate').replaceChildren(card);
 }
-const noWayIn = (text = '请用项目主人发给你的邀请链接打开。链接用过或过期了，让对方重新发一个就行。') => gate('还没有加入项目', text);
+function noWayIn(text = '粘贴工作空间的邀请码或邀请链接，不需要所有者的登录密钥。') {
+  stopWatch();
+  st.id = null;
+  st.data = null;
+  files.reset();
+  closePops();
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  $('view').replaceChildren();
+  if (mount) {
+    gate('共享工作空间暂不可用', text, button('重试', 'btn btn-primary', enter));
+    return;
+  }
+  const form = el('form', 'jt-entry');
+  const input = el('input');
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = '邀请码或邀请链接';
+  input.setAttribute('aria-label', '邀请码');
+  const submit = el('button', 'btn btn-primary btn-block', '查看邀请');
+  submit.type = 'submit';
+  form.append(input, submit);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    try { preview(parseInvitation(input.value, true).hash.slice(1)); }
+    catch (err) { toast(err.message); }
+  };
+  gate('受邀访问 MambaBot', text, form);
+}
+
+async function preview(secret) {
+  const admin = secret.startsWith('admin.');
+  const link = admin ? secret.slice(6) : secret;
+  const send = (join) => api(admin ? '/administrators/' + (join ? 'join' : 'preview') : join ? '/join' : '/invite',
+    { method: 'POST', body: { link, detail: true } });
+  try {
+    const { name, projects, accessUntil } = await send(false);
+    const go = button(admin ? '以实例管理员身份登录' : '进入项目', 'btn btn-primary btn-block', async () => {
+      go.disabled = true;
+      try {
+        const joined = await send(true);
+        if (admin) location.replace('/'); else await enter(joined.projectId);
+      } catch (err) { go.disabled = false; toast(err.message); }
+    });
+    const summary = admin ? '实例管理员 · 可使用整个实例，包括私人项目、AI 和终端。' + until(accessUntil)
+      : projects.map((p) => '「' + p.name + '」' + roleName(p.role) + ' · ' + until(p.accessUntil)).join('；');
+    gate(name + '，你好', summary, go);
+  } catch (err) {
+    if (!(await enter())) noWayIn(err.message);
+    else toast(err.message);
+  }
+}
 
 async function start() {
   const link = location.hash.slice(1);
-  if (link) {
-    // The link is a key: keep it out of the history and the address bar.
-    history.replaceState(null, '', location.pathname);
-    try {
-      const { name, projects } = await api('/invite', { method: 'POST', body: { link } });
-      const go = button('进入项目', 'btn btn-primary btn-block', async () => {
-        go.disabled = true;
-        try {
-          await api('/join', { method: 'POST', body: { link } });
-          await enter();
-        } catch (err) { go.disabled = false; toast(err.message); }
-      });
-      gate(`${name}，你好`, `你被邀请一起做「${projects.join('」「')}」。你能看到这个项目的文件、任务和动态。`, go);
-      return;
-    } catch (err) {
-      if (!(await enter())) noWayIn(err.message);
-      else toast(err.message);
-      return;
-    }
-  }
+  if (link) history.replaceState(null, '', location.pathname + location.search);
+  if (link && !mount) return preview(link);
   if (!(await enter())) noWayIn();
 }
 
-async function enter() {
+async function enter(preferred) {
+  if (mount) {
+    st.projects = [{ id: mount, name: '共享工作空间' }];
+    await openProject(mount);
+    return true;
+  }
   try {
     const { me, projects } = await api('/me');
     Object.assign(st, { me, projects });
@@ -87,26 +129,48 @@ async function enter() {
     gate('暂时打不开', err.message, button('重试', 'btn btn-primary', () => start()));
     return true;
   }
-  if (!st.projects.length) { noWayIn('你现在不在任何共享项目里。需要的话请联系项目主人。'); return true; }
-  const last = localStorage.getItem('jt.project');
+  if (!st.projects.length) { noWayIn('访问已到期或已撤销，请联系项目主人。'); return true; }
+  const last = preferred || localStorage.getItem('jt.project');
   await openProject(st.projects.some((p) => p.id === last) ? last : st.projects[0].id);
   return true;
 }
 
 async function openProject(id) {
+  stopWatch();
+  syncPublished(null);
   if (st.id !== id) files.reset();
   st.id = id;
   st.data = null;
-  localStorage.setItem('jt.project', id);
+  if (!mount) localStorage.setItem('jt.project', id);
   $('gate').hidden = true;
   $('space').hidden = false;
   render();
   await refresh();
+  if (st.id === id) watch();
 }
 
 /* ---------- inside a project ---------- */
 
 let looking = null;
+let stream, expiry, reconnect;
+function stopWatch() {
+  looking?.abort();
+  stream?.close();
+  clearTimeout(expiry);
+  clearTimeout(reconnect);
+}
+function watch() {
+  stream?.close();
+  stream = new EventSource(endpoint(at('/events')));
+  stream.addEventListener('sync', () => refresh({ quiet: true }));
+  stream.onerror = () => {
+    stream.close();
+    if (st.id) reconnect = setTimeout(async () => {
+      await refresh({ quiet: true });
+      if (st.id) watch();
+    }, 5000);
+  };
+}
 /** The project as it is now; also how a removed member or a changed role is noticed. */
 async function refresh({ quiet = false } = {}) {
   const id = st.id;
@@ -114,20 +178,34 @@ async function refresh({ quiet = false } = {}) {
   const mine = looking = new AbortController();
   try {
     const data = await api(at(), { signal: mine.signal });
-    if (st.id !== id) return;
+    if (st.id !== id || looking !== mine) return;
+    if (!data?.me) throw new ApiError('工作空间未返回成员信息', 502);
     const same = quiet && JSON.stringify(data) === JSON.stringify(st.data);
     st.data = data;
+    syncPublished(data);
+    st.me = data.me;
+    const p = st.projects.find((x) => x.id === id);
+    if (p) p.name = data.name;
+    clearTimeout(expiry);
+    if (data.me.accessUntil) {
+      const delay = data.me.accessUntil - Date.now();
+      expiry = setTimeout(() => {
+        if (data.me.accessUntil <= Date.now()) noWayIn('访问期限已到，请联系邀请方续期。');
+        else refresh({ quiet: true });
+      }, Math.min(2147483647, Math.max(0, delay)));
+    }
     if (!same) render();
   } catch (err) {
-    if (err.name === 'AbortError') return;
-    if (err.status === 401) noWayIn('登录已经失效，请让项目主人重新发一个链接。');
-    else if (err.status === 404) enter().catch(() => {});
+    if (err.name === 'AbortError' || looking !== mine || st.id !== id) return;
+    if (err.status === 401 || err.status === 410 || (err.status === 404 && mount)) noWayIn(err.message);
+    else if (err.status === 404) enter().then((ok) => { if (!ok) noWayIn('访问已撤销。'); });
+    else if (!st.data) noWayIn(err.message);
     else if (!quiet) toast(err.message);
   }
 }
 
 const board = createTaskBoard({
-  me: () => ({ id: st.me.id, owner: false, canEdit: canEdit() }),
+  me: () => ({ id: st.me.id, owner: manager(), canEdit: canEdit() }),
   add: async (values) => { await api(at('/tasks'), { method: 'POST', body: values }); await refresh(); },
   step: async (id, body) => {
     try { await api(at(`/tasks/${id}`), { method: 'PATCH', body }); } finally { refresh({ quiet: true }); }
@@ -138,7 +216,7 @@ const board = createTaskBoard({
   toast,
 });
 const files = createTeamFiles({
-  api, at, toast, askForm, openMenu, canEdit, base: () => `/api/team${at()}`, pick: $('pick'),
+  api, at, toast, askForm, openMenu, canEdit, base: () => endpoint(at()), pick: $('pick'),
   changed: () => { if (st.tab === 'files') render(); },
 });
 board.onRedraw((id) => { render(); if (id) document.querySelector(`.jt-task-main[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }); });
@@ -157,9 +235,14 @@ function render() {
   document.title = `${p?.name || '共享项目'} · 共享项目`;
   $('project').replaceChildren(el('span', '', p?.name || ''), ...(st.projects.length > 1 ? [icon('chevron-down', 16)] : []));
   $('project').disabled = st.projects.length < 2;
-  $('role').textContent = ROLE[st.data?.me.role] || '';
+  $('role').textContent = roleName(st.data?.me.role);
+  $('deadline').textContent = st.data?.me.accessUntil ? until(st.data.me.accessUntil) : '';
+  $('deadline').hidden = !$('deadline').textContent;
   $('role').hidden = !st.data;
-  $('tabs').replaceChildren(...TABS.map(([id, label]) => {
+  $('more').hidden = Boolean(mount);
+  if (st.tab === 'manage' && !manager()) st.tab = 'tasks';
+  const tabs = manager() ? [...TABS, ['manage', '管理']] : TABS;
+  $('tabs').replaceChildren(...tabs.map(([id, label]) => {
     const b = button(label, '', () => { st.tab = id; files.leave(); render(); });
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(st.tab === id));
@@ -171,6 +254,13 @@ function render() {
   shown = key;
   if (!st.data) { view.replaceChildren(el('p', 'jt-empty', '加载中…')); return; }
   if (st.tab === 'files') { files.render(view); return; }
+  const send = async (method, path, body) => { await api(at(path), { method, body }); await refresh(); };
+  if (st.tab === 'manage') { view.replaceChildren(management(st.data, send, toast)); return; }
+  if (st.tab === 'discussion') {
+    view.replaceChildren(discussion(st.data, { read: (path) => api(at(path)), send: canEdit() ? send : null, toast }));
+    view.scrollTop = top;
+    return;
+  }
   const parts = st.tab === 'tasks' ? [...(st.data.about ? [aboutBox(st.data.about)] : []), board.render(st.data.tasks)] : [activityList(st.data.activity)];
   view.replaceChildren(...parts);
   view.scrollTop = top;
@@ -254,8 +344,9 @@ $('pop-scrim').addEventListener('click', () => closePops(true));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('menu-pop').hidden) closePops(true); });
 initPopoverUi();
 
-const look = () => { if (!document.hidden && st.id && !$('space').hidden && !document.querySelector('dialog[open]')) refresh({ quiet: true }); };
-setInterval(look, EVERY_MS);
-document.addEventListener('visibilitychange', look);
+window.addEventListener('pagehide', stopWatch);
+window.addEventListener('pageshow', (event) => { if (event.persisted && st.id) watch(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && st.id) refresh({ quiet: true }); });
+if (mount) window.workspaceBusy = files.busy;
 window.addEventListener('beforeunload', (e) => { if (files.busy()) e.preventDefault(); });
 start();

@@ -409,6 +409,16 @@ More:
 
 ---
 
+## Guests and cross-instance workspaces
+
+In the sidebar, choose 邀请访客 and a project on the server. Check the files first: members see ordinary project files. Remote-computer projects cannot be shared. The default is read-only for one day from issue. Editors can change ordinary files, work on tasks and post in the discussion. Workspace managers can also review tasks, edit the description and change ordinary members' read/write access.
+
+Send the invite privately. Visitors can follow the link or enter the code on the login page. Alternatively, on their own MambaBot, they can choose 添加工作空间 and paste the link or code. The invitation works once, within seven days and before membership expires. Both sites need this feature; the host needs a reachable public HTTPS domain. The guest's instance stores a project credential, not an owner login or a second copy of the project. Removing a sidebar entry does not delete the host's project.
+
+Private chats stay private unless the owner explicitly shares a text snapshot in 讨论. This does not include attachments, tool details or future messages. The owner can withdraw it, change expiry or revoke membership. Revocation cannot recall copies already saved.
+
+Instance administration is a separate, host-only grant. It requires the owner's login key and any enabled second factor at issue. Reserve it for a fully trusted person: it includes private chats, files, AI usage and terminal access. It does not grant operating-system root. Ending access cannot undo actions already taken.
+
 ## Configuration
 
 Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/assistant-web/site.env`; restart the service after a change.

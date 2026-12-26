@@ -37,7 +37,7 @@ async function run(label, { width, height, touch }) {
   const press = (page, sel, text) => { const l = text ? page.locator(sel, { hasText: text }).first() : page.locator(sel).first(); return touch ? l.tap() : l.click(); };
   const shot = async (page, n) => {
     await page.waitForTimeout(300);
-    if (out) await page.screenshot({ path: join(out, `${label}-${n}.png`) });
+    if (out) await page.screenshot({ path: join(out, `${label}-${n}.png`), mask: [page.locator('.jt-link input, .jt-code')] });
     const bad = await page.evaluate(() => {
       const box = [...document.querySelectorAll('dialog[open]')].at(-1) || document.querySelector('#space:not([hidden])') || document.querySelector('#gate');
       if (!box) return [];
@@ -77,10 +77,11 @@ async function run(label, { width, height, touch }) {
     await boss.waitForSelector('#team-dialog[open] .jt-invite');
     await shot(boss, '01-owner-empty');
     await boss.fill('#jt-name', '张凯');
+    await boss.selectOption('.jt-invite select[aria-label="权限"]', 'editor');
     await press(boss, '.jt-invite [type=submit]');
     await boss.waitForSelector('.jt-link input');
     const link = await boss.inputValue('.jt-link input');
-    check('the link is for this site', link.startsWith(`${ctx.origin}/team#`), link);
+    check('the link is for this site', link.startsWith(`${ctx.origin}/team#`));
     await shot(boss, '02-owner-invited');
     await press(boss, '.jt-about .link-btn');
     await boss.fill('dialog.jt-form textarea', '一起做第一条视频。素材放「素材」文件夹，文案改在 文案.md。\n做完在任务里交付，我来验收。');
@@ -175,7 +176,7 @@ async function run(label, { width, height, touch }) {
     await press(pal, 'dialog.jt-form [type=submit]');
     await pal.waitForSelector('dialog .jt-code');
     const command = await pal.inputValue('dialog .jt-code >> nth=0');
-    check('the command names this site and a key', new RegExp(`${ctx.origin}/api/team/mcp.*Bearer [\\w-]{43}`).test(command), command);
+    check('the command names this site and a key', new RegExp(`${ctx.origin}/api/team/mcp.*Bearer [\\w-]{43}`).test(command));
     await shot(pal, '12-friend-connect');
     await press(pal, 'dialog.jt-form .btn-ghost');
     await press(pal, '#tabs button', '动态');
@@ -194,7 +195,7 @@ async function run(label, { width, height, touch }) {
     await shot(pal, '15-friend-removed');
   } catch (err) {
     check('ran to its end', false, `${err.message.split('\n').slice(0, 4).join(' ')} at ${[...err.stack.matchAll(/e2e-team\.mjs:(\d+)/g)].map((m) => m[1])}`);
-    for (const [i, p] of pages.entries()) { if (out) await p.screenshot({ path: join(out, `${label}-failed-${i}.png`) }).catch(() => {}); }
+    for (const [i, p] of pages.entries()) { if (out) await p.screenshot({ path: join(out, `${label}-failed-${i}.png`), mask: [p.locator('.jt-link input, .jt-code')] }).catch(() => {}); }
   } finally {
     check('no page errors', errors.length === 0, errors);
     await ctx.app.close();

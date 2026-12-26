@@ -94,6 +94,7 @@ export class SessionStore {
 
   /** Past its end, or unused for so long that it is more likely a forgotten browser than a used one. */
   expired(s, now) {
+    if (s.invitation) return s.expiresAt <= now;
     return s.expiresAt <= now || (s.lastSeenAt || s.createdAt) + this.idleMs <= now;
   }
 
@@ -111,7 +112,17 @@ export class SessionStore {
     if (!this.open.has(h)) this.open.set(h, new Set());
     const set = this.open.get(h);
     set.add(close);
+    // A delegated terminal or event stream must not outlive the grant, even when idle.
+    let alarm;
+    const check = () => {
+      const s = this.sessions.get(h);
+      if (!s?.admin || !this.validate(token)) return;
+      const end = Math.min(s.expiresAt, s.lastSeenAt + this.idleMs);
+      alarm = setTimeout(check, Math.max(1, Math.min(2147483647, end - Date.now()))).unref();
+    };
+    if (this.sessions.get(h)?.admin) check();
     emitter.once('close', () => {
+      clearTimeout(alarm);
       set.delete(close);
       if (!set.size && this.open.get(h) === set) this.open.delete(h);
     });
@@ -126,7 +137,43 @@ export class SessionStore {
   }
 
   persist() {
-    return writeJsonAtomic(this.path, Object.fromEntries(this.sessions));
+    this.saving = (this.saving || Promise.resolve()).catch(() => {}).then(() => writeJsonAtomic(this.path, Object.fromEntries(this.sessions)));
+    return this.saving;
+  }
+
+  // Pending grants share the session journal but are never valid cookie hashes.
+  async inviteAdmin(admin) {
+    const link = randomBytes(32).toString('base64url');
+    const now = Date.now();
+    const hash = 'invite:' + tokenHash(link);
+    this.sessions.set(hash, { invitation: true, admin, createdAt: now, expiresAt: Math.min(now + 7 * 86400000, admin.accessUntil ?? Infinity) });
+    try { await this.persist(); } catch (err) { this.sessions.delete(hash); throw err; }
+    return link;
+  }
+
+  adminOf(token) { return this.sessions.get(tokenHash(String(token || '')))?.admin || null; }
+
+  pendingAdmin(link, consume = false) {
+    const hash = 'invite:' + tokenHash(String(link));
+    const s = this.sessions.get(hash);
+    if (!s?.invitation || this.expired(s, Date.now())) return null;
+    if (consume) this.sessions.delete(hash);
+    return s.admin;
+  }
+
+  admins() {
+    const grants = [];
+    for (const [h, s] of this.sessions) {
+      if (!s.admin) continue;
+      if (this.expired(s, Date.now())) { this.drop(h); continue; }
+      grants.push({ ...s.admin, pending: Boolean(s.invitation), expiresAt: s.expiresAt });
+    }
+    return grants;
+  }
+
+  async revokeAdmin(id) {
+    for (const [h, s] of this.sessions) if (s.admin?.id === id) this.drop(h);
+    await this.persist();
   }
 
   async create(meta = {}) {
@@ -135,13 +182,14 @@ export class SessionStore {
     const h = tokenHash(token);
     this.sessions.set(h, {
       createdAt: now,
-      expiresAt: now + this.ttlMs,
+      expiresAt: Math.min(now + this.ttlMs, meta.admin?.accessUntil ?? Infinity),
+      ...(meta.admin ? { admin: meta.admin } : {}),
       lastSeenAt: now,
       ip: String(meta.ip || '').slice(0, 64),
       ua: String(meta.ua || '').slice(0, 200),
       ...(meta.weak ? { weak: true } : {}),
     });
-    await this.persist();
+    try { await this.persist(); } catch (err) { this.sessions.delete(h); throw err; }
     return token;
   }
 
@@ -175,7 +223,9 @@ export class SessionStore {
     const out = [];
     for (const [h, s] of this.sessions.entries()) {
       if (this.expired(s, now)) { this.drop(h); continue; }
+      if (s.invitation) continue;
       out.push({
+        ...(s.admin ? { admin: s.admin.name } : {}),
         id: h.slice(0, 12),
         current: h === curHash,
         createdAt: new Date(s.createdAt).toISOString(),

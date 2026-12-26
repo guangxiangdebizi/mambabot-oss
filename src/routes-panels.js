@@ -20,7 +20,7 @@ const MAX_COMMAND = 20000;
 export function createPanelRoutes({
   cfg, log, sessions, store, runs, scheduler, serverZone, projects, machines,
   remoteHosts, remoteSvcs, runtimeList, clearRemoteDefault, terminal, browser,
-  uploads, hostFiles, remoteImages, cwdOf, events = null, team = null,
+  uploads, hostFiles, remoteImages, cwdOf, events = null, team = null, mounts = null,
 }) {
   const tasksPayload = (projectId) => ({
     tasks: scheduler.list(projectId), projects: projects.list().map(projectRef),
@@ -141,7 +141,7 @@ export function createPanelRoutes({
 
   const projectsPayload = () => {
     const stats = projectStats();
-    return { projects: projects.list().map((p) => projectView(p, stats)), defaultDir: cfg.claudeCwd };
+    return { projects: projects.list().map((p) => projectView(p, stats)), defaultDir: cfg.claudeCwd, mounts: mounts?.list() || [] };
   };
 
   /** Projects, and read-only browsing of a project's directory (or the default one). */

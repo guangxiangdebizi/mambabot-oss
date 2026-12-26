@@ -84,6 +84,8 @@ export function createLoginRoutes({ cfg, log, sessions, guard, twoFactor, audit,
 
   /** Browsers that signed in before device cookies existed, or before a key change, get theirs here. */
   async function session(req, res, authed) {
+    const admin = authed && sessions.adminOf(readCookie(req, COOKIE));
+    if (admin) return sendJson(res, 200, { authenticated: true, admin: { name: admin.name, accessUntil: admin.accessUntil } });
     const record = authed ? await readAuthRecord(cfg.configDir) : null;
     const missing = record && !readDevice(readCookie(req, DEVICE_COOKIE), record);
     return sendJson(res, 200, { authenticated: authed }, missing ? { 'Set-Cookie': deviceCookie(record) } : {});

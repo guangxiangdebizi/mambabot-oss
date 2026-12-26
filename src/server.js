@@ -33,6 +33,8 @@ import { ProjectStore, projectRef } from './projects.js';
 import { TeamStore } from './team-store.js';
 import { TeamFiles } from './team-files.js';
 import { TEAM_PATH, createTeamRoutes } from './routes-team.js';
+import { createMountRoutes } from './routes-mounts.js';
+import { createAdminRoutes } from './routes-admin.js';
 import { TerminalManager } from './terminal.js';
 import { HostFiles } from './hostfiles.js';
 import { RemoteImages } from './remote.js';
@@ -307,7 +309,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
       events.emit('projects', { action, projectId: project.id });
     },
   };
-  const team = await new TeamStore(cfg.dataDir, { onChange: (projectId) => events.emit('projects', { action: 'team', projectId }) }).load();
+  const team = await new TeamStore(cfg.dataDir, { onChange: (projectId) => {
+    events.emit('projects', { action: 'team', projectId });
+    teamRoutes.notify(projectId);
+  } }).load();
   const teamFiles = await new TeamFiles({ projects, dataDir: cfg.dataDir, pinnedOf: async (id) => (await projectConfig.get(id)).pinnedFiles }).init();
   taskMcp.team = { team, projects, currentProjectIdOf: taskMcp.projects.currentProjectIdOf };
   taskMcp.conversations = {
@@ -320,7 +325,8 @@ export async function createApp(cfg = loadConfig(), log = console) {
     },
     isRunning: (id) => runs.isRunning(id),
   };
-  const teamRoutes = createTeamRoutes({ cfg, log, team, files: teamFiles, projects, audit, notifications });
+  const teamRoutes = createTeamRoutes({ cfg, log, team, files: teamFiles, projects, audit, notifications, store });
+  const mounts = await createMountRoutes({ cfg, events, audit });
   runs.systemKernel = (prov, proj) => memory.kernelPrompt(prov, proj?.id || null);
   runs.memoryBrief = (prov, proj) => [
     memory.handoffBrief(prov, proj?.id || null),
@@ -388,7 +394,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
         await writeJsonAtomic(prefsPath, prefs);
       }
     },
-    terminal, browser, uploads, hostFiles, remoteImages, cwdOf, events, team,
+    terminal, browser, uploads, hostFiles, remoteImages, cwdOf, events, team, mounts,
   });
 
   const meterOf = (conv, leafId = conv.leafId, optsOnly = false) => {
@@ -436,6 +442,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const guard = new LoginGuard({ maxInFlight: cfg.maxLoginInFlight });
   const twoFactor = await new TwoFactor(cfg.configDir).load();
   const signIn = createLoginRoutes({ cfg, log, sessions, guard, twoFactor, audit, notifications, cookieFlags });
+  const admins = createAdminRoutes({ cfg, sessions, audit, notifications, cookieFlags, guard, twoFactor });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log, guard, twoFactor, deviceCookie: signIn.deviceCookie });
   const ecosystemRoutes = createEcosystemRoutes({
     cfg, devices, extensions, usageLedger, analyticsEngine, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
@@ -479,7 +486,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       }
     },
   });
-  const { serveStatic, serveNovnc, buildId } = createStaticHandlers(PUBLIC_DIR);
+  const { serveStatic, serveNovnc, buildId } = createStaticHandlers(PUBLIC_DIR, (token) => sessions.validate(token));
   const accounts = createAccountRoutes({
     cfg, log, catalog, configured: rt.configured, gemini: rt.gemini, geminiBrand: rt.geminiBrand,
     geminiService: rt.geminiService, visibleGeminiAccounts: rt.visibleGeminiAccounts,
@@ -533,10 +540,19 @@ export async function createApp(cfg = loadConfig(), log = console) {
     const token = readCookie(req, COOKIE);
     const authed = sessions.validate(token, { ip: clientKey(req, cfg.trustProxy), ua: req.headers['user-agent'] || '' });
     if (path === '/api/session' && method === 'GET') return signIn.session(req, res, authed);
+    if (method === 'POST' && (path === '/api/administrators/preview' || path === '/api/administrators/join')) {
+      return admins.redeem(req, res, path.endsWith('/join'), authed);
+    }
     if (!authed) throw new HttpError(401, '未登录');
 
     if (path === '/api/logout' && method === 'POST') return signIn.logout(res, token);
     sessions.hold(token, res, () => res.destroy());
+    const delegated = sessions.adminOf(token);
+    if (delegated && (/^\/api\/(?:auth|administrators)(?:\/|$)/.test(path) && method !== 'GET')) {
+      throw new HttpError(403, '只有所有者能修改登录设置或授予实例管理员');
+    }
+    if (/^\/api\/administrators(?:\/|$)/.test(path)) return admins.manage(req, res, path, delegated);
+    if (/^\/api\/mounts(?:\/|$)/.test(path)) return mounts.api(req, res, url);
     if (SECURITY_PATH.test(path)) return securityRoutes.api(req, res, url, method);
     if (ECOSYSTEM_PATH.test(path)) return ecosystemRoutes.api(req, res, url, method);
     if (SNIPPETS_PATH.test(path)) return snippets.api(req, res, url, method);
@@ -677,6 +693,12 @@ export async function createApp(cfg = loadConfig(), log = console) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         return serveStatic(req, res, '/share.html');
       }
+      if (url.pathname === '/workspace') {
+        // The mount sheet frames only this instance's bundled member UI, never remote HTML.
+        res.setHeader('Content-Security-Policy', SECURITY_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        return serveStatic(req, res, '/team.html');
+      }
       if (url.pathname === '/team') {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         return serveStatic(req, res, '/team.html');
@@ -724,6 +746,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       quiet.stop();
       snapshots.stop();
       events.closeAll();
+      teamRoutes.close();
       terminal.shutdown();
       pty.shutdown();
       takeover.close();

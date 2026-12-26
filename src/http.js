@@ -210,7 +210,7 @@ export async function internalMcp(req, res, browser, log) {
  * Versioned static asset handlers (content-hash versions and ETags, async gzip/brotli cache, cached
  * page with import map, generated modulepreloads and boot preloads, CSP hashes; static-assets.js).
  */
-export function createStaticHandlers(publicDir) {
+export function createStaticHandlers(publicDir, canBoot = Boolean) {
   const assets = createAssetIndex(publicDir);
   const assetCache = new Map();
   let indexCache = null; // { sig, plain, boot }: the page without / with the boot preloads (signed in)
@@ -269,7 +269,7 @@ export function createStaticHandlers(publicDir) {
 
   async function serveIndex(req, res) {
     const built = await buildIndex();
-    const entry = readCookie(req, COOKIE) ? built.boot : built.plain;
+    const entry = canBoot(readCookie(req, COOKIE)) ? built.boot : built.plain;
     const csp = String(res.getHeader('Content-Security-Policy') || SECURITY_HEADERS['Content-Security-Policy']);
     const headers = {
       'Content-Type': MIME['.html'], ETag: entry.etag, Vary: 'Accept-Encoding', 'Cache-Control': 'no-cache',

@@ -248,6 +248,7 @@ function setTheme(t) {
 /* ================= views ================= */
 
 function showLogin() {
+  if (state.admin) { location.reload(); return; }
   draftTabs.forget();
   conversationReads.cancel();
   historyReads.cancel();
@@ -543,7 +544,7 @@ async function openConversation(id, { around = null } = {}) {
     console.debug('conversation-load', { downloadAndParseMs: Math.round(performance.now() - started) });
     state.run = conversation.run ? { id: conversation.run.id, messageId: conversation.run.messageId } : null;
     setChatUrl(`#${id}`);
-    rememberConversation(() => state.conv);
+    if (!state.admin) rememberConversation(() => state.conv);
     if (!$('term-panel').hidden) loadCommandIndex().catch((err) => { if (err.name !== 'AbortError' && err.status !== 401) toast(err.message); });
     if (conversation.projectId && !isFoldedRun(conversation) && !state.openProjects.has(conversation.projectId)) {
       state.openProjects.add(conversation.projectId);
@@ -743,7 +744,7 @@ function scheduleMessageRender(msg) {
     lastStreamRender = performance.now();
     const tail = liveText.parts.at(-1);
     if (isHeld(tail?.node) && tail.text !== msg.parts[liveText.parts.length - 1]?.text) { scheduleMessageRender(msg); return; }
-    const node = ui.messages.querySelector(`[data-id="${msg.id}"]`);
+    const node = messageArticle(msg.id);
     if (node) fillMessage(node, msg);
     else renderMessages();
     updateChrome();
@@ -1112,11 +1113,13 @@ function emptyState(title, hint) {
   return wrap;
 }
 
+const messageArticle = (id) => ui.messages.querySelector(`article.msg[data-id="${CSS.escape(id)}"]`);
+
 function fillMessage(node, msg) {
   const focusKey = node.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
   const kids = [el('h2', 'sr-only', msg.role === 'user' ? '你说' : '助理回复')];
   if (msg.role === 'user') { node.replaceChildren(...kids); fillUser(node, msg); }
-  else { fillAssistant({ append: (...n) => kids.push(...n) }, msg); setChildren(node, kids); }
+  else setChildren(node, [...kids, ...assistantChildren(msg)]);
   if (focusKey) node.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
 }
 
@@ -1251,42 +1254,41 @@ function textNode(msg, i, text, mdOpts, live) {
   return node;
 }
 
-function fillAssistant(node, msg) {
+function assistantChildren(msg) {
   const live = msg.status === 'running' || msg.status === 'stopping';
   if (live && (liveText.msgId !== msg.id || liveText.media !== msg.media)) resetLive(msg);
   const list = [];
-  const body = { append: (...n) => list.push(...n) };
   const mdOpts = replyMarkdownOptions(msg);
   let tools = [];
   const flushTools = (running) => {
     if (!tools.length) return;
     const [group, build] = [tools, () => activityBlock(group, running, msg.id)];
-    body.append(live ? keepBlock(liveText.tools, group, running, build) : build());
+    list.push(live ? keepBlock(liveText.tools, group, running, build) : build());
     tools = [];
   };
   msg.parts.forEach((part, i) => {
     if (part.type === 'tool' && isQuietTool(part.name)) return;
     if (part.type === 'tool' && isHelpTool(part.name)) {
       flushTools(false);
-      body.append(handoffCard(part, msg));
+      list.push(handoffCard(part, msg));
       return;
     }
     if (part.type === 'tool') { tools.push(part); return; }
     flushTools(live && i === msg.parts.length);
     if (part.type === 'text') {
-      body.append(textNode(msg, i, part.text, mdOpts, live));
+      list.push(textNode(msg, i, part.text, mdOpts, live));
     } else if (part.type === 'approval') {
-      body.append(renderApproval(part, msg));
+      list.push(renderApproval(part, msg));
     } else if (part.type === 'notice') {
-      body.append(part.failover ? failoverCard(part) : el('p', 'notice', part.text));
+      list.push(part.failover ? failoverCard(part) : el('p', 'notice', part.text));
     } else if (part.type === 'compact') {
-      body.append(compactNote(part));
+      list.push(compactNote(part));
     } else if (part.type === 'carry') {
-      body.append(carryNote(part, msg.id));
+      list.push(carryNote(part, msg.id));
     } else if (part.type === 'file' && part.attachment) {
-      body.append(shownFile(part));
+      list.push(shownFile(part));
     } else if (part.type === 'followup') {
-      body.append(followupView(part, { rt: runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime()), attachmentView }));
+      list.push(followupView(part, { rt: runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime()), attachmentView }));
     }
   });
   flushTools(live);
@@ -1296,23 +1298,27 @@ function fillAssistant(node, msg) {
     more.addEventListener('click', async () => {
       more.disabled = true;
       more.textContent = '加载完整回复…';
-      try { const full = await loadFullText(msg); fillMessage(node, full); }
-      catch (err) {
+      try {
+        const full = await loadFullText(msg);
+        // A history load can replace the article while the request is in flight.
+        const article = messageArticle(full.id);
+        if (article) fillMessage(article, full);
+      } catch (err) {
         if (err.name !== 'AbortError' && err.status !== 401) toast(err.message);
         more.disabled = false; more.textContent = '展开完整回复';
       }
     });
-    body.append(more);
+    list.push(more);
   }
   const msgRt = runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime());
-  for (const q of msg.queued || []) body.append(followupView(q, { queued: true, msg, rt: msgRt, attachmentView }));
+  for (const q of msg.queued || []) list.push(followupView(q, { queued: true, msg, rt: msgRt, attachmentView }));
   const box = live ? liveText.body : el('div', 'msg-body');
   setChildren(box, list);
-  node.append(box);
+  const children = [box];
 
   const status = renderStatus(msg);
-  if (status) node.append(status);
-  if (live) return;
+  if (status) children.push(status);
+  if (live) return children;
   const actions = el('div', 'msg-actions');
   const copy = iconButton('copy', '复制回复');
   copy.dataset.action = 'copy-msg';
@@ -1346,7 +1352,8 @@ function fillAssistant(node, msg) {
     meta.append(...facts);
     actions.append(meta);
   }
-  node.append(actions);
+  children.push(actions);
+  return children;
 }
 
 /** Inline code that names a file becomes a link into the file panel. */
@@ -2318,7 +2325,16 @@ document.addEventListener('visibilitychange', () => {
 (async function boot() {
   startLive();
   try {
-    const { authenticated } = await api('/api/session');
+    const { authenticated, admin } = await api('/api/session');
+    state.admin = admin;
+    if (admin?.accessUntil) {
+      const expire = () => {
+        const left = admin.accessUntil - Date.now();
+        if (left > 0) setTimeout(expire, Math.min(left, 2147483647));
+        else location.reload();
+      };
+      expire();
+    }
     if (authenticated) await showApp();
     else showLogin();
   } catch (err) {

@@ -201,18 +201,20 @@ export class TeamFiles {
 
   async write(key, path, content, opts) { return this.alone(() => this.writeNow(key, path, content, opts)); }
 
-  async writeNow(key, path, content, { expectedMtimeMs = null } = {}) {
+  async writeNow(key, path, content, { expectedMtimeMs = null, authorize } = {}) {
     const { b, target } = await this.writable(key, path);
     const old = await b.stat(target);
     if (old?.file && !Number.isFinite(expectedMtimeMs)) throw new FileError(409, '同名文件已存在，先打开它再改');
     await this.room(Buffer.byteLength(String(content ?? '')));
     if (old?.file && Math.abs(Math.floor(old.mtimeMs) - Math.floor(expectedMtimeMs)) <= 2) await this.keepOld(b, target);
+    authorize?.();
     return saveText(b, partsOf(path).join('/'), content, { expectedMtimeMs });
   }
 
-  async mkdir(key, path) {
+  async mkdir(key, path, authorize) {
     return this.alone(async () => {
       const { b, rel } = await this.writable(key, path, { folder: true });
+      authorize?.();
       return makeDir(b, rel);
     });
   }
@@ -224,20 +226,22 @@ export class TeamFiles {
     if (st.dir && (await readdir(target)).length) throw new FileError(409, '文件夹里还有内容，先处理里面的文件');
   }
 
-  async rename(key, from, to) {
+  async rename(key, from, to, authorize) {
     return this.alone(async () => {
       const src = await this.writable(key, from);
       const dst = await this.writable(key, to);
       await this.single(src.b, src.target);
+      authorize?.();
       return moveItem(src.b, src.rel, dst.rel);
     });
   }
 
-  async remove(key, path) {
+  async remove(key, path, authorize) {
     return this.alone(async () => {
       const { b, target, rel } = await this.writable(key, path);
       await this.single(b, target);
       await this.trashRoom(b, target);
+      authorize?.();
       await trashItem(b, rel);
       return { path: rel };
     });
@@ -296,9 +300,9 @@ export class TeamFiles {
     return { got: u.got.size };
   }
 
-  async finish(key, personId, id) { return this.alone(() => this.finishNow(key, personId, id)); }
+  async finish(key, personId, id, authorize) { return this.alone(() => this.finishNow(key, personId, id, authorize)); }
 
-  async finishNow(key, personId, id) {
+  async finishNow(key, personId, id, authorize) {
     const u = this.mine(key, personId, id);
     if (u.got.size !== Math.ceil(u.size / CHUNK)) throw new FileError(409, '还有分块没传完');
     const part = join(this.dir, id);
@@ -309,10 +313,12 @@ export class TeamFiles {
       if (old && (!old.file || !u.replace)) throw new FileError(409, '已有同名文件');
       if (old) await this.keepOld(b, target);
       await b.mkdirp(dirname(target));
+      authorize?.();
       await rename(part, target).catch(async (err) => {
         if (err.code !== 'EXDEV') throw err;
         const tmp = `${target}.mambabot-tmp-${id}`;
         await copyFile(part, tmp);
+        authorize?.();
         await rename(tmp, target);
       });
       return { path: u.path, size: u.size, replaced: Boolean(old) };

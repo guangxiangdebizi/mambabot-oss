@@ -12,6 +12,7 @@ import { getUiConfig } from './ui-prefs.js';
 import { createProjectFoldStore, selectVisibleProjectChats, selectVisibleProjects } from './sidebar-collapse.js';
 import { activeProjects, archivedProjects, outsideArchive } from './sidebar-archive.js';
 import { createProjectMenu } from './sidebar-project-menu.js';
+import { appendWorkspaces } from './workspace-mounts.js';
 import { createScheduledSection } from './sidebar-scheduled.js';
 
 const $ = (id) => document.getElementById(id);
@@ -81,6 +82,7 @@ export async function refreshList() {
     state.pinnedConvs = pins.conversations;
     state.listCursor = data.nextCursor;
     state.projects = proj.projects;
+    state.mounts = proj.mounts || [];
     state.defaultDir = proj.defaultDir;
     state.projectConvs = new Map(lists);
   } catch (err) {
@@ -328,6 +330,7 @@ function projectSection({ archived = false } = {}) {
     );
     box.append(all);
   }
+  if (!archived) appendWorkspaces(box, { ...hooks, refreshList });
   return box;
 }
 

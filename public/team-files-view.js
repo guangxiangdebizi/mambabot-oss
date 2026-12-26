@@ -272,9 +272,11 @@ export function createTeamFiles(hooks) {
     bar.append(back, el('span', 'jt-name', f.name));
     if (st.edit) {
       const go = button('保存', 'btn btn-primary btn-sm', () => saveEdit(go));
+      go.disabled = !hooks.canEdit();
       bar.append(button('取消', 'btn btn-ghost btn-sm', stopEdit), go);
       const area = el('textarea', 'jt-editor');
       area.value = st.edit.text;
+      area.readOnly = !hooks.canEdit();
       area.spellcheck = false;
       area.setAttribute('aria-label', `编辑 ${f.name}`);
       area.addEventListener('input', () => { st.edit.text = area.value; });

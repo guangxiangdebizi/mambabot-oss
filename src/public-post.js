@@ -28,7 +28,7 @@ export class PostError extends Error {
  * Resolves to the response (headers only: the caller reads or drops the body) or throws a PostError.
  * `signal` covers all of it, from the lookup on.
  */
-export async function publicPost({ url, headers = {}, body, signal, resolve = lookup, post = https.request }) {
+export async function publicPost({ url, headers = {}, body, signal, resolve = lookup, post = https.request, method = 'POST' }) {
   const target = new URL(url);
   const ended = new Promise((_, reject) => {
     const stop = () => reject(new PostError('超时', { cause: signal.reason }));
@@ -42,7 +42,7 @@ export async function publicPost({ url, headers = {}, body, signal, resolve = lo
     // Nothing of the request leaves before the connection stands, for https with its handshake.
     let sent = false;
     const req = post(target, {
-      agent: false, method: 'POST', signal, family, lookup: (_host, _options, cb) => cb(null, address, family),
+      agent: false, method, signal, family, lookup: (_host, _options, cb) => cb(null, address, family),
       headers: { 'Content-Type': 'application/json', ...headers },
     }, done);
     req.on('socket', (socket) => socket.once(socket.encrypted ? 'secureConnect' : 'connect', () => { sent = true; }));

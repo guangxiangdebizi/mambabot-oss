@@ -26,6 +26,8 @@ const HTTP_LAYER = new Set([
   'src/server.js',
   'src/http.js',
   'src/routes-account.js',
+  'src/routes-admin.js',
+  'src/routes-mounts.js',
   'src/routes-center.js',
   'src/routes-chat.js',
   'src/routes-claude-login.js',
