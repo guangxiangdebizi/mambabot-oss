@@ -9,6 +9,9 @@ const OUTPUT_CAP = 16 * 1024;
 const SIGNIN_URL = /https:\/\/[^\s\x00-\x1f]+\/oauth\/authorize\?[^\s\x00-\x1f]+(?=[\s\x00-\x1f])/;
 const ACTIVE = new Set(['starting', 'awaiting_code', 'verifying', 'committing']);
 const HALF_CODE = '这串授权码不完整：要整串复制，中间的 # 和后面的部分也要。';
+// A code that is not taken, as 2.1.352 and 2.1.358 word it. Other reasons are shown in the CLI's words.
+const REFUSED = /status code 4\d\d|code wasn.t accepted/i;
+const lastLine = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 200) || '';
 
 export class ClaudeLogin {
   /**
@@ -55,9 +58,11 @@ export class ClaudeLogin {
         this.state = { ...this.state, phase: 'awaiting_code', message: HALF_CODE };
       }
     };
+    let errors = '';
+    child.stderr?.on('data', (chunk) => { errors = (errors + chunk).slice(-OUTPUT_CAP); });
     for (const stream of [child.stdout, child.stderr]) { stream?.setEncoding('utf8'); stream?.on('data', onData); }
     child.on('error', () => { if (this.child === child) this.#fail('登录进程出错，请检查 CLI'); });
-    child.on('close', (code) => { if (this.child === child) this.#finish(code, out); });
+    child.on('close', (code) => { if (this.child === child) this.#finish(code, lastLine(errors)); });
     this.timer = setTimeout(() => { if (this.child === child) this.#fail('登录超时，请重新开始'); }, this.ttlMs);
     this.timer.unref?.();
     return this.view();
@@ -81,14 +86,15 @@ export class ClaudeLogin {
     return this.view();
   }
 
-  async #finish(code, out) {
+  /** @param said  the CLI's last line of error */
+  async #finish(code, said) {
     clearTimeout(this.timer);
     this.child = null;
     const { runtime, was } = this.state;
     if (code !== 0) {
-      const refused = /login failed|invalid|status code 4\d\d/i.test(out);
-      this.state = { phase: 'failed', runtime, message: refused ? 'Claude 没有接受这串授权码（可能过期了），请重新开始。' : '登录没有完成，请重新开始。' };
-      this.log.warn(`Claude 登录没有完成 ${runtime} code=${code}`);
+      this.state = { phase: 'failed', runtime, message: REFUSED.test(said) ? 'Claude 没有接受这串授权码：可能过期了，或者已经用过。请重新开始，用新的授权码。'
+        : `登录没有完成，请重新开始。${said && `Claude Code 说：${said}`}` };
+      this.log.warn(`Claude 登录没有完成 ${runtime} code=${code} ${said}`);
       return;
     }
     this.state = { phase: 'committing', runtime };

@@ -113,8 +113,11 @@ test('signing in again from the page: the address, the code, what went wrong, an
   assert.match(await readFile(log, 'utf8'), /auth-login --claudeai --email owner@example\.test/);
   await assert.rejects(post({ action: 'code', code: 'half' }), /中间的 #/);
   assert.equal((await login()).phase, 'awaiting_code', 'the address still holds');
-  await post({ action: 'code', code: 'wrong#state' });
-  assert.match((await at('failed')).message, /没有接受/);
+  for (const [code, message] of [['wrong#state', /没有接受/], ['used-code#state', /没有接受/], ['no-network#state', /请重新开始。Claude Code 说：Login failed: connect ETIMEDOUT$/]]) {
+    if ((await login()).phase === 'failed') { await post({ action: 'start', runtime: 'claude' }); await at('awaiting_code'); }
+    await post({ action: 'code', code });
+    assert.match((await at('failed')).message, message);
+  }
 
   await post({ action: 'start', runtime: 'claude' });
   await at('awaiting_code');

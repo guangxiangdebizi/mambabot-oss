@@ -11,8 +11,9 @@ import { makeDirs } from './helpers.js';
 const MIN = 60 * 1000;
 const quiet = { info() {}, warn() {} };
 const refused = { up: false, stage: 'refused', detail: 'SSH 连接被拒绝' };
+const silent = { up: false, stage: 'handshakeTimeout', detail: 'SSH 握手超时' };
 
-/** A watch whose clock and line are played by the test: `isUp(minute)` says how the line is. */
+/** A watch whose clock and line are played by the test: `isUp(minute)` says how the line is (or what a look gives). */
 async function played(isUp, { extra = null, hosts = { items: [{ host: 'pc', name: '电脑' }] }, dirs = null } = {}) {
   const own = dirs || await makeDirs();
   await mkdir(own.dataDir, { recursive: true });
@@ -24,7 +25,7 @@ async function played(isUp, { extra = null, hosts = { items: [{ host: 'pc', name
   const make = () => new LinkWatch({
     dataDir: own.dataDir, configDir: own.configDir, hosts, log: quiet, now: () => clock.at,
     notifications: { dispatch: async (n) => { notices.push({ ...n, minute: Math.round((clock.at - t0) / MIN) }); } },
-    probe: async (line) => (isUp((clock.at - t0) / MIN, line) ? { up: true } : refused),
+    probe: async (line) => { const is = isUp((clock.at - t0) / MIN, line); return is?.stage ? is : is ? { up: true } : refused; },
   });
   const watch = await make().load();
   const run = async (minutes, w = watch) => { const end = clock.at + minutes * MIN; while (clock.at < end) { await w.tick(); clock.at += 5000; } };
@@ -68,6 +69,18 @@ test('a computer that is switched off gets one quiet notice, and none at the nex
     assert.deepEqual(p.notices.map((n) => [n.severity, n.minute >= 25 && n.minute <= 27]), [['normal', true]]);
     assert.equal(p.watch.view()[0].drops, 2);
   } finally { await p.cleanup(); }
+});
+
+test('a computer that is stuck is told from a line that is cut: that one is silent only at first', async () => {
+  const stuck = await played((m) => (m < 20 || m > 35 ? true : silent));
+  const cut = await played((m) => (m < 20 || m > 35 ? true : m < 21.5 ? silent : refused));
+  try {
+    for (const p of [stuck, cut]) await p.run(60);
+    assert.deepEqual([stuck, cut].map((p) => p.notices.map((n) => n.title)), [['电脑没有应答：电脑'], ['线路断开：电脑']]);
+    assert.match(stuck.notices[0].body, /线路还通着，但电脑 5 分钟没有应答/);
+    assert.match(cut.notices[0].body, /^SSH 连接被拒绝，已断 5 分钟。电脑可能关机、休眠或断网/);
+    assert.deepEqual([stuck, cut].map((p) => p.watch.view()[0].cause), ['SSH 握手超时', 'SSH 连接被拒绝']);
+  } finally { await stuck.cleanup(); await cut.cleanup(); }
 });
 
 test('a new reply waits only for a computer that was there just now', async () => {

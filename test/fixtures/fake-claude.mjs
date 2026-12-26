@@ -36,6 +36,8 @@ if (args[0] === 'auth' && args[1] === 'login') {
       const code = typed.trim();
       typed = '';
       if (!code.includes('#')) { process.stderr.write('That doesn\'t look like the full code. Copy all of it, including the # in the middle.\n'); return; }
+      if (code.startsWith('used-code')) { process.stderr.write('Couldn\'t log in: That code wasn\'t accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.\n'); process.exit(1); } // 2.1.358
+      if (code.startsWith('no-network')) { process.stderr.write('Login failed: connect ETIMEDOUT\n'); process.exit(1); }
       if (!code.startsWith('good-code')) { process.stderr.write('Login failed: Request failed with status code 400\n'); process.exit(1); }
       if (ENDS && code !== 'good-code#unsaved') writeFileSync(ENDS, inHours(30 * 24));
       process.stdout.write('Login successful.\n');

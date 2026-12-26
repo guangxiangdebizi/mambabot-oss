@@ -30,6 +30,7 @@ export const DEFAULTS = {
   keepMs: 30 * 24 * 60 * MIN,
   saveMs: 5 * MIN,
 };
+const SILENT = 'handshakeTimeout'; // as link-probe.js calls it
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$/;
 
@@ -183,7 +184,8 @@ export class LinkWatch {
 
   /** Extends the current stretch, or ends it and begins the next. */
   record(line, known, { up, stage, detail }, from, to) {
-    if (known && known.up === up) { known.to = to; return; }
+    // Down for the reason seen last: a line that is cut stays silent only until the server gives the dead connection up.
+    if (known && known.up === up) { Object.assign(known, { to }, up ? {} : { stage, detail }); return; }
     const list = this.list(line.id);
     const last = list.at(-1);
     if (last) this.writing = this.writing.then(() => appendFile(this.logFile, `${JSON.stringify(last)}\n`, { mode: 0o600 })).catch((err) => this.log.warn?.('线路记录保存失败', err.message));
@@ -228,8 +230,12 @@ export class LinkWatch {
   notify(line, kind, cur, hour, at) {
     const what = line.backup && !line.of ? '备用线路' : '线路';
     const mins = Math.round((at - cur.from) / MIN);
+    // The line still takes connections and nobody answers at its end: the computer is stuck. A line that
+    // was cut looks like this only until the server notices (ClientAliveInterval, docs/links.md).
+    const stuck = cur.stage === SILENT && !line.via;
     const text = kind === 'flaky'
-      ? { title: `${what}时断时续：${line.name}`, body: `最近 1 小时只连上 ${Math.round(hour.ratio * 100)}% 的时间，断了 ${hour.drops} 次，多为「${hour.cause}」。反复断开又恢复，通常是网络在切断连接，电脑没有关。` }
+      ? { title: `${what}时断时续：${line.name}`, body: `最近 1 小时只连上 ${Math.round(hour.ratio * 100)}% 的时间，断了 ${hour.drops} 次，多为「${hour.cause}」。反复断开又恢复，通常是网络在切断连接${stuck ? '，也可能是电脑时不时卡住' : ''}，电脑没有关。` }
+      : stuck && !line.of ? { title: `电脑没有应答：${line.name}`, body: `线路还通着，但电脑 ${mins} 分钟没有应答，多半是它自己卡住了：硬盘、内存或处理器忙不过来。缓过来后会自动接上。` }
       : { title: `${what}断开：${line.name}`, body: `${cur.detail}，已断 ${mins} 分钟。${line.of ? '电脑还连得上，但只剩另一条线路。' : line.backup ? '主线路出问题时将没有退路。' : '电脑可能关机、休眠或断网，连上后会自动恢复。'}` };
     // A laptop that is switched off is no emergency; a line that keeps breaking, or a lost standby, is.
     this.notifications?.dispatch({ kind: 'device_offline', severity: kind === 'flaky' || line.backup ? 'high' : 'normal', ...text }).catch(() => {});
