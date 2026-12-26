@@ -60,6 +60,8 @@ export function loadConfig(overrides = {}) {
     rulesProfileDir: overrides.dataDir ? '' : env.AW_RULES_PROFILE_DIR || join(home, '.local/share/ai-memory-hub/topics/profile'),
     rulesNativeDir: overrides.dataDir ? '' : env.AW_RULES_NATIVE_DIR
       || join(home, '.claude/projects', (env.AW_CLAUDE_CWD || join(home, 'assistant-home')).replace(/[^A-Za-z0-9]/g, '-'), 'memory'),
+    // The owner's past corrections (casebook.js); an empty AW_CASEBOOK switches them off.
+    casebookPath: overrides.dataDir ? '' : env.AW_CASEBOOK ?? join(home, '.claude/casebook/cases.jsonl'),
     claudeBin: env.AW_CLAUDE_BIN || join(home, '.local/bin/claude'),
     claudePrefixArgs: [],
     ...acpConfig(env),

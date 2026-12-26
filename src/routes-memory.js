@@ -14,6 +14,7 @@ import {
   MemoryError, MemoryHub, memoryToolCall, normalizeSlug,
 } from './memory-hub.js';
 import { LiveRules } from './live-rules.js';
+import { Casebook } from './casebook.js';
 import { DISTILL_TOOL, MemoryDistiller } from './memory-distill.js';
 import { buildBridgeScript } from './memory-bridge.js';
 import { MemoryAutomation } from './memory-automation.js';
@@ -213,6 +214,7 @@ export async function createMemoryRoutes({ cfg, log, store, projects, ui, events
     hub, kernel, brief: (projectId) => handoffBriefMeta(projectId).text,
     enabled: () => { const m = ui.get()?.memory || {}; return m.enabled !== false && m.autoInject !== false && m.shareAcrossAgents !== false; },
     profileDir: cfg.rulesProfileDir, nativeDir: cfg.rulesNativeDir,
+    casebook: cfg.casebookPath ? new Casebook(cfg.casebookPath) : null,
   });
 
   /** Owner web API routes (cookie-authenticated). */

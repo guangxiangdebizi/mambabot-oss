@@ -443,6 +443,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `TZ` | `serve.sh` 中为 `UTC` | 定时任务按这个时区计算 |
 | `AW_SNAPSHOT_DAYS` | `7` | 每日数据快照保留几天，放在数据目录旁的 `…-snapshots`；`0` 关闭 |
 | `AW_CONV_CACHE_MB` | 内存的 1% | 常驻内存的完整对话总量（按磁盘大小计），其余打开时再读 |
+| `AW_CASEBOOK` | `~/.claude/casebook/cases.jsonl` | 你以前怎么纠正 AI 的记录，一行一条；发消息时附上最像的几条，每个 AI 都看得到。没有这个文件就不附，留空关闭 |
 
 </details>
 

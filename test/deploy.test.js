@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { endedByRestart } from '../scripts/running.mjs';
 import { makeDirs } from './helpers.js';
@@ -18,6 +19,54 @@ test('a deploy waits only for replies that a restart would end', async () => {
   } finally {
     await dirs.cleanup();
   }
+});
+
+test('a test that was only late gets a second run of its own; a broken one still stops the release', { skip: process.platform === 'win32' }, async () => {
+  const dirs = await makeDirs();
+  try {
+    await mkdir(join(dirs.root, 'test'));
+    const put = (name, body) => writeFile(join(dirs.root, 'test', `${name}.test.js`), `const { test } = require('node:test'); const { existsSync, writeFileSync } = require('node:fs'); test('${name}', () => { ${body} });`);
+    const gate = () => spawnSync('bash', [fileURLToPath(new URL('../scripts/test-gate.sh', import.meta.url)), dirs.root, process.execPath], { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, HOME: dirs.root } });
+    await put('fine', '');
+    assert.deepEqual([gate().status, gate().stdout], [0, '']);
+    await put('late', "if (!existsSync('ran')) { writeFileSync('ran', ''); throw new Error('late'); }");
+    const late = gate();
+    assert.equal(late.status, 0, late.stderr);
+    assert.match(late.stdout, /单独重跑 test\/late\.test\.js/);
+    assert.doesNotMatch(late.stdout, /fine/);
+    await put('broken', "throw new Error('broken');");
+    const broken = gate();
+    assert.equal(broken.status, 1);
+    assert.match(broken.stderr, /not ok .*broken[\s\S]*停止部署/);
+  } finally { await dirs.cleanup(); }
+});
+
+test('a site that starts slowly is waited for; one that ends right away is not', { skip: process.platform === 'win32' }, async () => {
+  const dirs = await makeDirs();
+  const log = join(dirs.root, 'server.log');
+  const wait = (port, seconds) => new Promise((done) => {
+    const at = Date.now();
+    const p = spawn('bash', [fileURLToPath(new URL('../scripts/wait-healthy.sh', import.meta.url)), String(port), '', log, String(seconds)], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let said = '';
+    p.stderr.on('data', (d) => { said += d; });
+    p.on('close', (code) => done({ code, said, ms: Date.now() - at }));
+  });
+  const server = createServer((req, res) => res.end('{"ok":true}'));
+  try {
+    await writeFile(log, 'server exited with code 0\n');
+    const free = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)); }); });
+    const slow = wait(free, 60);
+    setTimeout(() => server.listen(free, '127.0.0.1'), 2500);
+    assert.equal((await slow).code, 0);
+    server.close();
+    const crash = wait(1, 60);
+    setTimeout(() => writeFile(log, 'server exited with code 0\nserver exited with code 1\n'), 1500);
+    const out = await crash;
+    assert.equal(out.code, 1);
+    assert.match(out.said, /又退出了/);
+    assert.ok(out.ms < 40000, `${out.ms} ms`);
+    assert.match((await wait(1, 2)).said, /仍没有应答/);
+  } finally { server.close(); await dirs.cleanup(); }
 });
 
 const SERVICE_SCRIPTS = ['scripts/serve.sh', 'scripts/deploy.sh', 'scripts/rollback.sh', 'scripts/running.mjs', 'scripts/serve-preview.sh'];

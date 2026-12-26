@@ -4,11 +4,13 @@
 // --resume a rebuilt one is ignored (seen with 2.1.354), and Codex and Antigravity threads keep
 // theirs too. What changed since this conversation last heard is therefore added to the message
 // itself, which also leaves the prompt cache intact. Each reply records when it was told
-// (`rulesAt`); a branch reads the mark from its own ancestors.
+// (`rulesAt`); a branch reads the mark from its own ancestors. The past corrections closest to the
+// message travel the same way (casebook.js).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathTo } from './store.js';
 import { isRuleCard } from './memory-ops.js';
+import { CASES_HEAD } from './casebook.js';
 
 const DETAILED = 6;
 const DETAIL_CHARS = 600;
@@ -26,6 +28,15 @@ const textOf = (content) => (typeof content === 'string' ? content : content.fil
 
 function append(content, block) {
   return typeof content === 'string' ? `${content}\n\n${block}` : [...content, { type: 'text', text: block }];
+}
+
+/** What the owner typed last in this branch, a message added to a running reply included. */
+function lastWords(path) {
+  for (const m of [...path].reverse()) {
+    const said = m.role === 'user' ? textOf(m.parts || []) : (m.parts || []).filter((p) => p.type === 'followup' && p.text).at(-1)?.text;
+    if (said) return said;
+  }
+  return '';
 }
 
 /** Lines of the shared rule file that were added or dropped since `since` (its revisions stay on disk). */
@@ -63,9 +74,9 @@ function nativeChanges(dir, since) {
 
 export class LiveRules {
   /** @param brief  (projectId) => the catalogue new conversations get in their system prompt */
-  constructor({ hub, kernel, brief, enabled = () => true, profileDir = '', nativeDir = '', now = () => Date.now() }) {
+  constructor({ hub, kernel, brief, casebook = null, enabled = () => true, profileDir = '', nativeDir = '', now = () => Date.now() }) {
     // projectNews: (projectId, since) => lines about the project itself, e.g. whom it is shared with now
-    Object.assign(this, { hub, kernel, brief, enabled, profileDir, nativeDir, now, projectNews: () => [] });
+    Object.assign(this, { hub, kernel, brief, casebook, enabled, profileDir, nativeDir, now, projectNews: () => [] });
   }
 
   cardChanges(since, projectId) {
@@ -104,8 +115,13 @@ export class LiveRules {
     return 0;
   }
 
-  block(lines, hint) {
-    if (!lines.length && !hint) return '';
+  /** Past corrections closest to `text`, said after the message `beforeId`. */
+  casesFor(text, conv, beforeId) {
+    return this.casebook ? this.casebook.lines(text, lastWords(pathTo(conv, beforeId))) : [];
+  }
+
+  block(lines, hint, cases = []) {
+    if (!lines.length && !hint && !cases.length) return '';
     const kept = [];
     let room = BLOCK_CHARS;
     for (const line of lines) {
@@ -120,6 +136,7 @@ export class LiveRules {
       ...kept,
       ...(kept.length < lines.length ? [`- 另有 ${lines.length - kept.length} 条更新，用 memory_list 查看`] : []),
       ...(hint ? [hint] : []),
+      ...(cases.length ? [CASES_HEAD, ...cases] : []),
       '</mambabot-rules>',
     ].join('\n');
   }
@@ -134,16 +151,19 @@ export class LiveRules {
     let lines = [];
     if (told) lines = [...this.cardChanges(told, projectId), ...this.otherChanges(told, projectId)];
     msg.rulesAt = at;
-    const hint = !msg.scheduledTaskId && RULE_CUE.test(textOf(user?.parts || content)) ? CAPTURE : '';
+    const said = msg.scheduledTaskId ? '' : textOf(user?.parts || content);
+    const hint = RULE_CUE.test(said) ? CAPTURE : '';
+    const cases = this.casesFor(said, conv, user?.parentId);
+    if (cases.length) msg.cases = cases.length; // so that replies with and without them can be compared
     if (told === 0) {
       // Began before this existed, or was compacted: the whole catalogue, once.
       const began = Date.parse(conv.messages.find((m) => m.role === 'assistant')?.createdAt) || 0;
-      const rest = this.block(this.otherChanges(began, projectId), hint);
+      const rest = this.block(this.otherChanges(began, projectId), hint, cases);
       const all = this.brief(projectId);
       const catalogue = [all && `<mambabot-rules>\n（MambaBot 自动附上当前全部规矩的目录，不是所有者打的字，不用复述。与对话里更早的说法冲突时以这里为准。）\n${all}\n</mambabot-rules>`, rest].filter(Boolean).join('\n\n');
       return catalogue ? append(content, catalogue) : content;
     }
-    const block = this.block(lines, hint);
+    const block = this.block(lines, hint, cases);
     return block ? append(content, block) : content;
   }
 
@@ -153,8 +173,11 @@ export class LiveRules {
     if (!this.enabled() || !run.msg.rulesAt) return content;
     const at = this.now();
     const told = Math.max(run.msg.rulesAt, ...(run.msg.parts || []).map((p) => (p.type === 'followup' && p.rulesAt) || 0));
-    const block = this.block([...this.cardChanges(told, run.conv.projectId || null), ...this.otherChanges(told, run.conv.projectId || null)], RULE_CUE.test(textOf(content)) ? CAPTURE : '');
+    const said = textOf(content);
+    const cases = this.casesFor(said, run.conv, run.msg.id);
+    const block = this.block([...this.cardChanges(told, run.conv.projectId || null), ...this.otherChanges(told, run.conv.projectId || null)], RULE_CUE.test(said) ? CAPTURE : '', cases);
     entry.rulesAt = at;
+    if (cases.length) entry.cases = cases.length;
     return block ? append(content, block) : content;
   }
 }

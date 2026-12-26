@@ -50,14 +50,7 @@ idle() {
   exit 1
 }
 idle
-# Some tests start `node` by name, so the one the site runs on comes first on PATH.
-TEST_LOG=$(mktemp)
-(cd "$REPO" && PATH="$(dirname "$NODE"):$PATH" "$NODE" --test --test-timeout=20000 test/*.test.js >"$TEST_LOG" 2>&1) || {
-  grep -E '^ *not ok ' "$TEST_LOG" | head -20 >&2
-  echo "测试未通过，停止部署。完整输出：$TEST_LOG" >&2
-  exit 1
-}
-rm -f "$TEST_LOG"
+bash "$REPO/scripts/test-gate.sh" "$REPO" "$NODE" || exit 1
 if [ -n "$NGINX_CONF" ] && [ -n "$NGINX_SITE" ]; then
   sudo -n true || { echo "需要 sudo -n（安装 nginx 配置）。" >&2; exit 1; }
 fi
@@ -115,13 +108,7 @@ if tmux has-session -t assistant-web 2>/dev/null; then
   tmux kill-session -t assistant-web 2>/dev/null || true
 fi
 tmux new-session -d -s assistant-web -c "$LIVE_DIR" scripts/serve.sh
-ok=0
-for _ in $(seq 1 20); do
-  sleep 1
-  if curl -fsS -m 3 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 \
-    && { [ -z "$PUBLIC_URL" ] || curl -fsS -m 5 -o /dev/null "$PUBLIC_URL/app.js"; }; then ok=1; break; fi
-done
-if [ "$ok" != 1 ]; then
+if ! bash "$REPO/scripts/wait-healthy.sh" "$PORT" "$PUBLIC_URL" "$DATA/logs/server.log"; then
   echo "新版本没有通过健康检查，正在回滚…" >&2
   bash "$REPO/scripts/rollback.sh" "$STATE"
   exit 1

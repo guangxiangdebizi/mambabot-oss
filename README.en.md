@@ -440,6 +440,7 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `TZ` | `UTC` in `serve.sh` | Scheduled tasks run in this time zone |
 | `AW_SNAPSHOT_DAYS` | `7` | Daily data snapshots kept, in `…-snapshots` next to the data directory; `0` turns them off |
 | `AW_CONV_CACHE_MB` | 1% of memory | Whole conversations kept in memory, by size on disk; the others are read when opened |
+| `AW_CASEBOOK` | `~/.claude/casebook/cases.jsonl` | Your past corrections, one JSON object per line; the closest few go along with each message, whichever AI answers. Nothing is added without the file; empty turns it off |
 
 </details>
 

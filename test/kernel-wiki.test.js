@@ -276,10 +276,13 @@ test('Wiki-RAG: code-stripped wikilinks, backlinks without rev churn, BM25F CJK+
     updatedAt: new Date(now - (i % 60) * 86400e3).toISOString(),
     body: `第 ${i} 号主题卡片内容说明，关联 [[perf-card-${(i + 1) % 400}]]。` + ` 架构边界与特征数据样本${i} `.repeat(180),
   }));
-  const t0 = performance.now();
+  // Timed against itself, since other work on the machine can triple any time in milliseconds: four
+  // times the cards took 4.1 to 5.2 times as long; comparing the text of every pair would take 16.
   const report = lintWikiCards(bulk, { nowMs: now });
-  const elapsed = performance.now() - t0;
-  assert.ok(elapsed < 300, `lintWikiCards on 400 cards took ${elapsed.toFixed(1)}ms (expected < 300ms)`);
+  const took = (cards) => { const t0 = performance.now(); lintWikiCards(cards, { nowMs: now }); return performance.now() - t0; };
+  const runs = Array.from({ length: 5 }, () => [took(bulk.slice(0, 100)), took(bulk)]);
+  const [few, all] = [0, 1].map((k) => Math.min(...runs.map((r) => r[k])));
+  assert.ok(all < few * 9, `lintWikiCards took ${all.toFixed(1)}ms for 400 cards and ${few.toFixed(1)}ms for 100 (expected about 4 times as long)`);
   assert.ok(report.summary.total >= 0);
   // Pinned and profile cards are exempt from stale warnings
   assert.ok(!report.issues.some((x) => x.type === 'stale' && (x.cardId === 'perf-card-0' || x.cardId.endsWith('5') && Number(x.cardId.split('-')[2]) % 5 === 0)));

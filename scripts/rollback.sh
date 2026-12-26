@@ -30,5 +30,5 @@ if [ "${2:-}" = "--with-data" ]; then
   tar xzf "$STATE/data.tgz" -C "$(dirname "$DATA")"
 fi
 tmux new-session -d -s assistant-web -c "$LIVE_DIR" scripts/serve.sh
-sleep 3
-curl -fsS "http://127.0.0.1:${AW_PORT:-3400}/healthz" && echo " 已回滚到之前的版本"
+bash "$(dirname "$0")/wait-healthy.sh" "${AW_PORT:-3400}" '' "$DATA/logs/server.log"
+echo "已回滚到之前的版本"
