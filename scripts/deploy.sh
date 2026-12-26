@@ -9,6 +9,7 @@
 #   BACKUPS               where backups go (default ~/backups)
 #   NGINX_CONF/NGINX_SITE installed nginx file / its private source (optional, needs sudo -n)
 #   PUBLIC_URL            public address checked after the switch (optional)
+#   KEEP_DEPLOYS          how many deploys can be rolled back to (default 3); older ones are removed
 #
 # What it does, in order:
 #   1. refuses to run while a reply is in progress that a restart would end (most go on by
@@ -32,6 +33,7 @@ BACKUPS=${BACKUPS:-$HOME/backups}
 NGINX_CONF=${NGINX_CONF:-}
 NGINX_SITE=${NGINX_SITE:-}
 PUBLIC_URL=${PUBLIC_URL:-}
+KEEP_DEPLOYS=${KEEP_DEPLOYS:-3} # the present rollback point and two before it
 PORT=${AW_PORT:-3400}
 TS=$(date +%Y%m%dT%H%M%S)
 STATE=$BACKUPS/deploy-$TS
@@ -124,5 +126,7 @@ if [ "$ok" != 1 ]; then
   bash "$REPO/scripts/rollback.sh" "$STATE"
   exit 1
 fi
+say "清理旧的备份和代码"
+bash "$REPO/scripts/prune-deploys.sh" "$BACKUPS" "$LIVE_DIR" "$KEEP_DEPLOYS" || echo "清理没有做完，不影响这次部署。" >&2
 say "完成：线上已运行 $SHA"
 echo "回滚：bash $REPO/scripts/rollback.sh $STATE"

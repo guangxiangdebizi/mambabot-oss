@@ -18,6 +18,8 @@ const STDERR_KEEP = 2000;
 // After the last background task ends Claude Code normally starts a turn for its notification;
 // if none starts within this time the reply is over.
 const BACKGROUND_SETTLE_MS = 15 * 1000;
+// The CLI ends within a second of its input being closed; its own exit hooks may take longer.
+const EXIT_WAIT_MS = 60 * 1000;
 const RESULT_SETTLE_MS = 100;
 const LET_GO_MS = 5000;
 
@@ -105,7 +107,7 @@ export class RunManager {
 
   newRun({ id, conv, msg, cwd, remote = null }) {
     const run = {
-      id, conv, msg, cwd, seq: 0, baseSeq: 0, offset: 0, events: [], listeners: new Set(),
+      id, conv, msg, cwd, seq: 0, baseSeq: 0, offset: 0, events: [], toolEvents: new Map(), listeners: new Set(),
       approvals: new Map(), stopRequested: false, timedOut: false, timeoutInfo: null, finished: false, steering: false, stderr: '', killTimers: [],
       sent: new Set(), inputClosed: false, pendingStdin: [],
       idle: false, background: 0, announcedTasks: new Set(), settleTimer: null, watchdog: null, remote,
@@ -272,6 +274,12 @@ export class RunManager {
   emit(run, ev) {
     ev.seq = ++run.seq;
     run.watchdog?.touch();
+    // Every update of a tool holds all of it so far: only the latest is kept for pages that join.
+    if (ev.type === 'part' && ev.part.type === 'tool') {
+      const before = run.toolEvents.get(ev.index);
+      if (before) run.events.splice(run.events.lastIndexOf(before), 1);
+      run.toolEvents.set(ev.index, ev);
+    }
     run.events.push(ev);
     for (const listener of run.listeners) listener(ev);
     if (ev.type !== 'end') this.store.scheduleSave(run.conv);
@@ -317,6 +325,7 @@ export class RunManager {
     }
     if (m.type === 'system' && m.subtype === 'init') {
       clearTimeout(run.settleTimer);
+      clearTimeout(run.exitTimer);
       run.idle = false;
       this.onMcp?.(run, m.mcp_servers);
       this.noteWaiting(run);
@@ -349,9 +358,26 @@ export class RunManager {
    * after a result once no follow-up waits for its turn and no background task can wake it up.
    */
   closeInputIfDone(run) {
-    if (!run.idle || run.inputClosed || run.msg.queued?.length || run.background || run.announcedTasks.size) return;
-    run.inputClosed = true;
-    run.child.stdin.end();
+    if (!run.idle || run.msg.queued?.length || run.background || run.announcedTasks.size) return;
+    if (!run.inputClosed) {
+      run.inputClosed = true;
+      run.child.stdin.end();
+    }
+    this.expectExit(run);
+  }
+
+  /** The answer is complete and the process has nothing left to do: one that stays is ended. */
+  expectExit(run) {
+    clearTimeout(run.exitTimer);
+    run.exitTimer = setTimeout(() => {
+      if (run.finished || run.detached || !run.idle) return;
+      // It may have left while the line was down; and a task it announced late is still work.
+      if (run.msg.link || run.background || run.announcedTasks.size) { this.expectExit(run); return; }
+      this.log.warn(`回复已完成但进程没有退出，结束它 conv=${run.conv.id} run=${run.id}`);
+      killProcessTree(run.child, 'SIGTERM');
+      run.killTimers.push(setTimeout(() => killProcessTree(run.child, 'SIGKILL'), this.cfg.stopGraceMs).unref());
+    }, this.cfg.exitWaitMs ?? EXIT_WAIT_MS);
+    run.exitTimer.unref?.();
   }
 
   /** A reply found again after its last turn ended has nothing left to wait for. */
@@ -466,16 +492,31 @@ export class RunManager {
     run.killTimers.push(t1, t2);
   }
 
+  /**
+   * Whether a Claude process ended while it still had work: in the middle of a turn, or killed or
+   * lost while its background commands ran. The result it last gave is then that of an earlier turn.
+   */
+  cutShort(run, signal) {
+    if (run.backend || run.stopRequested) return false;
+    if (!run.idle) return Boolean(run.translator.result);
+    const taken = Boolean(signal) || run.child?.outcome?.kind === 'lost';
+    return taken && !run.inputClosed && Boolean(run.background || run.announcedTasks.size);
+  }
+
   finish(run, code, signal) {
     if (run.finished) return;
     const { msg, conv, translator } = run;
     for (const id of [...run.approvals.keys()]) this.resolveApproval(run, id, 'expired', false);
     run.finished = true;
     clearTimeout(run.settleTimer);
+    clearTimeout(run.exitTimer);
+    const cutShort = this.cutShort(run, signal);
     run.watchdog?.dispose();
     delete msg.background;
     delete msg.link;
     delete conv.live;
+    // Nothing of a reply that has ended still runs.
+    msg.parts?.forEach((p, i) => { if (p.type === 'tool' && p.state === 'running') { p.state = 'stopped'; translator.updatePart(i); } });
     // Kept in the reply so the text is not lost, marked as never seen by Claude.
     if (msg.queued?.length) {
       for (const entry of msg.queued) translator.pushPart({ type: 'followup', ...entry, undelivered: true });
@@ -486,7 +527,7 @@ export class RunManager {
     if (translator.sessionId) {
       msg.sessionId = translator.sessionId;
       // Only a cleanly finished reply is a safe point to fork the session from later.
-      if (translator.tailUuid && translator.result && !translator.result.is_error && !run.stopRequested && !run.terminated) {
+      if (translator.tailUuid && translator.result && !cutShort && !translator.result.is_error && !run.stopRequested && !run.terminated) {
         msg.tailUuid = translator.tailUuid;
       }
       msg.tipKey = translator.tailUuid || `run:${run.id}`;
@@ -495,7 +536,7 @@ export class RunManager {
     }
     this.checkModel(run);
 
-    const result = translator.result;
+    const result = cutShort ? null : translator.result;
     let status = 'done';
     let error;
     const base = run.backend?.name || (run.backend ? 'Gemini' : 'Claude');
@@ -515,7 +556,7 @@ export class RunManager {
     } else if (!result) {
       const local = run.remote ? null : localFailure(run.stderr, runtime);
       status = local?.status || 'error';
-      error = (run.remote && run.remote.explain?.(run.stderr, code, run.child)) || local?.error || `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`;
+      error = (run.remote && run.remote.explain?.(run.stderr, code, run.child)) || local?.error || (signal === 'SIGKILL' ? `${runtime} 进程被系统强制结束，多半是那台电脑内存不够。` : `${runtime} 进程意外退出（${signal || `代码 ${code}`}）。`);
     } else if (result.is_error || result.subtype !== 'success') {
       status = 'error';
       error = clipError(result.result) || `${runtime} 返回错误（${result.subtype}）。`;

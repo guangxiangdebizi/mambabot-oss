@@ -40,7 +40,7 @@ import { attachmentBlock, createAttachments, isAttachmentBlock } from './attachm
 import { initDownloads } from './download.js';
 import { initQuote, quoteLines } from './quote.js';
 import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
-import { Drafts, joinTexts } from './drafts.js';
+import { Drafts, joinTexts, serializeReady } from './drafts.js';
 import { createDraftTabs } from './draft-tabs.js';
 import { adoptChat, initTranslate, openTranslateSettings, resetChat, syncTranslate, translateSummary, translated, translating, wantsTranslation } from './translate.js';
 import { ownText } from './translate-view.js';
@@ -76,7 +76,7 @@ import {
 } from './tool-view.js';
 import { appendExtensionEvents } from './extension-source.js';
 import { appendRecovery } from './tool-recovery.js';
-import { initLogin, resetLogin } from './login.js';
+import { initLogin, resetLogin, lowerLogin, raiseLogin } from './login.js';
 import { closeNotifyInbox, initNotifyInbox, onNotifyEvent, openNotifyInbox } from './notify-ui.js';
 import { closeChatFind, closeMention, handleMentionKey, initPalette, openChatFind } from './palette.js';
 import { closePops, handleMenuBackKey, initPopoverUi, openMenu, openPop, positionPop, toast } from './popover-ui.js';
@@ -252,11 +252,13 @@ function showLogin() {
   ui.boot.hidden = true;
   ui.app.hidden = true;
   ui.loginView.hidden = false;
+  raiseLogin(ui.loginView);
   resetLogin();
 }
 
 async function showApp() {
   ui.boot.hidden = true;
+  lowerLogin(ui.loginView);
   ui.loginView.hidden = true;
   ui.app.hidden = false;
   if (store.get('aw.sb') === 'collapsed' && !narrow.matches) document.body.classList.add('sb-collapsed');
@@ -273,6 +275,7 @@ async function showApp() {
   const id = location.hash.slice(1);
   if (id) await openConversation(id);
   else startDraft();
+  finishSends();
 }
 
 /* ================= models (delegated to model-picker.js) ================= */
@@ -1667,6 +1670,7 @@ async function send(extra = {}) {
     };
   }
   const conv = state.conv;
+  const keep = fromComposer ? { draft: keptDraft(conv, saved) } : {};
   const path = visiblePath();
   const parentId = path.length ? path[path.length - 1].id : null;
   const temp = {
@@ -1689,12 +1693,12 @@ async function send(extra = {}) {
     const attachments = ready.map((a) => a.id);
     let res;
     if (draft) {
-      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, ...bodyExtra });
+      res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, ...bodyExtra }, keep);
       Object.assign(conv, res.conversation, { pending: false });
       adoptChat(fromKey, `c:${conv.id}`);
       if (state.conv === conv) setChatUrl(`#${conv.id}`);
     } else {
-      res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, ...selBody(), ...bodyExtra });
+      res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, ...selBody(), ...bodyExtra }, keep);
     }
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.messages.push(res.userMessage, res.assistantMessage);
@@ -1705,7 +1709,7 @@ async function send(extra = {}) {
   } catch (err) {
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.leafId = prevLeaf;
-    if (state.conv !== conv) { if (fromComposer) stashDraft(conv, saved.text, saved.attachments); return; }
+    if (state.conv !== conv) { if (fromComposer) { stashDraft(conv, saved.text, saved.attachments); toast(`发送失败：${err.message}。内容已放回原对话的输入框`); } return; }
     if (draft) state.conv = null;
     const restored = fromComposer ? restoreComposer(saved.text, saved.attachments) : false;
     render();
@@ -1720,6 +1724,28 @@ async function send(extra = {}) {
     const note = `${retryOffline}仍要先处理不依赖项目文件的部分吗？`;
     if (await confirmDialog('无法读取远程项目文件', note, '仍然发送', false)) send({ ...extra, ignoreOffline: true });
   }
+}
+
+/** What the outbox keeps of the composer until a send is answered. */
+const keptDraft = (conv, saved) => ({ key: draftKey(conv), text: saved.text, files: serializeReady(saved.attachments) });
+
+/** Messages an earlier page was still sending when it was reloaded or closed. */
+function finishSends() {
+  return deliver.resume({
+    sent(path, res) {
+      refreshList();
+      const id = res.conversation?.id || path.split('/')[3];
+      if (state.conv?.id === id) reloadCurrent();
+      else if (res.conversation && !state.conv && !ui.input.value.trim()) openConversation(id);
+      toast('刚才没发完的消息已经发出');
+    },
+    back(draft, why) {
+      saveComposer();
+      drafts.giveBack(draft.key, draft.text, draft.files.map((f) => ({ ...f, key: `back-${f.id}`, status: 'ready', url: f.image ? `/api/uploads/${encodeURIComponent(f.id)}` : null })));
+      if (draft.key === composerKey()) loadComposer();
+      toast(why ? `有一条消息没有发出：${why}。内容已放回输入框` : '有一条之前没发出的消息，内容已放回输入框');
+    },
+  });
 }
 
 /** Adds to the running reply; Claude Code picks it up after the step it is on. */
@@ -1741,7 +1767,7 @@ async function sendFollowup(text, ready, translation) {
   state.sending = true;
   updateChrome();
   try {
-    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { text, translation, attachments: ready.map((a) => a.id) });
+    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { text, translation, attachments: ready.map((a) => a.id) }, { draft: keptDraft(conv, saved) });
     for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
     // The stream usually reports it too; whichever comes first shows it.
     const m = conv.messages.find((x) => x.id === msgId);
@@ -1753,7 +1779,7 @@ async function sendFollowup(text, ready, translation) {
   } catch (err) {
     const m = conv.messages.find((x) => x.id === msgId);
     if (m) m.queued = (m.queued || []).filter((q) => q !== temp);
-    if (state.conv?.id !== conv.id) { stashDraft(conv, saved.text, saved.attachments); return; }
+    if (state.conv?.id !== conv.id) { stashDraft(conv, saved.text, saved.attachments); toast('补充没有送达，内容已放回原对话的输入框'); return; }
     if (m && state.conv === conv) scheduleMessageRender(m);
     const restored = restoreComposer(saved.text, saved.attachments);
     if (err.status === 409 && err.message === '这条回复已经结束，请直接发送') {

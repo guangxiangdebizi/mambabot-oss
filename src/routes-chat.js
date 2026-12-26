@@ -5,6 +5,7 @@ import {
 } from './conversation-view.js';
 import { carryOver } from './handoff.js';
 import { linkNote } from './conversation-read.js';
+import { searchConversations } from './conversation-search.js';
 import { codexThreadPlan } from './codex.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { explainRemote } from './remote-runtimes.js';
@@ -316,7 +317,7 @@ export function createChatRoutes({
     const body = await readBody(req);
     const clientId = clientIdOf(body);
     const startedBefore = () => {
-      const conv = store.list().find((c) => c.messages[0]?.clientId === clientId);
+      const conv = store.get(store.list().find((c) => c.messages[0]?.clientId === clientId)?.id);
       return conv && { conversation: summary(conv, runs), ...sentBefore(conv, clientId) };
     };
     return sendJson(res, 201, await sends.once(clientId, startedBefore, () => startConversation(body, clientId)));
@@ -461,8 +462,9 @@ export function createChatRoutes({
     return sendJson(res, 200, { conversation: summary(conv, runs), leafId: conv.leafId, ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) });
   }
 
-  function listConversations(res, url) {
-    return sendJson(res, 200, filterConversations(store.list(), url.searchParams, runs, {
+  async function listConversations(res, url) {
+    return sendJson(res, 200, await filterConversations(store.list(), url.searchParams, runs, {
+      search: (convs, q, want) => searchConversations(store, convs, q, { want, cancelled: () => res.destroyed }),
       foldRuns: foldRuns(), archivedProjects: new Set(projects.list().filter((p) => p.archived).map((p) => p.id)),
     }));
   }

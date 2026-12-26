@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { ContextLimits, codexStops } from '../src/context-limits.js';
-import { login, makeDirs, readEvents, request, startApp, textOf } from './helpers.js';
+import { login, makeDirs, readEvents, request, startApp, textOf, until } from './helpers.js';
 
 const none = () => {};
 const store = { getItem: () => null, setItem: none };
@@ -114,7 +114,9 @@ test('Codex gets it as the thread\'s model_context_window: new, resumed and back
   const dirsHome = await makeDirs();
   try {
     await withApp({ codexBin: process.execPath, codexPrefixArgs: [FAKE_CODEX], codexHome: dirsHome.root, codexEmail: '' }, async ({ api, say, set, finished }) => {
-      const limits = (await api('GET', '/api/cli/context-limits?runtime=codex&model=codex-test')).json;
+      let limits = {};
+      // Codex is asked for its models after the start; until it has answered there is no such model.
+      await until(async () => { limits = (await api('GET', '/api/cli/context-limits?runtime=codex&model=codex-test')).json; return limits.stops; }, 'the models');
       assert.deepEqual(limits.stops, [{ tokens: 110000, usable: 110000, default: true }, { tokens: 400000, usable: 400000 }]);
       const first = { runtime: 'codex', model: 'codex-test', message: { text: '你好', attachments: [] } };
       assert.equal((await api('POST', '/api/conversations', { ...first, contextLimit: 5 })).status, 400);

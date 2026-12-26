@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
-import { closeChildTree, sanitizeChildEnv } from './proc.js';
+import { closeChildTree, sanitizeChildEnv, yieldMemory } from './proc.js';
 
 const MAX_SESSIONS = 12;
 const MAX_SCROLLBACK = 128 * 1024;
@@ -198,12 +198,12 @@ export class PtySessionManager extends EventEmitter {
       MB_PTY_ROWS: String(safeRows),
     });
 
-    const child = this.spawnImpl(this.pythonBin, ['-u', '-c', PY_PTY_BRIDGE, ...argv], {
+    const child = yieldMemory(this.spawnImpl(this.pythonBin, ['-u', '-c', PY_PTY_BRIDGE, ...argv], {
       cwd: remoteHost ? undefined : targetCwd,
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env,
-    });
+    }));
 
     const session = {
       id,

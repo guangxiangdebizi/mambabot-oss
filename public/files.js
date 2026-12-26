@@ -148,6 +148,11 @@ async function fetchDir(path, { force = false } = {}) {
   }
 }
 
+/** The connection is back: what failed to load meanwhile is asked for again. */
+window.addEventListener('mb:back', () => {
+  if (ui.panel && !ui.panel.hidden && [...st.dirs.values()].some((d) => d.error)) load();
+});
+
 /** (Re)loads every expanded directory, and the open file. */
 async function load({ force = false } = {}) {
   if (!st.key) return;

@@ -4,7 +4,7 @@
 
 const MAX_SAVED = 100;
 
-function serializeReady(attachments) {
+export function serializeReady(attachments) {
   if (!Array.isArray(attachments) || !attachments.length) return [];
   return attachments
     .filter((a) => a && a.status === 'ready' && a.id)

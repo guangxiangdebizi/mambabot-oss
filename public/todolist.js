@@ -103,6 +103,8 @@ export async function loadTodos() {
   render();
 }
 
+window.addEventListener('mb:back', () => { if (st.error) onTodosEvent(); });
+
 export function onTodosEvent() {
   if (root?.closest('dialog')?.open) loadTodos();
 }

@@ -125,10 +125,20 @@ export class RunWatchdog {
   }
 }
 
+/** Whether the last thing in a reply is a tool that has not come back yet. */
+function waitsForTool(msg) {
+  const parts = msg.parts || [];
+  for (let i = parts.length - 1; i >= 0 && parts[i].type === 'tool'; i -= 1) if (parts[i].state === 'running') return true;
+  return false;
+}
+
 /** Attaches an activity-aware watchdog to a live RunManager run (used on start and restart recovery). */
 export function attachRunWatchdog(manager, run, { timeoutSec = 0, stallTimeoutSec = 0, snapshot = null } = {}) {
   if (!run || run.watchdog) return run;
-  const isPaused = () => run.approvals.size > 0 || Boolean(run.msg.link);
+  // Silence means stuck only when it is the AI's turn. It is not while the reply waits for the owner,
+  // for the line, for its own background command, or for a tool (which has a time limit of its
+  // own; `hardMs` ends one that hangs all the same).
+  const isPaused = () => run.approvals.size > 0 || Boolean(run.msg.link) || Boolean(run.msg.background) || waitsForTool(run.msg);
   const onTimeout = (info) => manager.stop(run.conv.id, { timeout: true, timeoutInfo: info });
   if (snapshot) {
     run.watchdog = RunWatchdog.restore(snapshot, { isPaused, onTimeout });

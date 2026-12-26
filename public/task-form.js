@@ -11,7 +11,7 @@ import { scopeName, scopeSelect, wallTime, zoneSuffix } from './task-scope.js';
 export const EFFORT_LABEL = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: 'Ultra', persistent: '持续' };
 const MODES = [['daily', '每天'], ['weekdays', '工作日'], ['weekly', '每周'], ['interval', '每隔'], ['once', '单次'], ['cron', '自定义'], ['after', '接力'], ['webhook', '外部']];
 const DAYS = [['1', '一'], ['2', '二'], ['3', '三'], ['4', '四'], ['5', '五'], ['6', '六'], ['0', '日']];
-export const STATUS_TEXT = { running: '运行中', done: '成功', ok: '成功', failed: '失败', error: '失败', timeout: '超时', stopped: '已停止' };
+export const STATUS_TEXT = { running: '运行中', done: '成功', ok: '成功', failed: '失败', error: '失败', timeout: '超时', stopped: '已停止', interrupted: '中断' };
 export const PERM_OPTS = [['inherit', '继承全局权限'], ['auto', '自动判断'], ['acceptEdits', '自动改文件'], ['manual', '逐条确认'], ['bypassPermissions', '完全放行']];
 const NOTIFY_OPTS = [['on_error', '仅失败/超时推送'], ['always', '每次完成都推送'], ['never', '不推送']];
 
@@ -157,7 +157,7 @@ export function buildTaskDetail(t, { h, timezone, onEdit, onHook, onRun, onToggl
       const rows = runs.slice(0, 12).map((r) => {
         const dur = r.durationMs ? `${Math.round(r.durationMs / 1000)}s` : '—';
         const cost = r.costUsd ? ` · $${r.costUsd.toFixed(3)}` : '';
-        const tone = ['failed', 'error', 'timeout'].includes(r.status) ? 'danger' : r.status === 'running' ? 'warn' : 'ok';
+        const tone = ['failed', 'error', 'timeout', 'interrupted'].includes(r.status) ? 'danger' : r.status === 'running' ? 'warn' : 'ok';
         return drillRow({
           title: `${whenInZone(r.startedAt, timezone)}${zoneSuffix(timezone)}`,
           subtitle: `${({ after: '接力', webhook: '外部', manual: '手动', cron: '定时' })[r.trigger] || ''} · ${dur}${cost}${r.delivery ? ' · Webhook ' + r.delivery : ''}${r.error ? ` · ${r.error}` : ''}`,

@@ -4,7 +4,7 @@
 // dual-surface Layout v2 suggestion scoring to src/behavior-engine.js.
 import { appendFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
+import { ensurePrivateDir, readJson, writeAtomic, writeJsonAtomic } from './fsutil.js';
 import { computeLifecycle, defaultLifecycleState, normalizeLifecycleState } from './lifecycle.js';
 import {
   DAY_MS, PRUNABLE_MODS, buildSuggestions, computePromptState, summarizeBehavior,
@@ -226,10 +226,7 @@ export class BehaviorStore {
   rewriteLog() {
     const text = this.events.length ? `${this.events.map((e) => JSON.stringify(e)).join('\n')}\n` : '';
     this.writeChain = this.writeChain.catch(() => {}).then(() => writeJsonAtomic(this.statePath, this.state)
-      .then(async () => {
-        const { writeFile } = await import('node:fs/promises');
-        await writeFile(this.logPath, text, { mode: 0o600 });
-      }));
+      .then(() => writeAtomic(this.logPath, text)));
     return this.writeChain;
   }
 

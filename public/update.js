@@ -2,6 +2,8 @@
 // added (a new popup, for one). The server says which build it serves on every (re)connect of
 // /api/events; a page that booted from another one offers a reload, and reloads by itself when the
 // owner comes back after being away and has nothing half-done on the screen.
+import { isSending } from './outbox.js';
+
 const AWAY_MS = 60 * 1000; // shorter absences are a file picker or a glance at another app
 const WOKE_MS = 15 * 1000; // the reconnect that follows waking up counts as coming back
 const DONE_KEY = 'mb.reloadedFor';
@@ -17,6 +19,7 @@ const mine = () => page()?.querySelector('meta[name="mb-build"]')?.content || ''
 /** Unsent words, attachments or an open overlay: reloading now would get in the owner's way. */
 function busy() {
   const doc = page();
+  if (isSending()) return true;
   if (doc.querySelector('dialog[open], [role="dialog"]:not([hidden]), body.tk-open')) return true;
   if (doc.getElementById('attach-list')?.childElementCount) return true;
   return [...doc.querySelectorAll('textarea, input[type="text"], input:not([type])')].some((f) => f.value.trim() && f.offsetParent !== null);

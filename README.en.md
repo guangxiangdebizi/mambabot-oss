@@ -438,6 +438,8 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_MONITOR_HOSTS` / `AW_MONITOR_EXCLUDE` | — | SSH aliases to monitor only / never connect to (comma-separated) |
 | `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | Workbench › daily tasks: your planner service and its bearer token file; hidden when unset |
 | `TZ` | `UTC` in `serve.sh` | Scheduled tasks run in this time zone |
+| `AW_SNAPSHOT_DAYS` | `7` | Daily data snapshots kept, in `…-snapshots` next to the data directory; `0` turns them off |
+| `AW_CONV_CACHE_MB` | 1% of memory | Whole conversations kept in memory, by size on disk; the others are read when opened |
 
 </details>
 

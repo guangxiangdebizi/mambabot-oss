@@ -290,14 +290,23 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
 - **Reminders**: while the page is in the background, a finished/failed reply or a pending
   approval marks the tab title with ●; 用量与设置 → 提醒 also turns on system notifications
   (per device, needs browser permission).
+- **Conversations in memory** (`src/store.js`): one JSON file each. All of them are kept in a
+  light, read-only form (`src/conversation-light.js`: no tool input or output, which is nine
+  tenths of the size); those in use are whole, up to `AW_CONV_CACHE_MB`. `store.list()` is for
+  reading; to change a conversation, `store.get(id)`. Full-text search reads the files
+  (`src/conversation-search.js`).
+- **When something fails** (`src/service-health.js`, `src/snapshots.js`, `src/fsutil.js`): what an
+  AI starts is ended before the server when memory runs out; a crash, a damaged state file, a disk
+  that fills up or a conversation that cannot be saved is told in the inbox. Daily snapshots link
+  to unchanged conversation files instead of copying them.
 - **Search & export**: sidebar search matches titles and the text of every message (all
   branches) and shows an excerpt; a chat's menu exports its current branch as Markdown.
 - **Scheduled tasks** (`定时任务`, `/api/tasks`, `src/schedule.js`): Claude Code's CronCreate
   dies with its one-reply process, so the app owns the schedule: 5-field cron in server
   local time (`TZ=Asia/Shanghai` in `serve.sh`), stored in `tasks.json`, checked every 20 s.
   A due task sends its prompt as a new message, to a new chat or always the same chat. A busy
-  server delays a run for up to 30 minutes; runs missed while the server was down are
-  skipped. Claude manages tasks through the `assistant-tasks` MCP tools
+  server delays a run for up to 30 minutes; one whose time passed while the server was down
+  runs on return within the same limit, and is reported after it. Claude manages tasks through the `assistant-tasks` MCP tools
   (`/internal/mcp/tasks`, loopback only, per-run token); every change is an ordinary approval
   card, and listing is pre-approved. CronCreate/CronDelete/CronList/ScheduleWakeup are
   disallowed in web runs. Unattended runs keep the normal approval rules: a tool that needs

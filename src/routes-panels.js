@@ -195,7 +195,9 @@ export function createPanelRoutes({
       // Remove from the registry before yielding so a concurrent create cannot bind a new task.
       await projects.remove(key);
       await team?.dropProject(key);
-      for (const conv of store.list().filter((c) => c.projectId === key)) {
+      for (const { id } of store.list().filter((c) => c.projectId === key)) {
+        const conv = store.get(id);
+        if (!conv) continue; // deleted meanwhile
         delete conv.projectId;
         await store.saveNow(conv);
       }

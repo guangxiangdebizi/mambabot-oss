@@ -8,6 +8,7 @@ import { attachRunWatchdog } from './run-watchdog.js';
 
 const CHECKPOINT_BYTES = 2 * 1024 * 1024; // output without visible changes that is worth a save
 const LIVE = new Set(['running', 'stopping']);
+const SETTLED = new Set(['done', 'stopped', 'error', 'timeout', 'interrupted']);
 // Event numbers jump at a restart, so a page that was following asks for the reply afresh.
 const SEQ_JUMP = 1e6;
 
@@ -35,6 +36,7 @@ export class Checkpoint {
       runId: run.id, messageId: run.msg.id, machine: run.remote?.host || null, version: run.child.link.version,
       offset: run.offset, seq: run.seq, cwd: run.cwd, translator: run.translator.snapshot(),
       ...(run.watchdog?.snapshot() ? { watchdog: run.watchdog.snapshot() } : {}),
+      ...(run.child.unsent?.() ? { input: run.child.unsent() } : {}),
       ...(run.backend ? { backend: run.backend.key, state: run.backend.snapshot(run) } : claudeState(run)),
     };
   }
@@ -83,7 +85,7 @@ export async function recoverRuns(manager, { remoteOf, serviceOf = () => null, r
     const run = (backend || manager).newRun({ id: live.runId, conv, msg, cwd: live.cwd, remote });
     Object.assign(run, { seq: live.seq + SEQ_JUMP, baseSeq: live.seq + SEQ_JUMP, offset: live.offset });
     run.translator.restore(live.translator);
-    const at = { id: live.runId, version: live.version, from: live.offset, autoAck: false };
+    const at = { id: live.runId, version: live.version, from: live.offset, input: live.input || null, autoAck: false };
     const child = remote ? remote.attach(at) : manager.localHost.attach(at);
     if (backend) {
       backend.rejoin(run, live.state, child, { service: serviceOf(msg) });
@@ -106,6 +108,18 @@ export async function recoverRuns(manager, { remoteOf, serviceOf = () => null, r
     run.child.once('link', ({ state }) => { if (state === 'up') manager.stats?.note('resumed'); });
     manager.log.info(`重新接上回复 conv=${conv.id} run=${run.id}${live.machine ? ` host=${live.machine}` : ''}`);
   }
+}
+
+/** How the reply of a scheduled run ended whose record was left open, from its conversation. */
+export function leftoverOutcome(conv, rec) {
+  // A task may go on in the same chat for weeks: this run's reply is the last made before its record.
+  const replies = (conv?.messages || []).filter((m) => m.role === 'assistant' && m.scheduledTaskId === rec.taskId);
+  let at = replies.findLastIndex((m) => m.createdAt <= rec.startedAt);
+  while (replies[at]?.status === 'transferred' && replies[at + 1]) at += 1; // went on with another service
+  const msg = replies[at];
+  if (!msg || !SETTLED.has(msg.status)) return { status: 'interrupted', error: '服务在执行过程中重启，这次没有做完。' };
+  const output = (msg.parts || []).filter((p) => p.type === 'text').map((p) => p.text).join('\n');
+  return { status: msg.status, error: msg.error || null, output };
 }
 
 /** Why a process of this server never started or could not be found again, from its host's words. */

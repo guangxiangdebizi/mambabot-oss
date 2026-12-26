@@ -56,7 +56,8 @@ export class CheckpointStore {
 
   async list(convId) {
     const data = await readJson(this.indexPath(convId), { items: [] });
-    return Array.isArray(data?.items) ? data.items : [];
+    // A full one from before `partial` was recorded left files out too, as far as anyone knows.
+    return (Array.isArray(data?.items) ? data.items : []).map((x) => (x.kind === 'fs' && x.fileCount >= MAX_SNAPSHOT_FILES ? { ...x, partial: true } : x));
   }
 
   async saveList(convId, items) {
@@ -123,11 +124,14 @@ export class CheckpointStore {
   async captureFs({ convId, msgId, cwd, label }) {
     const files = {};
     let count = 0;
+    let partial = false; // there was more than a snapshot holds
     const walk = async (dir) => {
-      if (this.closed || count >= MAX_SNAPSHOT_FILES) return;
+      if (count >= MAX_SNAPSHOT_FILES) partial = true;
+      if (this.closed || partial) return;
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
-        if (this.closed || count >= MAX_SNAPSHOT_FILES) break;
+        if (count >= MAX_SNAPSHOT_FILES) partial = true;
+        if (this.closed || partial) break;
         if (e.isSymbolicLink()) continue;
         if (e.isDirectory()) {
           if (SKIP_DIRS.has(e.name)) continue;
@@ -149,7 +153,7 @@ export class CheckpointStore {
     };
     await walk(cwd);
     return {
-      msgId, convId, cwd, kind: 'fs', fileCount: count, files,
+      msgId, convId, cwd, kind: 'fs', fileCount: count, ...(partial ? { partial } : {}), files,
       label: String(label || '').slice(0, 80), createdAt: new Date().toISOString(),
     };
   }
@@ -198,6 +202,6 @@ export class CheckpointStore {
       await writeFile(target, buf);
       restoredFiles += 1;
     }
-    return { ok: true, restored: cp.msgId, kind: 'fs', restoredFiles };
+    return { ok: true, restored: cp.msgId, kind: 'fs', restoredFiles, partial: Boolean(cp.partial) };
   }
 }

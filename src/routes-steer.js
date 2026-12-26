@@ -112,6 +112,15 @@ export function createSteerRoutes({
       if (idemKey && idemCache.has(idemKey)) return idemCache.get(idemKey);
       const liveRun = runs.active.get(conv.id);
       let pulled = [];
+      /** Back into the reply they waited in, as messages the AI never saw: they can be sent again. */
+      const putBack = async () => {
+        const reply = liveRun?.msg || conv.messages.find((m) => m.id === conv.leafId);
+        const there = new Set((reply?.parts || []).map((p) => p.id));
+        const lost = pulled.filter((p) => !there.has(p.id));
+        if (reply?.role !== 'assistant' || !lost.length) return;
+        reply.parts = [...(reply.parts || []), ...lost.map((p) => ({ type: 'followup', ...p, undelivered: true }))];
+        await store.saveNow(conv);
+      };
       const hasInline = Boolean((typeof body.text === 'string' && body.text.trim()) || (Array.isArray(body.attachments) && body.attachments.length));
 
       if (liveRun) {
@@ -143,25 +152,30 @@ export function createSteerRoutes({
         if (!pulled.length && !hasInline) throw new HttpError(409, '没有正在进行的回复，也没有待发送的排队消息');
       }
 
-      const merged = await resolveMergedInput(pulled, body);
-      if (!merged.text && !merged.files.length) return { status: 200, payload: { ok: true, steered: false } };
-      if (COMPACT_RE.test(merged.text)) throw new HttpError(400, '打断插话时不能直接运行 /compact，请等停止后单独发送');
+      try {
+        const merged = await resolveMergedInput(pulled, body);
+        if (!merged.text && !merged.files.length) return { status: 200, payload: { ok: true, steered: false } };
+        if (COMPACT_RE.test(merged.text)) throw new HttpError(400, '打断插话时不能直接运行 /compact，请等停止后单独发送');
 
-      await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
-      const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body);
-      const leaf = conv.messages.find((m) => m.id === conv.leafId);
-      const parentId = leaf?.role === 'assistant' ? leaf.id : (leaf?.parentId ?? null);
-      const started = await beginMessage(
-        conv,
-        { parentId, runtime: body.runtime, model: body.model, effort: body.effort, serviceTier: body.serviceTier, contextLimit: body.contextLimit },
-        merged,
-        offline,
-        { bypassMaxRuns: true },
-      );
-      return {
-        status: 201,
-        payload: { ok: true, steered: true, pulledIds: pulled.map((p) => p.id), ...started },
-      };
+        await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
+        const offline = await remoteGate(conv.projectId ? projects.get(conv.projectId) : null, body);
+        const leaf = conv.messages.find((m) => m.id === conv.leafId);
+        const parentId = leaf?.role === 'assistant' ? leaf.id : (leaf?.parentId ?? null);
+        const started = await beginMessage(
+          conv,
+          { parentId, runtime: body.runtime, model: body.model, effort: body.effort, serviceTier: body.serviceTier, contextLimit: body.contextLimit },
+          merged,
+          offline,
+          { bypassMaxRuns: true },
+        );
+        return {
+          status: 201,
+          payload: { ok: true, steered: true, pulledIds: pulled.map((p) => p.id), ...started },
+        };
+      } catch (err) {
+        await putBack();
+        throw err;
+      }
     });
 
     if (idemKey) {

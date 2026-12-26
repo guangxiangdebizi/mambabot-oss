@@ -10,7 +10,7 @@ import { extractConvFacts } from './analytics-extract.js';
 /** Scheduled-task results and browser help requests become notifications. */
 export function wireTaskNotices({ scheduler, browser, store, notifications }) {
   scheduler.onTaskSettled = (task, rec) => {
-    const failed = rec?.status === 'error' || rec?.status === 'timeout';
+    const failed = ['error', 'timeout', 'interrupted'].includes(rec?.status);
     if (task.notifyMode === 'never') return;
     if (!failed && task.notifyMode !== 'always') return;
     notifications.dispatch({

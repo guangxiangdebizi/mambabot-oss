@@ -66,6 +66,9 @@ export class HttpError extends Error {
 }
 
 /** Errors from the file, preview and remote modules carry their own HTTP status. */
+/** What the page says about a failure that is not the request's fault. */
+export const internalError = (err) => (err?.code === 'ENOSPC' ? '服务器磁盘满了，没有保存成功。请先清出一些空间再试' : '服务器内部错误');
+
 export const statusOf = (err) => (err instanceof HttpError || err instanceof FileError || err instanceof FileAccessError
   || err instanceof PreviewError || err instanceof RemoteError || err instanceof MachineError
   || err instanceof UiConfigError || err instanceof BehaviorError || err instanceof MemoryError

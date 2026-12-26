@@ -4,9 +4,9 @@
 // private/shared tiers), MemClaw/ArgusFleet (arXiv:2606.24535 anti-leakage, anti-staleness,
 // conflict preservation & provenance), and Local-First software (plain Markdown files + hashes).
 import crypto from 'node:crypto';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ensurePrivateDir, readJson, writeJsonAtomic } from './fsutil.js';
+import { ensurePrivateDir, readJson, writeAtomic, writeJsonAtomic } from './fsutil.js';
 import { buildHandoffBriefWithMeta, resolveConflictOp } from './memory-ops.js';
 import { NativeMemoryStore } from './memory-store.js';
 import {
@@ -185,14 +185,14 @@ export class MemoryHub {
     this.oplog.push(rec);
     if (this.oplog.length > MAX_OPLOG) this.oplog = this.oplog.slice(-MAX_OPLOG);
     const text = `${this.oplog.map((o) => JSON.stringify(o)).join('\n')}\n`;
-    this.writeChain = this.writeChain.catch(() => {}).then(() => writeFile(this.oplogPath, text, { mode: 0o600 }));
+    this.writeChain = this.writeChain.catch(() => {}).then(() => writeAtomic(this.oplogPath, text));
     return this.writeChain;
   }
 
   writeCardFile(card) {
     const p = join(this.cardsDir, `${card.id}.md`);
     const content = serializeCardMd(card);
-    this.writeChain = this.writeChain.catch(() => {}).then(() => writeFile(p, content, { mode: 0o600 }));
+    this.writeChain = this.writeChain.catch(() => {}).then(() => writeAtomic(p, content));
     return this.writeChain;
   }
 

@@ -6,7 +6,7 @@ import { claudeLimitSettings } from './context-limits.js';
 import { catalogKey, idOfRuntime, machineField } from './runtimes.js';
 import { sessionCost } from './context.js';
 import { computeContextMeter, meterFromStatusContext } from './context-meter.js';
-import { matchConversation, titleMatches } from './search.js';
+import { titleMatches } from './search.js';
 import { isUntakenRun, runsByTask, scheduledTaskOf, taskHistory, taskRows } from './scheduled-runs.js';
 import { ownParts } from './translate-meta.js';
 
@@ -156,8 +156,9 @@ export function makeTitle(text) {
  * `scheduled=0` leaves out the runs of scheduled tasks nobody followed up on, `scheduled=tasks` also
  * returns them as one row per task, and `task=<id>` lists those of one task. Without them (search,
  * the state filters, the archive) and with `foldRuns` off, a run is listed like any other chat.
+ * `search(convs, q, want)` gives the first `want` hits among `convs` by id (conversation-search.js).
  */
-export function filterConversations(all, params, runs, { foldRuns = true, archivedProjects = new Set() } = {}) {
+export async function filterConversations(all, params, runs, { search, foldRuns = true, archivedProjects = new Set() }) {
   const pageSize = Math.min(200, Math.max(1, Number(params.get('limit')) || 40));
   if (params.has('task')) {
     const { page, nextCursor } = taskHistory(runsByTask(all, { archivedProjects }).get(params.get('task')), { limit: pageSize, before: params.get('before') || '' });
@@ -188,14 +189,17 @@ export function filterConversations(all, params, runs, { foldRuns = true, archiv
       return s.activityState === stateFilter;
     });
   }
-  const matches = new Map();
+  const before = params.get('before');
+  if (params.has('limit') && before) {
+    const [u, id] = before.split('|');
+    list = list.filter((c) => c.updatedAt < u || (c.updatedAt === u && c.id < id));
+  }
+  let matches = new Map();
   if (q && params.get('in') === 'title') list = list.filter((c) => titleMatches(c, q));
   else if (q) {
-    list = list.filter((c) => {
-      const hit = matchConversation(c, q);
-      if (hit) matches.set(c.id, hit);
-      return Boolean(hit);
-    });
+    // One more than a page tells whether another page follows.
+    matches = await search(list, q, params.has('limit') ? pageSize + 1 : Infinity);
+    list = list.filter((c) => matches.has(c.id));
   }
   const view = (c) => {
     const base = conversationSummary(c, runs);
@@ -209,14 +213,9 @@ export function filterConversations(all, params, runs, { foldRuns = true, archiv
     };
   };
   // With the first page only: the pages after it add to the list, not to the rows above it.
-  const rows = scheduled === 'tasks' && !params.get('before')
+  const rows = scheduled === 'tasks' && !before
     ? { scheduledTasks: taskRows(runsByTask(all, { archivedProjects }), (c) => conversationSummary(c, runs), runs.taskName) } : {};
   if (!params.has('limit')) return { conversations: list.map(view), ...rows };
-  const before = params.get('before');
-  if (before) {
-    const [u, id] = before.split('|');
-    list = list.filter((c) => c.updatedAt < u || (c.updatedAt === u && c.id < id));
-  }
   const page = list.slice(0, pageSize);
   const last = page[page.length - 1];
   return {

@@ -34,6 +34,11 @@ const MAX_LINE = 16 * 1024 * 1024;
 const TURN_START = new Set(['turn/start', 'thread/compact/start']);
 export const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*required|token.*expired|401/i;
 
+// How long Codex may take to answer. Starting it on a laptop that is busy or slow took more than
+// half a minute at times, and long threads take a while to load; a process that dies says so at once.
+const ANSWER_MS = 120 * 1000;
+const OUTPUT_EVERY_MS = 250;
+
 export class CodexClient {
   constructor(cfg, { cwd = cfg.codexSpawn ? '' : cfg.claudeCwd, codexHome = cfg.codexHome, servers = [], permissionMode = 'manual', onNotification = () => {}, onRequest = null,
     runId, start = null, child = null, onBytes = () => true, extensionPlan = null } = {}) {
@@ -81,7 +86,7 @@ export class CodexClient {
     if (this.serverRequests.delete(id)) this.send(result === undefined ? { id, error: { code: -32601, message: why } } : { id, result });
   }
   send(message) { if (!this.closed && this.child.stdin.writable) this.child.stdin.write(`${JSON.stringify(message)}\n`); }
-  request(method, params = {}, timeout = 30000) {
+  request(method, params = {}, timeout = ANSWER_MS) {
     if (this.closed || this.failure) return Promise.reject(this.failure || new Error('Codex CLI 连接已关闭'));
     return new Promise((resolve, reject) => {
       const id = ++this.serial;
@@ -531,9 +536,23 @@ export class CodexRunner {
     }
     if (method === 'item/commandExecution/outputDelta') {
       const index = run.toolIndex.get(params.itemId);
-      if (index !== undefined) { const part = run.msg.parts[index]; part.output = clip((part.output || '') + params.delta); run.translator.updatePart(index); }
+      if (index !== undefined) {
+        const part = run.msg.parts[index];
+        part.output = clip((part.output || '') + params.delta);
+        this.showOutput(run, index);
+      }
     }
     if (method === 'serverRequest/resolved') for (const [id, a] of run.approvals) if (a.requestId === params.requestId) this.resolveApproval(run, id, 'expired');
+  }
+  /** An update holds all output so far, so a chatty command is shown a few times a second at most. */
+  showOutput(run, index) {
+    run.outputDue ??= new Set();
+    if (run.outputDue.has(index)) return;
+    run.outputDue.add(index);
+    setTimeout(() => {
+      run.outputDue.delete(index);
+      if (!run.finished && !run.detached) run.translator.updatePart(index);
+    }, OUTPUT_EVERY_MS).unref();
   }
   permission(run, method, params, requestId) {
     const { command, file, mcpApproval, questions, supported, result } = approvalOf(method, params);

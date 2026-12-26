@@ -1,8 +1,8 @@
 // Append-only cross-conversation security & operations audit trail (<dataDir>/audit.jsonl).
 // Records approvals, policy overrides, password changes, session revocations, and backups.
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ensurePrivateDir } from './fsutil.js';
+import { ensurePrivateDir, writeAtomic } from './fsutil.js';
 
 const MAX_ITEMS = 1000;
 
@@ -41,7 +41,7 @@ export class AuditLog {
     if (this.items.length > MAX_ITEMS) {
       this.items = this.items.slice(-MAX_ITEMS);
       const full = `${this.items.map((x) => JSON.stringify(x)).join('\n')}\n`;
-      this.writeChain = this.writeChain.catch(() => {}).then(() => writeFile(this.path, full, { mode: 0o600 }));
+      this.writeChain = this.writeChain.catch(() => {}).then(() => writeAtomic(this.path, full));
     } else {
       this.writeChain = this.writeChain.catch(() => {}).then(() => appendFile(this.path, `${JSON.stringify(entry)}\n`, { mode: 0o600 }));
     }

@@ -7,6 +7,7 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { readJson, writeJsonAtomic } from './fsutil.js';
+import { yieldMemory } from './proc.js';
 import { detectSavedDisplay, parseDisplayNumber, reclaimDisplay as reclaimXvfbDisplay, startXvfbDisplay } from './browser-display.js';
 
 // One real BrowserOS browser for the agent, started lazily on a private Xvfb display.
@@ -160,7 +161,11 @@ export class BrowserManager extends EventEmitter {
     this.setState('starting');
     try {
       await this.ensureFirewall();
-      if (await httpOk(`${SERVER}/api/v1/system`)) throw new Error('另一个 BrowserOS 实例正在运行（端口 9210 已被占用），请先关闭它');
+      if (await httpOk(`${SERVER}/api/v1/system`)) {
+        // Most likely our own from before a crash, whose window is gone: ended, then started afresh.
+        await this.killAll();
+        if (await httpOk(`${SERVER}/api/v1/system`)) throw new Error('另一个 BrowserOS 实例正在运行（端口 9210 已被占用），请先关闭它');
+      }
       await mkdir(this.dir, { recursive: true, mode: 0o700 });
       await this.startXvfb();
       await this.startBrowser();
@@ -205,11 +210,11 @@ export class BrowserManager extends EventEmitter {
 
   async startBrowser() {
     const { env, langFlag } = browserLaunchEnv(this.cfg, this.display, this.xauth);
-    const child = spawn(this.cfg.browserBin, [
+    const child = yieldMemory(spawn(this.cfg.browserBin, [
       '--no-first-run', '--no-default-browser-check', `--lang=${langFlag}`, '--window-position=0,0',
       `--window-size=${this.cfg.browserWidth},${this.cfg.browserHeight}`, '--start-maximized',
       `--user-data-dir=${this.cfg.browserProfile}`, 'about:blank',
-    ], { detached: true, stdio: 'ignore', env });
+    ], { detached: true, stdio: 'ignore', env }));
     child.unref();
     this.pids.browser = child.pid;
   }

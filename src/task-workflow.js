@@ -77,18 +77,42 @@ export function workflowSnapshot(scheduler, task, { upstream, requestKey }) {
   };
 }
 
+/** Starts a task after the one before it; false when the server had no room and it is to wait. */
+async function handOver(scheduler, child, upstream, { mayWait = true, since = scheduler.now().getTime() } = {}) {
+  try {
+    await scheduler.execute(child, { trigger: 'after', upstream, mayWait });
+  } catch (err) {
+    if (err.retry && mayWait) {
+      scheduler.waiting.push({ id: child.id, upstream, since });
+      await scheduler.save();
+      return false;
+    }
+    scheduler.log.warn('接力启动失败 task=' + child.id, err.message);
+    scheduler.onTaskSettled?.(child, { status: 'error', error: err.message });
+  }
+  return true;
+}
+
+/** Tries the handovers a full server put off, for as long as a task whose time has come is tried. */
+export async function retryWaiting(scheduler, now, giveUpMs) {
+  if (!scheduler.waiting.length) return;
+  // One at a time, so that a crash while one starts leaves the others on disk.
+  for (let n = scheduler.waiting.length; n > 0; n -= 1) {
+    const { id, upstream, since } = scheduler.waiting.shift();
+    const child = scheduler.get(id);
+    if (!child?.enabled || child.afterTaskId !== upstream.id) continue; // changed or removed since
+    await handOver(scheduler, child, upstream, { mayWait: now - since < giveUpMs, since });
+  }
+  await scheduler.save();
+}
+
 export async function followSuccess(scheduler, task, rec, output) {
   if (rec.projectId !== task.projectId || scheduler.get(task.id) !== task) return;
   const upstream = { id: task.id, name: task.name, runId: rec.runId, conversationId: rec.conversationId, output };
   for (const id of rec.nextIds || []) {
     const child = scheduler.get(id);
     if (!child?.enabled || child.afterTaskId !== task.id || child.projectId !== rec.projectId) continue;
-    try {
-      await scheduler.execute(child, { trigger: 'after', upstream });
-    } catch (err) {
-      scheduler.log.warn('接力启动失败 task=' + id, err.message);
-      scheduler.onTaskSettled?.(child, { status: 'error', error: err.message });
-    }
+    await handOver(scheduler, child, upstream);
   }
   const hook = scheduler.hooks[task.id];
   if (!rec.hookVersion || !hook || rec.hookVersion !== hook.version) return;

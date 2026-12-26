@@ -70,7 +70,7 @@ export function toolNotes(parts = []) {
     if (p?.type !== 'tool') continue;
     if (COMMAND_TOOLS.has(p.name)) {
       const code = exitOf(p);
-      const how = p.state === 'running' || p.state === 'pending' ? '未完成'
+      const how = ['running', 'pending', 'stopped'].includes(p.state) ? '未完成'
         : p.state === 'error' ? `失败${code !== null && code !== 0 ? `（退出码 ${code}）` : ''}`
           : code ? `退出码 ${code}` : '成功';
       lines.push(`- 运行 ${commandOf(p)}：${how}`);

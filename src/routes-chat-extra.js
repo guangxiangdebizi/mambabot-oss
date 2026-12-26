@@ -150,10 +150,21 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
     const pinned = store.list().filter((c) => Number.isFinite(c.pin)).sort((a, b) => a.pin - b.pin);
     const sorted = pinned.map((c, i) => [c, rank.has(c.id) ? rank.get(c.id) : ids.length + i]).sort((a, b) => a[1] - b[1]);
     for (const [i, [c]] of sorted.entries()) {
-      if (c.pin !== i) { c.pin = i; await store.saveNow(c); }
+      if (c.pin === i) continue;
+      const conv = store.get(c.id);
+      if (!conv) continue;
+      conv.pin = i;
+      await store.saveNow(conv);
     }
-    return sendJson(res, 200, { conversations: sorted.map(([c]) => conversationSummary(c, runs)) });
+    return sendJson(res, 200, { conversations: sorted.flatMap(([c]) => store.get(c.id) || []).map((c) => conversationSummary(c, runs)) });
   }
 
-  return { batchConversations, orderPinned, forkConversation, deleteMessage, searchBranch, markRead };
+  /** The chat a message with this id arrived in, or null (public/outbox.js, long after the send). */
+  function whereSent(res, clientId) {
+    const has = (x) => x.clientId === clientId;
+    const conv = clientId && store.list().find((c) => c.messages.some((m) => has(m) || m.queued?.some(has) || (m.role === 'assistant' && m.parts?.some(has))));
+    return sendJson(res, 200, { conversationId: conv?.id || null });
+  }
+
+  return { batchConversations, orderPinned, whereSent, forkConversation, deleteMessage, searchBranch, markRead };
 }

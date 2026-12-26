@@ -72,9 +72,11 @@ export function describeCron(expr) {
   const [mi, h, dom, mon, dow] = p;
   const simple = (s) => /^\d+$/.test(s);
   const every = mi.match(/^\*\/(\d+)$/);
-  if (every && h === '*' && dom === '*' && mon === '*' && dow === '*') return `每 ${every[1]} 分钟`;
+  // A step starts over with every hour (day): only one that divides it is really "every N".
+  const steps = (n, of) => Array.from({ length: Math.ceil(of / n) }, (_, i) => i * n).join('、');
+  if (every && h === '*' && dom === '*' && mon === '*' && dow === '*') return 60 % every[1] ? `每小时第 ${steps(Number(every[1]), 60)} 分` : `每 ${every[1]} 分钟`;
   const everyH = h.match(/^\*\/(\d+)$/);
-  if (simple(mi) && everyH && dom === '*' && mon === '*' && dow === '*') return `每 ${everyH[1]} 小时（第 ${mi} 分）`;
+  if (simple(mi) && everyH && dom === '*' && mon === '*' && dow === '*') return 24 % everyH[1] ? `每天 ${steps(Number(everyH[1]), 24)} 点（第 ${mi} 分）` : `每 ${everyH[1]} 小时（第 ${mi} 分）`;
   if (simple(mi) && h === '*' && dom === '*' && mon === '*' && dow === '*') return `每小时第 ${mi} 分`;
   if (simple(mi) && simple(h) && mon === '*') {
     const t = `${pad(h)}:${pad(mi)}`;

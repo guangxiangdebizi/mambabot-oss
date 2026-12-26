@@ -85,6 +85,8 @@ function found() {
   hooks.onChange(false);
   for (const resolve of waiting.splice(0)) resolve();
   for (const s of streams) if (!s.es) s.reopen();
+  // Panels that could not load ask again (files.js, todolist.js).
+  window.dispatchEvent?.(new Event('mb:back'));
 }
 
 function wake() {

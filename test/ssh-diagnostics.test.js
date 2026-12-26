@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { DurableChild } from '../src/run-link.js';
+import { DurableChild, HostConnection } from '../src/run-link.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sshFailure, connectionStage, remoteExit } from '../src/ssh-diagnostics.js';
@@ -48,7 +48,7 @@ test('a durable transport failure retains the SSH stage even for clients that su
 
 test('only a transport terminal event can move a durable reply, regardless of CLI text or status', async () => {
   for (const [kind, code] of [['cli', 1], ['cli', 255], ['host', 255], ['lost', 255]]) {
-    const child = new DurableChild({ id: 'fixture', timing: { graceMs: -1 }, link: { connect: () => assert.fail('no network') } });
+    const child = new DurableChild({ id: 'fixture', timing: { graceMs: -1 }, link: { connect: () => (kind === 'lost' ? Object.assign(new HostConnection(), { destroy() {} }) : assert.fail('no network')) } }); // a lost one is still looked for, to end it
     const closed = once(child, 'close');
     child.stdout.resume();
     const stderr = 'database connection refused\nMAMBABOT_LOST\n连不上数据库';
@@ -57,6 +57,7 @@ test('only a transport terminal event can move a durable reply, regardless of CL
     if (kind === 'host') child.onFrame({ op: 'fail', code, text: 'MAMBABOT_GONE\n' });
     if (kind === 'lost') child.lost(child.conn, { code, stderr: handshake });
     await closed;
+    child.detach();
     const outcome = remoteExit(child, stderr, code);
     assert.equal(outcome.kind, kind);
     const message = explainRemote('PC', stderr, code, child);

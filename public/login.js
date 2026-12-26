@@ -29,6 +29,31 @@ function waitText(sec) {
 
 const fail = (message) => { $('login-error').textContent = message; $('login-error').hidden = !message; };
 
+let over = null;
+
+/**
+ * A login that ran out while a dialog was open: everything outside that dialog is out of reach,
+ * the login page too, so it goes in a dialog of its own on top. The one below keeps what was
+ * typed in it and is there again after signing in.
+ */
+export function raiseLogin(view) {
+  if (over || !document.querySelector('dialog[open]')) return;
+  over = document.createElement('dialog');
+  over.className = 'login-over';
+  over.setAttribute('aria-label', '登录');
+  over.addEventListener('cancel', (e) => e.preventDefault());
+  view.before(over);
+  over.append(view);
+  over.showModal();
+}
+
+export function lowerLogin(view) {
+  if (!over) return;
+  over.before(view);
+  over.remove();
+  over = null;
+}
+
 /** Back to an empty key field, whenever the page asks to sign in. */
 export function resetLogin() {
   $('password').value = '';

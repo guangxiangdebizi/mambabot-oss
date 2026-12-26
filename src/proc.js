@@ -4,6 +4,7 @@
 // entire group without leaving orphan high-memory workers behind.
 
 import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs';
 
 const POSIX = process.platform !== 'win32';
 
@@ -27,6 +28,21 @@ export function sanitizeChildEnv(baseEnv = process.env, extra = {}) {
 /** Adds POSIX process-group isolation unless the caller explicitly configured `detached`. */
 export function managedSpawnOptions(opts = {}) {
   return POSIX && opts.detached === undefined ? { ...opts, detached: true } : opts;
+}
+
+// What the kernel ends first when memory runs out: the more, the sooner. The server itself stays at 0.
+const YIELD_MEMORY = '500';
+
+/**
+ * Lets the kernel end `child` and all it starts before this server when the machine runs out of
+ * memory. What an AI runs is what fills it, but the server, being the largest single process, was
+ * what got killed: every reply and page went down for one big job. Linux only; returns the child.
+ */
+export function yieldMemory(child) {
+  if (process.platform === 'linux' && child?.pid) {
+    writeFile(`/proc/${child.pid}/oom_score_adj`, YIELD_MEMORY, () => {}); // gone already: nothing to do
+  }
+  return child;
 }
 
 /** Sends `signal` to the child's whole process group on POSIX, falling back to the direct PID. */

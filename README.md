@@ -441,6 +441,8 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `AW_MONITOR_HOSTS` / `AW_MONITOR_EXCLUDE` | — | 只监控 / 从不连接的 SSH 别名（逗号分隔） |
 | `AW_PLANNER_URL` / `AW_PLANNER_TOKEN_FILE` | — | 工作台 › 每日任务：每日规划服务的地址和 Bearer 令牌文件；不设则不显示 |
 | `TZ` | `serve.sh` 中为 `UTC` | 定时任务按这个时区计算 |
+| `AW_SNAPSHOT_DAYS` | `7` | 每日数据快照保留几天，放在数据目录旁的 `…-snapshots`；`0` 关闭 |
+| `AW_CONV_CACHE_MB` | 内存的 1% | 常驻内存的完整对话总量（按磁盘大小计），其余打开时再读 |
 
 </details>
 

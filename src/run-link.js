@@ -32,6 +32,9 @@ const DEFAULTS = {
   silentMs: 75 * 1000, // a connection that has said nothing for this long is dead
   retryMs: 1000,
   retryMaxMs: 20 * 1000,
+  // Ending what a given-up reply left running on a computer that is away.
+  killRetryMs: 5 * 60 * 1000,
+  killKeepMs: 24 * 60 * 60 * 1000,
 };
 
 // A retry cannot fix configuration. Nobody listening is as final for a computer that is off, but
@@ -46,11 +49,12 @@ export class DurableChild extends EventEmitter {
    *   destroy(). `patience`: ms a run that has not started may wait for the computer to come back.
    * @param spec   what to run; absent to attach to a run that is already there
    * @param from   output offset to continue at (bytes already handled by an earlier server)
+   * @param input  what `unsent()` gave an earlier server: input that may not have arrived
    * @param autoAck  output counts as handled once delivered; otherwise the owner calls ack(),
    *   and unacknowledged output can be read again after a restart
    * @param tunnel  () → port on this computer that the run's tunnel leads to (run-host.cjs)
    */
-  constructor({ id, link, spec = null, from = 0, autoAck = true, timing = {}, tunnel = null }) {
+  constructor({ id, link, spec = null, from = 0, input = null, autoAck = true, timing = {}, tunnel = null }) {
     super();
     this.id = id;
     this.link = link;
@@ -69,8 +73,10 @@ export class DurableChild extends EventEmitter {
     this.opened = false; // the host has confirmed the run at least once
     this.outAt = from;
     this.acked = from;
-    this.pending = []; // input the host has not confirmed
-    this.inStart = 0; // offset of pending[0]
+    this.pending = input?.data ? [Buffer.from(input.data, 'base64')] : []; // input the host has not confirmed
+    this.inStart = input?.at || 0; // offset of pending[0]
+    this.inputKnown = Boolean(input);
+    this.inputEnded = Boolean(input?.ended);
     this.tries = 0;
     this.downSince = 0;
     this.outcome = { kind: 'cli' };
@@ -149,7 +155,7 @@ export class DurableChild extends EventEmitter {
   onOpen(f) {
     clearTimeout(this.openTimer);
     const back = this.opened;
-    if (!back) this.inStart = f.in;
+    if (!back && !this.inputKnown) this.inStart = f.in;
     this.opened = true;
     this.state = 'up';
     this.tries = 0;
@@ -197,14 +203,38 @@ export class DurableChild extends EventEmitter {
         this.state = 'down';
         this.emit('link', { state: 'down' });
       }
-      if (Date.now() - this.downSince > this.t.graceMs) { this.finish(255, null, 'MAMBABOT_LOST\n', { kind: 'lost' }); return; }
+      const away = Date.now() - this.downSince;
+      if (away > this.t.graceMs && !this.reported) this.giveUp();
+      if (away > this.t.killKeepMs) { this.close(); return; }
     }
-    const wait = Math.min(this.t.retryMaxMs, this.t.retryMs * 2 ** Math.min(this.tries - 1, 6));
+    const wait = this.reported ? Math.min(this.t.killRetryMs, this.t.retryMs * 2 ** Math.min(this.tries - 1, 12))
+      : Math.min(this.t.retryMaxMs, this.t.retryMs * 2 ** Math.min(this.tries - 1, 6));
     this.retryTimer = setTimeout(() => this.connect(), wait * (0.75 + Math.random() / 2));
     if (this.reported) this.retryTimer.unref?.(); // only delivering a kill: nobody waits for it
   }
 
+  /**
+   * The line has been down for too long: the reply ends here. The CLI over there may go on (a
+   * laptop asleep does not count the time), next to whatever is started in its place, so it is
+   * ended as soon as the computer can be reached.
+   */
+  giveUp() {
+    this.outcome = { kind: 'lost', stderr: 'MAMBABOT_LOST\n' };
+    this.transportFailure = 'MAMBABOT_LOST';
+    this.wantKill = 'SIGKILL';
+    this.pending = [];
+    this.inputEnded = false;
+    this.stderr.write('MAMBABOT_LOST\n');
+    this.report(255, null);
+  }
+
   /* ---------- input and output ---------- */
+
+  /** Input the host has not confirmed, for a later server process; null when there is none. */
+  unsent() {
+    const data = Buffer.concat(this.pending);
+    return data.length || this.inputEnded ? { at: this.inStart, data: data.toString('base64'), ...(this.inputEnded ? { ended: true } : {}) } : null;
+  }
 
   input(chunk) {
     for (let i = 0; i < chunk.length; i += IN_CHUNK) {
@@ -222,6 +252,8 @@ export class DurableChild extends EventEmitter {
       if (take === this.pending[0].length) this.pending.shift();
       else this.pending[0] = this.pending[0].subarray(take);
     }
+    // More arrived than the checkpoint this began with knew of: what is typed next goes after it.
+    if (!this.pending.length && at > this.inStart) this.inStart = at;
   }
 
   /** Output up to this offset is safely handled; the host may drop it. */

@@ -28,7 +28,14 @@ LOG=$DATA/logs/server.log
 mkdir -p "$DATA/logs"
 cd "$APP_DIR" || exit 1
 echo "MambaBot: logs -> $LOG"
+# A start costs memory and CPU. One that keeps dying soon after waits longer each time, so that it
+# does not hold down a machine that is short of memory; one that lasted starts again at once.
+STEADY=60
+wait=3
+times=0
+last=
 while :; do
+  begun=$(date +%s)
   env -i HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/bash \
     PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
     LANG=C.UTF-8 NODE_ENV=production TZ="${TZ:-UTC}" \
@@ -53,9 +60,15 @@ while :; do
     AW_MONITOR="${AW_MONITOR:-1}" AW_MONITOR_INTERVAL="${AW_MONITOR_INTERVAL:-120}" \
     AW_MONITOR_EXCLUDE="${AW_MONITOR_EXCLUDE:-}" AW_MONITOR_HOSTS="${AW_MONITOR_HOSTS:-}" \
     AW_PLANNER_URL="${AW_PLANNER_URL:-}" AW_PLANNER_TOKEN_FILE="${AW_PLANNER_TOKEN_FILE:-}" \
+    AW_CONV_CACHE_MB="${AW_CONV_CACHE_MB:-}" AW_SNAPSHOT_DAYS="${AW_SNAPSHOT_DAYS:-7}" AW_LAST_EXIT="$last" \
     "$NODE" src/server.js >>"$LOG" 2>&1
   code=$?
   echo "$(date -Is) server exited with code $code" | tee -a "$LOG"
   [ "$code" -eq 0 ] && break
-  sleep 3
+  if [ $(($(date +%s) - begun)) -ge "$STEADY" ]; then wait=3; times=0; fi
+  times=$((times + 1))
+  last="${code}x$times"
+  sleep "$wait"
+  wait=$((wait * 2))
+  [ "$wait" -gt 60 ] && wait=60
 done

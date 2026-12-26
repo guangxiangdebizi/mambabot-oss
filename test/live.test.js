@@ -140,3 +140,87 @@ test('a message given up on keeps its id when the owner sends it again', async (
   await deliver('/m', { text: 'hi' });
   assert.equal(new Set(ids).size, 1);
 });
+
+/* ---------- a send outlives the page ---------- */
+
+const disk = new Map();
+globalThis.localStorage = { getItem: (k) => disk.get(k) ?? null, setItem: (k, v) => { disk.set(k, String(v)); }, removeItem: (k) => { disk.delete(k); } };
+const held = new Set(); // by the tabs that are alive
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
+  async request(name, _options, work) {
+    if (held.has(name)) return work(null);
+    held.add(name);
+    try { return await work({ name }); } finally { held.delete(name); }
+  },
+} } });
+const draft = { key: 'c:1', text: 'hello', files: [] };
+const never = () => new Promise(() => {});
+const page = (api) => { // what a page does with the sends an earlier one left
+  const seen = { sent: [], back: [] };
+  const deliver = createOutbox(api);
+  return { deliver, seen, resume: () => deliver.resume({ sent: (path) => seen.sent.push(path), back: (d, why) => seen.back.push([d.text, why]) }) };
+};
+
+test('a message whose page is reloaded in the middle of the send arrives once, under the same id', async () => {
+  reachable = true;
+  const got = [];
+  page(async (_p, o) => { got.push(o.body.clientId); return never(); }).deliver('/api/conversations/1/messages', { text: 'hello' }, { draft });
+  await settle();
+  const other = page(async () => assert.fail('another tab is still sending it'));
+  await other.resume();
+  assert.deepEqual(other.seen, { sent: [], back: [] });
+  assert.ok(disk.has('aw.outbox'), 'and its record stays');
+
+  held.clear(); // the page is gone
+  const next = page(async (_p, o) => { got.push(o.body.clientId); return { ok: true }; });
+  await next.resume();
+  assert.deepEqual(next.seen, { sent: ['/api/conversations/1/messages'], back: [] });
+  assert.equal(new Set(got).size, 1, 'the server can tell it is the same one');
+  assert.equal(disk.size, 0);
+  await next.resume();
+  assert.equal(got.length, 2, 'finished once');
+});
+
+test('one that is refused, or too old to send by itself, goes back to its draft unless it had arrived', async () => {
+  const leave = async (text) => { page(never).deliver('/api/conversations/1/messages', { text }, { draft: { ...draft, text } }); await settle(); held.clear(); };
+  await leave('refused');
+  const a = page(async () => { throw Object.assign(new Error('已有回复'), { status: 409 }); });
+  await a.resume();
+  assert.deepEqual(a.seen.back, [['refused', '已有回复']]);
+
+  await leave('old');
+  const [id] = Object.keys(JSON.parse(disk.get('aw.outbox')));
+  mock.timers.tick(2 * 60 * 60 * 1000);
+  const asked = [];
+  const b = page(async (path, o) => { asked.push([path, o?.method]); return { conversationId: null }; });
+  await b.resume();
+  assert.deepEqual([asked, b.seen], [[[`/api/conversations/sent?clientId=${id}`, undefined]], { sent: [], back: [['old', '']] }], 'nothing is sent hours later');
+
+  await leave('old but there');
+  const [id2] = Object.keys(JSON.parse(disk.get('aw.outbox')));
+  assert.notEqual(id, id2);
+  mock.timers.tick(2 * 60 * 60 * 1000);
+  const c = page(async () => ({ conversationId: '1' }));
+  await c.resume();
+  assert.deepEqual([c.seen, disk.size], [{ sent: [], back: [] }, 0]);
+
+  await leave('its chat is gone');
+  mock.timers.tick(2 * 60 * 60 * 1000);
+  const d = page(async () => { throw Object.assign(new Error('对话不存在'), { status: 404 }); });
+  await d.resume();
+  await d.resume();
+  assert.deepEqual([d.seen.back.length, disk.size], [1, 0], 'given back once, not on every load');
+});
+
+test('time the device slept is not time it tried', async () => {
+  let tries = 0;
+  const { deliver } = page(async () => {
+    tries += 1;
+    if (tries > 1) return { ok: true };
+    mock.timers.setTime(Date.now() + 16 * 60 * 1000); // locked in a pocket while it waited for the answer
+    throw Object.assign(new Error('network'), { status: 0 });
+  });
+  const sent = deliver('/api/x', { text: 'a' });
+  await pass(5000);
+  assert.deepEqual([await sent, tries], [{ ok: true }, 2]);
+});

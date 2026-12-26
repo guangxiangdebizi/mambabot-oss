@@ -31,7 +31,7 @@ import {
 // Claude through the `assistant-tasks` MCP tools (each change is a normal approval card).
 
 import { parseCron, describeCron, nextRun } from './task-cron.js';
-import { children, eventKind, followSuccess, renderPrompt, workflowFields, workflowSnapshot } from './task-workflow.js';
+import { children, eventKind, followSuccess, retryWaiting, renderPrompt, workflowFields, workflowSnapshot } from './task-workflow.js';
 import { deliverHook, hookChange } from './task-webhooks.js';
 import { checkFallback, cleanFallback } from './task-fallback.js';
 export { parseCron, describeCron, nextRun };
@@ -60,6 +60,8 @@ export class TaskScheduler {
     this.validateModel = null;
     this.timer = null;
     this.firing = new Set();
+    this.missed = []; // times that passed too long ago while the service was down
+    this.waiting = []; // handovers a full server put off (task-workflow.js)
     this.onChange = null;
     this.runLog = new TaskRunLog(cfg.dataDir);
     this.projectExists = null;
@@ -71,6 +73,7 @@ export class TaskScheduler {
     this.hooks = await readJson(this.hookPath, {});
     const saved = await readJson(this.path, { tasks: [] });
     this.tasks = Array.isArray(saved.tasks) ? saved.tasks : [];
+    this.waiting = Array.isArray(saved.waiting) ? saved.waiting : [];
     const now = this.now();
     for (const t of this.tasks) {
       t.projectId ??= null;
@@ -81,8 +84,9 @@ export class TaskScheduler {
         t.stallTimeoutSec = DEFAULT_STALL_TIMEOUT_SEC;
       }
       if (this.missingProject(t)) t.enabled = false;
-      if (eventKind(t.scheduleKind)) t.nextRunAt = null;
-      else if (t.scheduleKind === 'once') {
+      if (eventKind(t.scheduleKind)) { t.nextRunAt = null; continue; }
+      if (t.enabled && this.dueWhileAway(t, now)) continue; // its time came while the service was down: tick() runs it
+      if (t.scheduleKind === 'once') {
         t.nextRunAt = t.enabled && t.runAt && Date.parse(t.runAt) > now.getTime() ? t.runAt : null;
       } else {
         try { t.nextRunAt = t.enabled ? nextRun(t.cron, now)?.toISOString() ?? null : null; } catch { t.nextRunAt = null; }
@@ -91,7 +95,44 @@ export class TaskScheduler {
     await this.save();
   }
 
+  /**
+   * Whether a time of `t` passed while the service was down and is still worth running, which is
+   * as long as tick() keeps trying. One too old is noted, to be told by start().
+   */
+  dueWhileAway(t, now) {
+    const due = Date.parse(t.nextRunAt || '');
+    if (!(due <= now.getTime())) return false;
+    // Started, and the service went down before the next time was saved.
+    if (this.runLog.runs.some((r) => r.taskId === t.id && r.trigger === 'cron' && Date.parse(r.startedAt) >= due)) {
+      if (t.scheduleKind === 'once') t.enabled = false;
+      return false;
+    }
+    if (now.getTime() - due < LATE_GIVE_UP_MS) return true;
+    this.missed.push({ task: t, at: t.nextRunAt });
+    if (t.scheduleKind === 'once') t.enabled = false;
+    return false;
+  }
+
+  /**
+   * Closes the records of runs whose reply is gone: the service was ended while they ran and could
+   * not go on with them. `outcomeOf(record)` gives the reply's own { status, error, output }, or
+   * null while it still runs.
+   */
+  async settleLeftovers(outcomeOf) {
+    for (const rec of this.runLog.runs.filter((r) => r.status === 'running')) {
+      const outcome = outcomeOf(rec);
+      if (outcome) await this.recordRunResult(rec.taskId, rec.runId, outcome);
+    }
+  }
+
   start() {
+    for (const { task, at } of this.missed.splice(0)) {
+      const error = `服务停机，错过了 ${new Date(at).toLocaleString('zh-CN', { hour12: false })} 这一次`;
+      Object.assign(task, { lastRunAt: at, lastStatus: 'failed', lastError: error });
+      this.runLog.recordImmediateFailure({ taskId: task.id, trigger: 'cron', error });
+      this.save().catch(() => {});
+      this.onTaskSettled?.(task, { status: 'error', error, conversationId: null });
+    }
     this.timer = setInterval(() => this.tick().catch((err) => this.log.warn('定时任务检查失败', err.message)), TICK_MS);
     this.timer.unref?.();
   }
@@ -102,7 +143,7 @@ export class TaskScheduler {
 
   save() {
     this.onChange?.();
-    this.writes = this.writes.catch(() => {}).then(() => writeJsonAtomic(this.path, { tasks: this.tasks }));
+    this.writes = this.writes.catch(() => {}).then(() => writeJsonAtomic(this.path, { tasks: this.tasks, ...(this.waiting.length ? { waiting: this.waiting } : {}) }));
     return this.writes;
   }
 
@@ -349,7 +390,7 @@ export class TaskScheduler {
     return this.execute(task, { trigger: 'manual', input });
   }
 
-  async execute(task, { trigger = 'cron', input, upstream, requestKey } = {}) {
+  async execute(task, { trigger = 'cron', input, upstream, requestKey, mayWait = false } = {}) {
     const scheduled = trigger === 'cron';
     const snapshot = workflowSnapshot(this, task, { upstream, requestKey });
     const busy = this.firing.has(task.id);
@@ -377,7 +418,7 @@ export class TaskScheduler {
       await this.save();
       return trigger === 'webhook' ? { runId: started.runId } : task;
     } catch (err) {
-      if (!scheduled && (!busy || trigger === 'after')) {
+      if (!scheduled && !(mayWait && err.retry) && (!busy || trigger === 'after')) {
         Object.assign(task, { lastRunAt: this.now().toISOString(), lastStatus: 'failed', lastError: err.message });
         this.runLog.recordImmediateFailure({ taskId: task.id, trigger, error: err.message, parentRunId: upstream?.runId });
         await this.save();
@@ -409,6 +450,7 @@ export class TaskScheduler {
   /** Fires due tasks; a busy server delays a run, and gives up after 30 minutes. */
   async tick() {
     const now = this.now().getTime();
+    await retryWaiting(this, now, LATE_GIVE_UP_MS);
     for (const task of this.tasks) {
       if (!task.enabled || !task.nextRunAt || Date.parse(task.nextRunAt) > now || this.firing.has(task.id)) continue;
       try {

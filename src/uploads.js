@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { constants, createWriteStream } from 'node:fs';
 import { copyFile, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -202,7 +202,7 @@ export class UploadStore {
     const name = safeName(basename(src));
     const file = join(dir, name);
     try {
-      await copyFile(src, file);
+      await copyFile(src, file, constants.COPYFILE_FICLONE); // shares the space where the disk can
     } catch (err) {
       await rm(dir, { recursive: true, force: true });
       throw err;

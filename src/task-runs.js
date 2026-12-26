@@ -1,9 +1,9 @@
 // Persistent execution history log for Scheduled Tasks (<dataDir>/task-runs.jsonl).
 // Tracks every cron/manual trigger from start to final settled status (done / error / timeout /
 // stopped), duration, cost, tokens, and conversation link so failures are never masked as "started".
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ensurePrivateDir } from './fsutil.js';
+import { ensurePrivateDir, writeAtomic } from './fsutil.js';
 
 const MAX_PER_TASK = 50;
 const MAX_TOTAL = 1500;
@@ -55,7 +55,7 @@ export class TaskRunLog {
       if (this.runs.length >= MAX_TOTAL + 100) {
         this.trim();
         const body = this.runs.map((r) => JSON.stringify(r)).join('\n');
-        await writeFile(this.path, body ? `${body}\n` : '', { mode: 0o600 });
+        await writeAtomic(this.path, body ? `${body}\n` : '');
       } else {
         await appendFile(this.path, line, { mode: 0o600 });
       }
@@ -130,7 +130,7 @@ export class TaskRunLog {
       if (r.taskId !== taskId || r.status === 'running') continue;
       total += 1;
       if (r.status === 'done') done += 1;
-      else if (r.status === 'error' || r.status === 'timeout') failed += 1;
+      else if (['error', 'timeout', 'interrupted'].includes(r.status)) failed += 1;
     }
     return { total, done, failed, rate: total ? Math.round((done / total) * 100) : null };
   }

@@ -111,6 +111,12 @@ export function loadConfig(overrides = {}) {
     stopGraceMs: 2500,
     // Replies belong to a run host (run-host.cjs) and outlive restarts and dropped connections.
     durableRuns: env.AW_DURABLE_RUNS !== '0',
+    // Whole conversations kept in memory, in MB on disk; unset = a share of the machine (store.js).
+    conversationCacheBytes: env.AW_CONV_CACHE_MB ? Math.max(0, Number(env.AW_CONV_CACHE_MB) || 0) * 1024 * 1024 : undefined,
+    // Daily snapshots of the data directory (snapshots.js): how many are kept, 0 = none.
+    snapshotDays: overrides.dataDir ? 0 : Math.max(0, Math.floor(Number(env.AW_SNAPSHOT_DAYS ?? 7) || 0)),
+    // How the last server process ended (serve.sh, service-health.js).
+    lastExit: env.AW_LAST_EXIT || '',
     // The live browser panel needs BrowserOS (AppImage AppRun or binary); off when unset.
     browserBin: env.AW_BROWSER_BIN || '',
     browserProfile: env.AW_BROWSER_PROFILE || join(env.AW_DATA_DIR || join(home, '.local/share/assistant-web'), 'browser-profile'),

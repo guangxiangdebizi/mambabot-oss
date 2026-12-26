@@ -72,7 +72,7 @@ export class SnippetStore {
 
   persist() {
     const snapshot = { version: 1, snippets: this.items.map(view) };
-    this.writing = this.writing.then(() => writeJsonAtomic(this.file, snapshot));
+    this.writing = this.writing.catch(() => {}).then(() => writeJsonAtomic(this.file, snapshot));
     return this.writing;
   }
 

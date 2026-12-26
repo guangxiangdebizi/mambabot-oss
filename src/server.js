@@ -7,7 +7,7 @@ import { SessionStore, checkHost, checkOrigin, ensureCredentials } from './auth.
 import { ConversationStore, ID_RE } from './store.js';
 import { RunManager } from './runner.js';
 import { LocalRunHost } from './run-link.js';
-import { recoverRuns } from './run-recovery.js';
+import { leftoverOutcome, recoverRuns } from './run-recovery.js';
 import { RunTools } from './run-tools.js';
 import { LinkStats } from './link-stats.js';
 import { createLineProbe } from './link-probe.js';
@@ -18,7 +18,7 @@ import { catalogKey, idOfRuntime } from './runtimes.js';
 import { createRuntimeManager } from './runtime-manager.js';
 import { CliUpdater, prepareClis } from './cli-updater.js';
 import { UploadStore } from './uploads.js';
-import { readJson, writeJsonAtomic } from './fsutil.js';
+import { guardStateFiles, readJson, sweepTemp, writeJsonAtomic } from './fsutil.js';
 import { BrowserManager } from './browser.js';
 import { ContextProbe } from './context.js';
 import { ContextLimits } from './context-limits.js';
@@ -44,7 +44,7 @@ import { APP_VERSION, VersionService } from './version.js';
 import { NotificationHub } from './notify.js';
 import { wireRunHooks, wireTaskNotices, noteBrowser } from './run-hooks.js';
 import { conversationSummary } from './conversation-view.js';
-import { COOKIE, HttpError, SECURITY_HEADERS, clientKey, createStaticHandlers, hostMemory, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
+import { COOKIE, HttpError, SECURITY_HEADERS, clientKey, createStaticHandlers, hostMemory, internalError, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
 import { createGeminiAccountRoutes } from './routes-gemini-accounts.js';
 import { createCodexAccountRoutes } from './routes-codex-accounts.js';
@@ -84,16 +84,22 @@ import { CLI_PATH, createCliRoutes } from './routes-cli.js';
 import { TRANSLATE_PATH, createTranslateRoutes } from './routes-translate.js';
 import { Translator } from './translate.js';
 import { sendFile, typeOf } from './preview.js';
+import { QuietWatch } from './quiet-watch.js';
+import { savingNotice, stampedLog, watchDisk, watchHealth } from './service-health.js';
+import { Snapshots } from './snapshots.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url));
 const MAX_RUNS_CAP = 6;
+const SLOW_READ_MS = 1000;
 const REMOTE_IMAGE_MODES = ['auto', 'click'];
 
 export async function createApp(cfg = loadConfig(), log = console) {
+  const damaged = guardStateFiles(cfg.dataDir, `${cfg.dataDir}-snapshots`);
+  await sweepTemp(cfg.dataDir);
   const secretPath = await ensureCredentials(cfg.configDir, log);
   const sessions = new SessionStore(join(cfg.dataDir, 'sessions.json'), cfg.sessionTtlMs, cfg.sessionIdleMs);
   await sessions.load();
-  const store = new ConversationStore(join(cfg.dataDir, 'conversations'));
+  const store = new ConversationStore(join(cfg.dataDir, 'conversations'), { cacheBytes: cfg.conversationCacheBytes, log });
   await store.load({ keepLive: cfg.durableRuns });
   const catalog = new ModelCatalog({ cfg, log });
   await catalog.load();
@@ -180,6 +186,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const ui = await createUiAdapter({ cfg, store, runtimeList: rt.runtimeList, events, version: APP_VERSION });
   const notifications = await new NotificationHub({ dataDir: cfg.dataDir, events, log }).load();
   const notifyRoutes = createNotifyRoutes({ notifications });
+  const disk = watchDisk({ dir: cfg.dataDir, notifications, log });
+  store.onSaving = savingNotice(notifications);
+  const quiet = new QuietWatch({ runs, notifications, log }).start();
+  const snapshots = new Snapshots({ dataDir: cfg.dataDir, keepDays: cfg.snapshotDays, linked: { uploads: uploads.root }, notifications, log }).start();
   const linkWatch = await new LinkWatch({
     dataDir: cfg.dataDir, configDir: cfg.configDir, hosts: rt.remoteHosts, notifications, log, timing: cfg.linkWatchTiming,
     probe: createLineProbe({ hosts: rt.remoteHosts }),
@@ -347,7 +357,13 @@ export async function createApp(cfg = loadConfig(), log = console) {
       restoreTools: (...a) => runTools.restore(...a),
     });
   }
+  const running = new Set([...runs.active.values()].map((r) => r.id));
+  // One that cannot be settled must not keep the service from starting.
+  await scheduler.settleLeftovers((rec) => ([rec.runId, ...(rec.aliases || [])].some((id) => running.has(id)) ? null : leftoverOutcome(store.get(rec.conversationId), rec)))
+    .catch((err) => log.error('任务记录收尾失败', err.message));
   scheduler.start();
+  // By now every state file has been read.
+  const health = watchHealth({ lastExit: cfg.lastExit, damaged, notifications, log });
 
   const geminiAccountRoutes = createGeminiAccountRoutes({ cfg, rt });
   const codexAccountRoutes = createCodexAccountRoutes({
@@ -433,6 +449,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (method === 'GET') return chats.listConversations(res, url);
       if (method === 'POST') return chats.createConversation(req, res);
     }
+    if (path === '/api/conversations/sent' && method === 'GET') return chatExtra.whereSent(res, url.searchParams.get('clientId') || '');
     if (path === '/api/conversations/order' && method === 'PUT') return chatExtra.orderPinned(req, res);
     if (path === '/api/conversations/batch' && method === 'POST') return chatExtra.batchConversations(req, res);
     const modelsPayload = () => ({
@@ -528,10 +545,11 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const server = http.createServer((req, res) => {
     const started = performance.now();
     if (req.method === 'GET' && /^\/api\/conversations\/[0-9a-f-]+(?:[/?]|$)/.test(req.url) && !req.url.includes('/events')) {
-      res.once('finish', () => log.info('conversation-read', JSON.stringify({
-        status: res.statusCode, ms: Math.round(performance.now() - started),
-        bytes: Number(res.getHeader('Content-Length')) || null,
-      })));
+      res.once('finish', () => {
+        const ms = Math.round(performance.now() - started);
+        if (ms < SLOW_READ_MS && res.statusCode < 500) return; // the usual case says nothing
+        log.warn('打开对话慢或失败', JSON.stringify({ status: res.statusCode, ms, bytes: Number(res.getHeader('Content-Length')) || null }));
+      });
     }
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
     let url = null;
@@ -563,7 +581,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       const status = statusOf(err);
       if (status === 500) log.error('请求处理失败', req.method, url?.pathname, err);
       if (res.headersSent) return res.end();
-      return sendJson(res, status, { error: status === 500 ? '服务器内部错误' : err.message, ...(err.extra || {}) });
+      return sendJson(res, status, { error: status === 500 ? internalError(err) : err.message, ...(err.extra || {}) });
     });
   });
   server.requestTimeout = 60000;
@@ -589,6 +607,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
       clis.stop();
       quota.stop();
       analyticsEngine.stop();
+      health.stop();
+      disk.stop();
+      quiet.stop();
+      snapshots.stop();
       events.closeAll();
       terminal.shutdown();
       pty.shutdown();
@@ -607,7 +629,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
 
 async function main() {
   const cfg = loadConfig();
-  const log = { info: (...a) => console.log(...a), warn: (...a) => console.warn(...a), error: (...a) => console.error(...a) };
+  const log = stampedLog();
   const app = await createApp(cfg, log);
   const addr = await app.listen();
   log.info(`assistant-web 已启动 http://${addr.address}:${addr.port}`);

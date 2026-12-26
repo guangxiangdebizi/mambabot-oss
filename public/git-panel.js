@@ -239,7 +239,7 @@ function buildCheckpointsView() {
     const info = el('div', 'cp-info');
     info.append(
       el('strong', '', cp.label || `快照 ${cp.msgId.slice(0, 8)}`),
-      el('span', 'sheet-muted', `${cp.kind === 'git' ? 'Git Ref' : `文件备份 (${cp.fileCount})`} · ${new Date(cp.createdAt).toLocaleString('zh-CN', { hour12: false })}`),
+      el('span', 'sheet-muted', `${cp.kind === 'git' ? 'Git Ref' : `文件备份（${cp.partial ? '只含前 ' : ''}${cp.fileCount} 个文件）`} · ${new Date(cp.createdAt).toLocaleString('zh-CN', { hour12: false })}`),
     );
     const acts = el('div', 'git-file-acts');
     const dBtn = el('button', 'link-btn', '查看此后改动');
@@ -254,10 +254,11 @@ function buildCheckpointsView() {
     const rBtn = el('button', 'link-btn danger-text', '一键回滚');
     rBtn.type = 'button';
     rBtn.addEventListener('click', async () => {
-      if (!(await h.confirm('回滚工作区文件？', '将把目录文件恢复到该快照状态（回滚前会自动再留一份“回滚前备份”以防误操作）。', '回滚', true))) return;
+      const what = cp.partial ? `这个目录太大，快照里只有 ${cp.fileCount} 个文件：只有它们会恢复，其他文件不变` : '将把目录文件恢复到该快照状态';
+      if (!(await h.confirm('回滚工作区文件？', `${what}（回滚前会自动再留一份“回滚前备份”以防误操作）。`, '回滚', true))) return;
       try {
-        await h.api(`/api/conversations/${encodeURIComponent(cid)}/checkpoints/${encodeURIComponent(cp.msgId)}/revert`, { method: 'POST', body: {} });
-        h.toast('工作区已回滚到该快照');
+        const res = await h.api(`/api/conversations/${encodeURIComponent(cid)}/checkpoints/${encodeURIComponent(cp.msgId)}/revert`, { method: 'POST', body: {} });
+        h.toast(res.partial ? `已恢复快照里的 ${res.restoredFiles} 个文件，其他文件没有动` : '工作区已回滚到该快照');
         loadAndRender();
       } catch (err) { if (err.status !== 401) h.toast(err.message); }
     });

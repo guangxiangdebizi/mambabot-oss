@@ -141,6 +141,8 @@ function launch(spec, baseEnv, onSpawnError, stdio = 'pipe') {
   if (!ok) return { fail: { code: 126, text: `MAMBABOT_NO_CWD ${cwd}\n` } };
   try {
     const child = cp.spawn(r.cmd, r.pre.concat(spec.args || []), { cwd, env, stdio: ['pipe', stdio, stdio], windowsHide: true, detached: !WIN });
+    // When memory runs out, the CLI and what it started go before the server and this host (proc.js).
+    if (process.platform === 'linux' && child.pid) fs.writeFile(`/proc/${child.pid}/oom_score_adj`, '500', () => {});
     child.on('error', onSpawnError);
     child.stdin.on('error', () => {});
     return { child };
