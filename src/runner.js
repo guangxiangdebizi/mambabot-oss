@@ -130,6 +130,7 @@ export class RunManager {
     const priorWin = limit || known?.claudeContext.maxTokens || this.catalog?.contextWindowOf(msg.requested?.model, 'claude');
     run.translator = new StreamTranslator(msg, (ev) => this.emit(run, ev), { initialContextWindow: priorWin, onContextWindow: (mod, win) => { if (!limit) this.catalog?.noteContextWindow(mod, win); } });
     this.active.set(conv.id, run);
+    clearTimeout(this.recent.get(conv.id)?.timer);
     this.recent.delete(conv.id);
     this.onRunStart?.(run);
     return run;
@@ -595,8 +596,7 @@ export class RunManager {
     this.store.touch(conv);
     msg.status = status;
     this.active.delete(conv.id);
-    this.recent.set(conv.id, run);
-    setTimeout(() => { if (this.recent.get(conv.id) === run) this.recent.delete(conv.id); }, RECENT_KEEP_MS).unref();
+    this.keepReplay(conv.id, run);
     this.log.info(`回复结束 conv=${conv.id} run=${run.id} status=${status}`);
     Promise.resolve(this.onRunEnd?.(run)).catch(() => {});
     // A handoff owns the terminal status: do not broadcast an error before it resolves.
@@ -618,6 +618,17 @@ export class RunManager {
         this.log.error('保存对话失败', conv.id, err.message);
         done();
       });
+  }
+
+  // Neither the replay nor its timer should keep the run, its process and the whole chat alive.
+  // Share the array: the final status and end can arrive after finish returns.
+  keepReplay(convId, { id, baseSeq, events }) {
+    const replay = { id, baseSeq, events, finished: true };
+    replay.timer = setTimeout(() => {
+      if (this.recent.get(convId) === replay) this.recent.delete(convId);
+    }, RECENT_KEEP_MS);
+    replay.timer.unref();
+    this.recent.set(convId, replay);
   }
 
   /**
