@@ -166,6 +166,39 @@ test('session cost: last cumulative cost-state entry of the CLI transcript', asy
   await rm(root, { recursive: true, force: true });
 });
 
+test('session cost: scan across block boundaries without changing the large-file cutoff', async (t) => {
+  const { mkdtemp, mkdir, writeFile, rm, truncate, appendFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { sessionCost } = await import('../src/context.js');
+  const root = await mkdtemp(join(tmpdir(), 'aw-cost-block-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cfg = { claudeProjectsDir: root, claudeCwd: 'demo' };
+  const sid = '6f318f48-7cf4-48be-b9eb-827dd903ced7';
+  await mkdir(join(root, 'demo'));
+  const file = join(root, 'demo', sid + '.jsonl');
+  const record = JSON.stringify({ type: 'cost-state', note: '世界🌍', totalCostUSD: 2.25 });
+  const block = 256 * 1024;
+  const cost = () => sessionCost(cfg, sid);
+  const expected = { costUsd: 2.25, sessionId: sid };
+  for (const offset of [0, 1, 12, 20, 38, Buffer.byteLength(record)]) {
+    const pad = block + offset - Buffer.byteLength(record) - 1;
+    await writeFile(file, '{"type":"cost-state","totalCostUSD":1}\n' + record + '\n' + 'x'.repeat(pad));
+    assert.deepEqual(await cost(), expected, 'record starts ' + offset + ' bytes before the last block');
+  }
+  await writeFile(file, JSON.stringify({ type: 'cost-state', note: '测'.repeat(block), totalCostUSD: 2.25 }));
+  assert.deepEqual(await cost(), expected);
+  await appendFile(file, '\n{"type":"cost-state","totalCostUSD":');
+  assert.equal(await cost(), null, 'do not substitute an older value for a partial latest record');
+  await writeFile(file, record + '\n');
+  await truncate(file, 64 * 1024 * 1024 + 1);
+  assert.equal(await cost(), null, 'only the tail of an oversized file may be scanned');
+  await appendFile(file, '\n' + record);
+  assert.deepEqual(await cost(), expected);
+  await writeFile(file, '');
+  assert.equal(await cost(), null);
+});
+
 test('handoff: generic lines, browser lines only with a browser, host notes appended', async () => {
   const { RunManager } = await import('../src/runner.js');
   const runs = new RunManager({ cfg: { claudeCwd: '/srv/home', browserEnabled: false }, store: null });
