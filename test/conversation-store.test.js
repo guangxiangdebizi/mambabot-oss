@@ -158,12 +158,16 @@ test('search on disk finds what search in memory found', async () => {
   const convs = [
     conversation(1, { at: 1, words: 'Error: CONNECTION refused' }), conversation(1, { at: 2, words: '定时任务 没有运行' }),
     conversation(1, { at: 3, words: 'path "C:\\Users\\me" and É accent' }), conversation(1, { at: 4, title: '' }),
-    conversation(1, { at: 5, title: 'Connection notes' }), conversation(2, { at: 6, words: 'connection REFUSED twice' }),
+    conversation(1, { at: 5, title: 'Connection notes', words: '中文[42] 测试😀 中文A École ÜBER Straße Москва' }), conversation(2, { at: 6, words: 'connection REFUSED twice' }),
   ];
   const { dirs, store } = await storeWith(convs);
   try {
+    store.released.clear(); // Force peek to read the files even before the first GC.
     const list = store.list();
-    for (const q of ['connection', 'refused connection', '定时任务', '"c:\\users', 'é', 'question 1', 'answer and', 'nowhere', '新对话', 'x.x', '   ', 'ls']) {
+    for (const q of [
+      'connection', 'refused connection', '定时任务', '定时 任务', '中文[42] 测试😀', '42 测试 中文a',
+      '中文a école über', 'straße москва', '新对话 plain', '"c:\\users', 'é', 'question 1', 'answer and', 'nowhere', '新对话', 'x.x', '   ', 'ls',
+    ]) {
       const expected = new Map();
       for (const light of list) {
         const hit = matchConversation(convs.find((c) => c.id === light.id), q);
@@ -175,6 +179,28 @@ test('search on disk finds what search in memory found', async () => {
     assert.equal((await searchConversations(store, list, 'connection', { cancelled: () => true })).size, 0);
     assert.ok(list.every((c) => isLight(store.items.get(c.id))), 'searching keeps nothing');
   } finally { await dirs.cleanup(); }
+});
+
+test('the search prefilter checks uncased words as bytes and decodes at most once per file', async () => {
+  const conv = conversation(1, { words: '早报 预览 2026 ERROR FAILED École ÜBER' });
+  const bytes = Buffer.from(JSON.stringify(conv));
+  const decoded = [];
+  const store = {
+    async peek(id, wanted) {
+      const raw = {
+        includes: (term) => bytes.includes(term),
+        latin1Slice: () => { decoded.push('latin1'); return bytes.latin1Slice(); },
+        toString: (encoding) => { decoded.push(encoding); return bytes.toString(encoding); },
+      };
+      return wanted(raw) ? conv : null;
+    },
+  };
+  for (const [q, count] of [['早报 预览 2026', 0], ['早报 预览 缺失', 0], ['早报 error failed', 1], ['école über', 1]]) {
+    decoded.length = 0;
+    const result = await searchConversations(store, [conv], q);
+    assert.deepEqual(result.get(conv.id), matchConversation(conv, q) ?? undefined);
+    assert.equal(decoded.length, count, q);
+  }
 });
 
 test('over HTTP: list, pages of search results, opening, renaming, pin order and project removal on light conversations', async () => {

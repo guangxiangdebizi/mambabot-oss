@@ -8,17 +8,29 @@ const AT_ONCE = 8;
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/**
- * Whether the bytes of a conversation file can hold `term` (lower case), in any case. The file is
- * JSON, so the term is looked for as JSON writes it. Bytes compare as Latin-1, which is exact for
- * ASCII and for scripts without upper and lower case; other letters need the text itself.
- */
-function byteTest(term) {
-  const written = JSON.stringify(term).slice(1, -1);
-  const cased = [...written].some((c) => c.charCodeAt(0) > 127 && (c.toUpperCase() !== c || c.toLowerCase() !== c));
-  if (cased) return (raw) => raw.toString('utf8').toLowerCase().includes(written);
-  const re = new RegExp(escapeRegExp(Buffer.from(written).toString('latin1')), 'i');
-  return (raw) => re.test(raw.latin1Slice());
+// Query terms are already lower case. JSON.stringify writes Chinese, digits and other
+// uncased text as literal UTF-8. Check these bytes before allocating a string for the file.
+// ASCII letters can be folded on a Latin-1 view. Other alphabets need the decoded text.
+function fileTest(terms) {
+  const exact = [];
+  const folded = [];
+  for (const term of terms) {
+    const written = JSON.stringify(term).slice(1, -1);
+    if (written.toUpperCase() === written) exact.push(Buffer.from(written));
+    else folded.push(written);
+  }
+  const unicode = folded.some((word) => [...word].some((c) => c.charCodeAt(0) > 127 && c.toUpperCase() !== c));
+  const patterns = unicode ? [] : folded.map((word) => new RegExp(escapeRegExp(Buffer.from(word).toString('latin1')), 'i'));
+  return (raw) => {
+    for (const bytes of exact) if (!raw.includes(bytes)) return false;
+    if (!folded.length) return true;
+    if (unicode) {
+      const text = raw.toString('utf8').toLowerCase();
+      return folded.every((word) => text.includes(word));
+    }
+    const text = raw.latin1Slice();
+    return patterns.every((re) => re.test(text));
+  };
 }
 
 /**
@@ -30,12 +42,14 @@ export async function searchConversations(store, convs, query, { want = Infinity
   const hits = new Map();
   const terms = tokenizeQuery(query);
   if (!terms.length) return hits;
-  const tests = terms.map(byteTest);
+  const test = fileTest(terms);
+  // The default title isn't stored. It may supply only some words of an AND query.
+  const rest = terms.filter((term) => !titleMatches({}, term));
+  const untitled = rest.length === terms.length ? test : fileTest(rest);
   for (let at = 0; at < convs.length && hits.size < want && !cancelled(); at += AT_ONCE) {
     const found = await Promise.all(convs.slice(at, at + AT_ONCE).map(async (conv) => {
-      // An untitled one is found under the name the page shows for it, which is not in the file.
-      const byTitle = titleMatches(conv, query);
-      return store.peek(conv.id, byTitle ? null : (raw) => tests.every((test) => test(raw)));
+      const wanted = conv.title ? test : untitled;
+      return store.peek(conv.id, titleMatches(conv, query) ? null : wanted);
     }));
     for (const conv of found) {
       if (hits.size >= want) break;

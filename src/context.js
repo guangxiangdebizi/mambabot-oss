@@ -105,6 +105,44 @@ export class ContextProbe {
 const TAIL_BYTES = 256 * 1024;
 const MAX_SCAN_BYTES = 64 * 1024 * 1024;
 
+const COST_MARKER = Buffer.from('{"type":"cost-state"');
+
+// A regular file can return a short read. Stop at EOF if it shrank after stat().
+async function readFully(fh, buffer, position) {
+  for (let offset = 0; offset < buffer.length;) {
+    const { bytesRead } = await fh.read(buffer, offset, buffer.length - offset, position + offset);
+    if (!bytesRead) return false;
+    offset += bytesRead;
+  }
+  return true;
+}
+
+// Search the tail first. On a miss reuse the same buffer further back, with just enough
+// overlap to find a marker split across reads. Only decode the matching JSON line.
+async function lastCostEntry(fh, size) {
+  const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+  let nextLineEnd = size;
+  for (let end = size; end > 0;) {
+    const start = Math.max(0, end - buffer.length);
+    const block = buffer.subarray(0, end - start);
+    if (!await readFully(fh, block, start)) return null;
+    const i = block.lastIndexOf(COST_MARKER);
+    if (i >= 0) {
+      const newline = block.indexOf(10, i);
+      if (newline >= 0 || end === size) return block.toString('utf8', i, newline < 0 ? block.length : newline);
+      // Only a record spanning blocks needs a separate read. The next newline is already known.
+      const line = Buffer.alloc(nextLineEnd - (start + i));
+      if (!await readFully(fh, line, start + i)) return null;
+      return line.toString('utf8');
+    }
+    if (!start || size > MAX_SCAN_BYTES) break;
+    const newline = block.indexOf(10);
+    if (newline >= 0) nextLineEnd = start + newline;
+    end = start + COST_MARKER.length - 1;
+  }
+  return null;
+}
+
 /**
  * The CLI's own running total for one session (what the terminal's /cost shows): it appends a
  * cumulative `cost-state` entry to the session file after every reply; a fork starts from zero.
@@ -117,21 +155,9 @@ export async function sessionCost(cfg, sessionId, cwd = cfg.claudeCwd) {
   try {
     fh = await open(file, 'r');
     const { size } = await fh.stat();
-    const read = async (start) => {
-      const buf = Buffer.alloc(size - start);
-      await fh.read(buf, 0, buf.length, start);
-      return buf.toString('utf8');
-    };
-    let text = await read(Math.max(0, size - TAIL_BYTES));
-    let i = text.lastIndexOf('{"type":"cost-state"');
-    if (i < 0 && size > TAIL_BYTES && size <= MAX_SCAN_BYTES) {
-      text = await read(0);
-      i = text.lastIndexOf('{"type":"cost-state"');
-    }
-    if (i < 0) return null;
-    const end = text.indexOf('\n', i);
-    const entry = JSON.parse(text.slice(i, end < 0 ? undefined : end));
-    const cost = Number(entry.totalCostUSD);
+    const line = await lastCostEntry(fh, size);
+    if (!line) return null;
+    const cost = Number(JSON.parse(line).totalCostUSD);
     return Number.isFinite(cost) ? { costUsd: Math.round(cost * 1e6) / 1e6, sessionId } : null;
   } catch {
     return null;
