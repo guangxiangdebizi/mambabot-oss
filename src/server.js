@@ -216,6 +216,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const remoteImages = new RemoteImages({ dataDir: cfg.dataDir, log, fakeIp: cfg.remoteFakeIp });
   const mediaMcp = new MediaMcp({
     cfg, uploads, hostFiles, show: async (runId, file) => runs.addFile(runId, file), cwdOf: (runId) => runs.cwdOf(runId),
+    conversationOf: (runId) => [...runs.active.values()].find((r) => r.id === runId)?.conv,
     fetchRemote: (runId, raw) => fetchRunFile(rt.remoteHosts, [...runs.active.values()].find((r) => r.id === runId)?.remote, raw),
   });
   const machines = new MachineStore(cfg, log);

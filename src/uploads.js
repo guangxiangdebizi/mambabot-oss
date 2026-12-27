@@ -75,6 +75,16 @@ export class UploadStore {
     return u && !u.leaving && !u.cleaned ? u : null;
   }
 
+  // A repeat is a fresh use for cleanup, even when it needs no new file. Keep the
+  // original creation date for provenance and change the stamp even within one tick.
+  async reuse(item) {
+    if (this.get(item.id) !== item) return false;
+    const last = Date.parse(item.lastShownAt || item.createdAt) || 0;
+    item.lastShownAt = new Date(Math.max(Date.now(), last + 1)).toISOString();
+    await this.persist();
+    return this.get(item.id) === item;
+  }
+
   /** What is still known of an upload whose file was cleaned away: `cleaned` is when. Else null. */
   cleaned(id) {
     const u = this.items.get(id);
