@@ -69,6 +69,32 @@ test('tool notes: Codex exit codes and changed files, Antigravity edits, other f
   assert.ok(many.text.length <= 900);
 });
 
+test('handoff never splits a surrogate pair at a summary or history boundary', () => {
+  const cmd = summary => ({ type: 'tool', name: 'commandExecution', state: 'done', summary });
+  const plain = cmd('x'.repeat(110));
+  const fill = Array(7).fill(plain);
+  const prefix = toolNotes([...fill, cmd('a')]).text.indexOf('a');
+  const notes = toolNotes([...fill, cmd('y'.repeat(898 - prefix) + '🚀hello')]);
+  assert.ok(notes.text.isWellFormed());
+  assert.ok(notes.text.endsWith('y…'));
+  assert.ok(notes.text.length <= 900);
+  assert.ok(toolNotes([cmd('x'.repeat(118) + '🚀hello')]).text.isWellFormed());
+  const conv = { messages: [{ id: 'u', role: 'user', parts: [{ type: 'text', text: '🚀'.repeat(200) }] }] };
+  for (let budget = 1; budget <= 150; budget++) {
+    const text = historyText(conv, 'u', { budget });
+    assert.ok(text.isWellFormed() && text.length <= budget);
+  }
+  assert.equal(historyText(conv, 'u'), 'user: ' + '🚀'.repeat(200));
+});
+
+test('handoff also repairs an error line already cut in a saved tool result', () => {
+  const output = ('a'.repeat(15993) + '\nline 🚀').slice(0, 16000);
+  assert.ok(!output.isWellFormed());
+  const conv = branch(1);
+  conv.messages[1].parts[0].output = output;
+  assert.ok(historyText(conv, 'a0').isWellFormed());
+});
+
 test('the carried history never exceeds its budget, keeps the newest turns and says what it dropped', () => {
   for (const n of [1, 3, 12, 60]) {
     for (const textLen of [5, 400, 5000]) {

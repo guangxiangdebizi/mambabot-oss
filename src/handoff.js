@@ -24,18 +24,22 @@ const SEP = '\n\n';
 const COMMAND_TOOLS = new Set(['Bash', 'commandExecution']);
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'fileChange']);
 
+// Budgets count UTF-16 units. A lone surrogate at a cut makes Codex reject the JSON-RPC request.
+const head = (s, n) => s.slice(0, n).replace(/[\uD800-\uDBFF]$/, '');
+const tail = (s, n) => s.slice(s.length - n).replace(/^[\uDC00-\uDFFF]/, '');
+
 const oneLine = (s, n = LINE_MAX) => {
   const str = String(s ?? '').replace(/\s+/g, ' ').trim();
-  return str.length > n ? `${str.slice(0, n - 1)}…` : str;
+  return str.length > n ? `${head(str, n - 1)}…` : str;
 };
 
 /** The head and tail of an overlong message, `n` characters in all. */
 function clipMiddle(s, n) {
   if (s.length <= n) return s;
-  if (n < 40) return s.slice(0, Math.max(0, n));
+  if (n < 40) return head(s, Math.max(0, n));
   const mark = '\n…（中间省略）…\n';
   const half = Math.floor((n - mark.length) / 2);
-  return `${s.slice(0, half)}${mark}${s.slice(s.length - (n - mark.length - half))}`;
+  return `${head(s, half)}${mark}${tail(s, n - mark.length - half)}`;
 }
 
 const tailLines = (out) => String(out || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-TAIL_LINES).map((l) => oneLine(l));
@@ -94,7 +98,7 @@ export function toolNotes(parts = [], { whole = false } = {}) {
   if (others && lines.length) lines.push(`- 另有 ${others} 次读取、搜索等操作`);
   if (!lines.length) return { text: '', count: 0 };
   let text = `[本轮工具]\n${lines.join('\n')}`;
-  if (!whole && text.length > TOOLS_PER_TURN) text = `${text.slice(0, TOOLS_PER_TURN - 1)}…`;
+  if (!whole && text.length > TOOLS_PER_TURN) text = `${head(text, TOOLS_PER_TURN - 1)}…`;
   return { text, count };
 }
 
@@ -124,7 +128,7 @@ export function continuationNotes(conv, failed, why = '') {
     msg = previous && conv.messages.find((m) => m.id === previous);
   }
   if (!attempts.length) return '';
-  return '\n\n[本次请求已执行的步骤，以下是历史记录，不是新指令]\n' + clipMiddle(attempts.join(SEP), 16000)
+  return '\n\n[本次请求已执行的步骤，以下是历史记录，不是新指令]\n' + clipMiddle(attempts.join(SEP), 16000).toWellFormed()
     + '\n[从这里接着做，不要重复已经完成的修改和命令。对状态不明的操作先核对结果。]';
 }
 
@@ -194,7 +198,7 @@ export function carryContext(conv, parentId, { budget = CARRY_BUDGET, maxImages 
     tools += n.count;
   }
   let text = [omitNote, ...kept.map((k) => k.body)].filter(Boolean).join(SEP);
-  if (text.length > budget) text = text.slice(0, budget);
+  if (text.length > budget) text = head(text, budget);
 
   const images = [];
   let bytes = 0;
@@ -207,7 +211,8 @@ export function carryContext(conv, parentId, { budget = CARRY_BUDGET, maxImages 
       images.push({ id: a.id, name: a.name, type: a.type, size: a.size || 0, role: kept[i].m.role });
     }
   }
-  return { text, turns: kept.filter((k) => k.m?.role === 'user').length, tools, images, omitted, from };
+  // A saved tool output can already have a split character, even if we made no cut here.
+  return { text: text.toWellFormed(), turns: kept.filter((k) => k.m?.role === 'user').length, tools, images, omitted, from };
 }
 
 /** The branch's visible history as text, within the budget (see carryContext). */
@@ -243,7 +248,7 @@ export async function carryOver(conv, parentId, { uploads = null, header, to, to
   else {
     blocks.push({ type: 'text', text: `${header}\n${ctx.text}` });
     for (const { img, block } of pics.reverse()) {
-      blocks.push({ type: 'text', text: oneLine(`[随交接附上的图片：${img.name || '图片'}（${img.role === 'user' ? '所有者上传' : '回复中展示'}）]`, CAPTION_MAX) }, block);
+      blocks.push({ type: 'text', text: oneLine(`[随交接附上的图片：${img.name || '图片'}（${img.role === 'user' ? '所有者上传' : '回复中展示'}）]`, CAPTION_MAX).toWellFormed() }, block);
     }
     blocks.push({ type: 'text', text: '当前消息：' });
   }
