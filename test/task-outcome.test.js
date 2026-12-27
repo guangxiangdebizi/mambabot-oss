@@ -28,6 +28,7 @@ async function setup(t) {
     const { runtimes } = await c.api('GET', '/api/models');
     return ['codex', 'gemini'].every((id) => runtimes.find((r) => r.id === id)?.models.length);
   }, 'models');
+  await ctx.app.catalog.probing;
   const { scheduler } = ctx.app;
   /** Creates a task, runs it now and waits for its record to close. */
   const run = async (prompt, extra = {}) => {

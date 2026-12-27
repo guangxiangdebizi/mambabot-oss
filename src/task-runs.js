@@ -169,6 +169,7 @@ export class TaskRunLog {
       if (r.status === 'running') continue;
       if (OPEN_ENDS.includes(r.status)) { o.stats.open = (o.stats.open || 0) + 1; continue; }
       o.stats.total += 1;
+      if (r.handoffSkipped) o.stats.handoffSkipped = (o.stats.handoffSkipped || 0) + 1;
       if (r.status === 'done') o.stats.done += 1;
       else if (['error', 'timeout', 'interrupted'].includes(r.status)) o.stats.failed += 1;
     }

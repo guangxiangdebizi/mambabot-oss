@@ -20,6 +20,9 @@ export function taskNotice(task, rec) {
   if (rec?.outcome === 'needs_owner') {
     return notice('task_needs_owner', 'high', '需要你处理', failed ? `${rec.summary}\n这次也没有正常结束：${again || error}` : rec.summary);
   }
+  if (rec?.handoffSkipped) {
+    return notice('task_needs_owner', 'high', '未接力', '本次运行已结束，最终服务没有明确报告完成，未启动接力或发送结果回调。');
+  }
   if (failed && again) {
     // Refused for a limit that is already over: it runs within the minute, there is nothing to tell yet.
     return rec.rerun.resetsAt ? notice('task_rerun', 'normal', '定时任务等额度重置', again) : null;

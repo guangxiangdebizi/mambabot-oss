@@ -12,7 +12,8 @@ export const taskView = (t) => ({
   permissionMode: t.permissionMode || 'inherit',
   timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
   stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
-  notifyMode: t.notifyMode || 'on_error',
+  notifyMode: t.notifyMode || 'on_error', requireOk: !!t.requireOk,
+  ...(t.lastHandoffSkipped ? { lastHandoffSkipped: true } : {}),
   runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, fallback: t.fallback || null, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
   lastStatus: t.lastStatus, lastError: t.lastError, ...(t.lastOutcome ? { lastOutcome: t.lastOutcome, lastSummary: t.lastSummary } : {}),
   ...(t.rerun ? { rerun: t.rerun.text } : {}), stats: t.stats || null,
@@ -23,7 +24,7 @@ export const taskView = (t) => ({
 const PAGE_BYTES = 16 * 1024;
 // The beginning of an instruction: enough to know the task by, less when there are many.
 const PREVIEW_CHARS = [300, 80];
-const USUAL = { scheduleKind: 'cron', dynamicPrompt: false, permissionMode: 'inherit', timeoutSec: DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: DEFAULT_STALL_TIMEOUT_SEC, target: 'new' };
+const USUAL = { scheduleKind: 'cron', dynamicPrompt: false, requireOk: false, permissionMode: 'inherit', timeoutSec: DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: DEFAULT_STALL_TIMEOUT_SEC, target: 'new' };
 const says = ([key, value]) => value !== null && value !== undefined && value !== '' && value !== USUAL[key]
   && !(typeof value === 'object' && !Object.keys(value).length);
 

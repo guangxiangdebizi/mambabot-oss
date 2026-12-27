@@ -8,6 +8,7 @@ export const statusText = (status) => STATUS_TEXT[status || 'done'] || status;
 /** What the last run leaves the owner to know: a badge and, where there is more to say, a line. */
 export function taskState(t) {
   if (t.lastOutcome === 'needs_owner') return { badge: '需要你处理', tone: 'warn', note: t.lastSummary };
+  if (t.lastHandoffSkipped) return { badge: '未接力', tone: 'warn', note: '没有收到完成报告，已跳过接力与结果回调' };
   if (t.rerun) return { badge: '等额度重置', note: t.rerun.text };
   if (FAILED.includes(t.lastStatus)) return { badge: '异常', tone: 'danger' };
   if (t.lastStatus === 'unknown') return { badge: '不确定', tone: 'warn' }; // may or may not have arrived (src/agent-runner.js)
@@ -16,5 +17,6 @@ export function taskState(t) {
 
 export function runState(r) {
   if (r.outcome === 'needs_owner' && r.status !== 'running') return { badge: '需要你处理', tone: 'warn' };
+  if (r.handoffSkipped) return { badge: '未接力', tone: 'warn' };
   return { badge: statusText(r.status), tone: FAILED.includes(r.status) ? 'danger' : TONE[r.status] ?? 'ok' };
 }

@@ -56,7 +56,8 @@ export function manualInputs(t, run) {
       await run(jsonValues(input.value));
     } catch (e) { err.textContent = e.message; go.disabled = false; }
   }, true);
-  wrap.append(el('strong', '', t.name), el('p', 'sheet-muted', '仅本次覆盖默认变量，留空使用默认值。成功后会触发接力与已连接的 Webhook。'),
+  wrap.append(el('strong', '', t.name), el('p', 'sheet-muted', '仅本次覆盖默认变量，留空使用默认值。' +
+    (t.requireOk ? '运行成功且 AI 明确报告完成后才会接力并发送回调。' : '成功后会触发接力与已连接的 Webhook。')),
     el('p', 'dd-detail-body', t.prompt), input, err, go);
   return wrap;
 }
@@ -105,8 +106,9 @@ export function hookPanel(t, h, refresh) {
       panel.append(incoming);
     } else panel.append(el('p', 'sheet-muted', '如需由 n8n 发起，请在编辑中选择「外部」触发。'));
     const out = el('section', 'flow-fields dd-detail-card');
-    out.append(el('strong', '', '成功后 → 发送到 n8n'),
-      el('p', 'sheet-muted', '每次成功（含手动运行）都会向此地址发送任务名、运行标识与完整回复正文。仅使用可信的公网 HTTPS 生产地址。'));
+    out.append(el('strong', '', t.requireOk ? '明确报告完成后 → 发送到 n8n' : '成功后 → 发送到 n8n'),
+      el('p', 'sheet-muted', (t.requireOk ? '仅在运行成功且 AI 明确报告完成后' : '每次成功后') +
+        '（含手动运行）向此地址发送任务名、运行标识与完整回复正文。仅使用可信的公网 HTTPS 生产地址。'));
     if (webhookHost) out.append(el('p', 'flow-host', '已连接 · ' + webhookHost),
       button('断开连接', () => change({ action: 'disconnect' })));
     else {
