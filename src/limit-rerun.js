@@ -54,6 +54,16 @@ export class LimitRerun {
   /** Takes over what the owner is told of a run that failed on a limit; false: tell it as it is. */
   hold(task, rec, { runtime, model, prompt }) {
     if (rec.trigger === 'rerun') return false;
+    // An edit cancels retries, even if the failure arrives *after* the edit. One-off
+    // tasks automatically disable themselves on start without changing this revision.
+    if (rec.taskUpdatedAt !== undefined && rec.taskUpdatedAt !== (task.updatedAt ?? null)) return false;
+    // begun() drops an existing plan on a manual or regular start. Apply the same
+    // rule when that start came before the older run reported its failure.
+    const { runs } = this.scheduler.runLog;
+    for (let i = runs.length - 1; i >= 0 && runs[i] !== rec; i--) {
+      const later = runs[i];
+      if (later.taskId === task.id && later.conversationId && ['manual', 'cron'].includes(later.trigger)) return false;
+    }
     const plan = {
       of: rec.runId, runtime, model, at: null,
       ...(rec.replyId ? { conversationId: rec.conversationId, replyId: rec.replyId } : {}), ...(prompt ? { prompt } : {}),
@@ -162,7 +172,8 @@ export class LimitRerun {
     const { scheduler } = this;
     // The service went down after the second run had begun and before that was saved with the task.
     const ran = scheduler.runLog.runs.some((r) => r.rerunOf === plan.of);
-    const why = task.enabled && Date.parse(task.nextRunAt || '') <= now ? REGULAR : this.leftBehind(task, plan);
+    const skipReason = (at) => task.enabled && Date.parse(task.nextRunAt || '') <= at ? REGULAR : this.leftBehind(task, plan);
+    const why = skipReason(now);
     if (ran || why) {
       if (ran) this.forget(task, plan);
       else this.drop(task, why, [plan]);
@@ -174,6 +185,13 @@ export class LimitRerun {
       if (!mayWait) throw new Error(plan.waitedFor || '额度重置时服务停机，错过了再跑的时间');
       await this.limitOver(plan.runtime).catch(() => {});
       if (scheduler.get(task.id) !== task || !task.reruns?.includes(plan)) return; // changed meanwhile
+      // Refreshing a remote service can take us past the next regular run. A chat
+      // may also have moved on while the service was being checked.
+      const changed = skipReason(scheduler.now().getTime());
+      if (changed) {
+        this.drop(task, changed, [plan]);
+        return scheduler.save();
+      }
       await scheduler.execute(task, {
         trigger: 'rerun', ...(parentRunId ? { upstream: { runId: parentRunId, id: parentTaskId } } : {}),
         rerun: { of: plan.of, prompt: plan.prompt ?? task.prompt, start: plan.replyId ? (t) => this.goOn(t, plan) : null },
