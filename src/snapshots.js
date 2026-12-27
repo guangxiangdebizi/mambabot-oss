@@ -9,6 +9,7 @@
 import { constants } from 'node:fs';
 import { copyFile, cp, link, lstat, mkdir, readdir, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { hashFile } from './blob-store.js';
 
 const LINKED = 'conversations';
 // Rebuilt by themselves, or belonging to a process that runs right now.
@@ -23,7 +24,7 @@ async function linkOrCopy(from, to) {
   try { await link(from, to); } catch (err) {
     if (err.code === 'ENOENT') return; // deleted since the directory was read
     if (!['EXDEV', 'EPERM', 'EMLINK', 'ENOTSUP'].includes(err.code)) throw err;
-    await copyFile(from, to, constants.COPYFILE_FICLONE);
+    await copyFile(from, to, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
   }
 }
 
@@ -89,17 +90,33 @@ export class Snapshots {
   /**
    * Before files of a linked folder are deleted: the newest snapshot gets those it does not have yet
    * (they came after it was taken), so each can be taken back as long as snapshots are kept. Returns
-   * its day, or null when there is no snapshot to put them in.
+   * its day, or null when snapshots are disabled. Pass { rel, size } when an index records the size.
    */
   async hold(name, rels) {
     if (!this.keepDays) return null;
-    if (!(await this.days()).length) await this.tick().catch(() => {});
+    // Only an explicit keepDays=0 permits cleaning without a recovery copy.
+    if (!(await this.days()).length) await this.tick();
     const day = (await this.days()).at(-1);
-    if (!day) return null;
-    for (const rel of rels) {
+    if (!day) throw Object.assign(new Error('每日快照尚未就绪，附件未清理'), { status: 409 });
+    for (const item of rels) {
+      const { rel, size } = typeof item === 'string' ? { rel: item } : item;
+      const from = join(this.linked[name], rel);
       const to = join(this.root, day, name, rel);
       await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-      await linkOrCopy(join(this.linked[name], rel), to).catch((err) => { if (err.code !== 'EEXIST') throw err; });
+      await linkOrCopy(from, to).catch((err) => { if (err.code !== 'EEXIST') throw err; });
+      // A previous fallback copy may have been interrupted. Hard links need no content scan.
+      const [original, saved] = await Promise.all([lstat(from), lstat(to)]).catch((err) => {
+        if (err.code === 'ENOENT') throw Object.assign(new Error('未能确认附件和每日快照，附件未清理'), { status: 409 });
+        throw err;
+      });
+      if (size !== undefined && original.size !== size) {
+        throw Object.assign(new Error('附件大小与记录不符，附件未清理'), { status: 409 });
+      }
+      if (original.isFile() && saved.isFile() && original.size === saved.size) {
+        if (original.ino && original.dev === saved.dev && original.ino === saved.ino) continue;
+        if ((await hashFile(from)).hash === (await hashFile(to)).hash) continue;
+      }
+      throw Object.assign(new Error('每日快照里的副本与原文件不一致，附件未清理'), { status: 409 });
     }
     return day;
   }
