@@ -379,7 +379,7 @@ const parts = {
       await page.locator('#attach-list .att-x').nth(1).click();
       await page.go(b);
       for (const n of ['慢3.txt', '慢2.txt', '慢1.txt']) { waiting.get(n)(); await page.waitForTimeout(150); }
-      await page.waitForFunction((id) => JSON.parse(localStorage.getItem('aw.drafts'))[`c:${id}`]?.attachments?.length === 2, a);
+      await page.waitForFunction((id) => JSON.parse(localStorage.getItem('aw.drafts/c:' + id))?.attachments?.length === 2, a);
       await page.unroute(/\/api\/uploads\?id=.*&at=/);
       await page.goto(`${ctx.origin}/?again#${a}`);
       await page.waitForSelector('#attach-list .att');

@@ -43,7 +43,7 @@ const ok = (cond, what) => { console.log(`${cond ? 'ok' : 'NOT OK'} - ${what}`);
 const SIZES = { phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, desktop: { viewport: { width: 1280, height: 820 } } };
 
 const copies = (text) => ctx.app.store.list().flatMap((c) => c.messages).filter((m) => m.role === 'user' && m.parts.some((p) => p.text === text)).length;
-const drafts = (page) => page.evaluate(() => localStorage.getItem('aw.drafts') || '');
+const drafts = (page) => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('aw.drafts')).map((k) => localStorage.getItem(k)).join(''));
 const fits = (page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight + 1);
 
 async function run(size) {
@@ -63,6 +63,10 @@ async function run(size) {
   const first = `${size} 第一条，发到一半刷新`;
   gate.hold = /\/api\/conversations(\/|$)/;
   await say(first);
+  const more = `${size} 第一条发出前写的补充`;
+  await page.fill('#input', more);
+  await page.setInputFiles('#file-input', { name: 'more.txt', mimeType: 'text/plain', buffer: Buffer.from('next') });
+  await page.waitForFunction(() => Object.entries(localStorage).some(([k, v]) => k.startsWith('aw.drafts/pending:') && JSON.parse(v).attachments?.length));
   await page.waitForTimeout(400);
   gate.hold = null;
   await page.reload();
@@ -70,7 +74,10 @@ async function run(size) {
   await page.waitForTimeout(1200);
   ok(copies(first) === 1, `${size}: a message whose page was reloaded in the middle of the send arrives once (${copies(first)})`);
   ok((await page.textContent('#messages')).includes(first), `${size}: and its chat is open`);
+  ok((await page.inputValue('#input')) === more && await page.locator('#attach-list .att').count() === 1, `${size}: the next text and file moved to the recovered chat`);
+  ok(!await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('aw.drafts/pending:'))), `${size}: the temporary draft was retired`);
   await shot('1-resent');
+  await page.click('#attach-list .att-x');
 
   // 2. The service restarts during a send in an existing chat: nothing to do for the owner.
   const second = `${size} 第二条，服务正在重启`;
@@ -91,7 +98,12 @@ async function run(size) {
   await say(third);
   await page.waitForTimeout(400);
   gate.hold = null;
-  await page.evaluate(() => { const all = JSON.parse(localStorage.getItem('aw.outbox')); for (const e of Object.values(all)) e.at -= 5 * 3600 * 1000; localStorage.setItem('aw.outbox', JSON.stringify(all)); });
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => k.startsWith('aw.outbox/'));
+    const item = JSON.parse(localStorage.getItem(key));
+    item.at -= 5 * 3600 * 1000;
+    localStorage.setItem(key, JSON.stringify(item));
+  });
   await page.reload();
   await page.waitForFunction((t) => document.querySelector('#input').value.includes(t), third, { timeout: 10000 }).catch(() => {});
   ok((await page.inputValue('#input')).includes(third) && copies(third) === 0, `${size}: one from hours ago is back in the composer instead`);

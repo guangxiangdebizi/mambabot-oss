@@ -1,5 +1,6 @@
 import { isConnectionError, reportLost, whenOnline } from './live.js';
 import { untilAborted } from './request.js';
+import { localRecords } from './local-records.js';
 
 // Sends a message through a connection that may break: it is tried again until the server has
 // answered, always under the same id, so the server takes it exactly once (src/idempotency.js).
@@ -23,14 +24,7 @@ let underWay = 0;
 export const isSending = () => underWay > 0;
 
 /** The sends that have no answer yet, by id, shared by the tabs of this browser. */
-const kept = {
-  all() { try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch { return {}; } },
-  change(fn) {
-    const all = kept.all();
-    fn(all);
-    try { if (Object.keys(all).length) localStorage.setItem(STORE_KEY, JSON.stringify(all)); else localStorage.removeItem(STORE_KEY); } catch { /* storage unavailable */ }
-  },
-};
+const kept = localRecords(STORE_KEY);
 
 /** Runs `work` while other tabs can see that this one is at it; null when another one is. */
 function whileMine(id, work) {
@@ -77,56 +71,73 @@ export function createOutbox(api, { giveUpMs = GIVE_UP_MS, ask = null } = {}) {
 
   /**
    * @param o.draft  { key, text, files } what was in the composer, to keep until there is an answer
-   * @param o.clientId  of a send that is being finished
    */
-  async function deliver(path, body, { signal, draft = null, clientId: given = null } = {}) {
+  async function deliver(path, body, { signal, draft = null } = {}) {
     const key = JSON.stringify([path, body]);
     const known = unsure?.key === key && Date.now() - unsure.at < REMEMBER_MS ? unsure.clientId : null;
-    const clientId = given || known || newId();
-    if (draft) kept.change((all) => { all[clientId] = { path, body, draft, at: all[clientId]?.at || Date.now() }; });
+    const clientId = known || newId();
+    if (draft) kept.set(clientId, { path, body, draft, at: Date.now() });
     underWay += 1;
-    let settled = true;
     try {
-      // One an earlier page was sending is not asked about out of the blue: its text goes back.
-      const res = await whileMine(clientId, () => attempt(path, body, clientId, key, signal, ask && !given));
-      settled = res !== null; // another tab is at it, and keeps the record
-      return res;
+      return await whileMine(clientId, async () => {
+        try { return await attempt(path, body, clientId, key, signal, ask); }
+        finally { if (draft) kept.set(clientId, null); }
+      });
     } finally {
       underWay -= 1;
-      // Answered, or handed back to whoever sent it. (A page that goes away gets here in neither case.)
-      if (draft && settled) kept.change((all) => { delete all[clientId]; });
     }
   }
 
-  /** Whether the server has a message with this id. */
-  const arrived = async (clientId) => Boolean((await api(`/api/conversations/sent?clientId=${encodeURIComponent(clientId)}`)).conversationId);
+  let generation = 0;
+  let wake;
+  function pause() { generation += 1; clearTimeout(wake); }
 
-  /**
-   * Finishes what an earlier page was sending.
-   * @param h.sent  (path, answer) once one has arrived
-   * @param h.back  (draft, why) when it is not going to: its text belongs in its draft again
-   */
-  async function resume({ sent, back }) {
-    for (const [clientId, { path, body, draft, at }] of Object.entries(kept.all())) {
-      const age = Date.now() - at;
-      if (!globalThis.navigator?.locks && age < ORPHAN_MS) continue;
-      try {
-        if (age > FINISH_MS) {
-          const mine = await whileMine(clientId, async () => ({ there: await arrived(clientId) }));
-          if (!mine) continue;
-          kept.change((all) => { delete all[clientId]; });
-          if (!mine.there) back(draft, '');
-          continue;
-        }
-        const answer = await deliver(path, body, { draft, clientId });
-        if (answer) sent(path, answer); // null: another tab has it
-      } catch (err) {
-        if (isConnectionError(err) && age > FINISH_MS) continue; // asked again next time
-        kept.change((all) => { delete all[clientId]; });
-        back(draft, err.message);
+  // Check and settle inside the lock. A stale snapshot is never written back.
+  async function recover(id, hooks) {
+    const entry = kept.get(id);
+    if (!entry) return;
+    const { path, body, draft, at } = entry;
+    // Old clients did not identify which reply a follow-up was meant for.
+    const receiptOnly = Date.now() - at > FINISH_MS || (path.endsWith('/followups') && !body.replyId);
+    let answer, why = '';
+    underWay += 1;
+    try {
+      if (receiptOnly) {
+        answer = await api(`/api/conversations/sent?clientId=${encodeURIComponent(id)}`);
+      } else {
+        answer = await attempt(path, body, id, JSON.stringify([path, body]), undefined, false);
       }
+    } catch (err) {
+      if (err.status === 401 || (receiptOnly && isConnectionError(err))) return;
+      why = err.message;
+    } finally { underWay -= 1; }
+    if (!kept.get(id)) return; // another tab on a browser without locks
+    if (receiptOnly && answer?.conversationId) hooks.arrived?.(draft, answer.conversationId);
+    else if (!receiptOnly && answer) hooks.sent(path, answer, draft);
+    else hooks.back(draft, why);
+    kept.set(id, null);
+  }
+
+  /** Finish interrupted sends at login. Without locks, wake once when the grace period ends. */
+  async function resume(hooks) {
+    pause();
+    const current = generation;
+    let earliest = Infinity;
+    const entries = Object.entries(kept.all()).sort((a, b) => a[1]?.at - b[1]?.at);
+    for (const [id, item] of entries) {
+      if (current !== generation) return;
+      if (!item?.draft?.key || !item.body || typeof item.path !== 'string' || !Number.isFinite(item.at)) continue;
+      const due = item.at + ORPHAN_MS;
+      if (!globalThis.navigator?.locks && due > Date.now()) {
+        earliest = Math.min(earliest, due);
+        continue;
+      }
+      await whileMine(id, () => current === generation && recover(id, hooks));
+    }
+    if (current === generation && earliest !== Infinity) {
+      wake = setTimeout(() => resume(hooks), Math.max(0, earliest - Date.now()));
     }
   }
 
-  return Object.assign(deliver, { resume });
+  return Object.assign(deliver, { resume, pause });
 }

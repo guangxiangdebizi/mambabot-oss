@@ -8,6 +8,19 @@ import { login, makeDirs, request, startApp } from './helpers.js';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const key = () => crypto.randomUUID();
 
+// 201 acknowledges the message, not the CLI exit. A durable turn survives app.close()
+// and keeps its working directory in use on Windows.
+async function finished(ctx, cookie, id, replyId) {
+  // A reattached idle run itself waits 15 s for background tasks. Use the
+  // completion event rather than racing that interval with another timer.
+  await ctx.app.runs.active.get(id)?.donePromise;
+  const res = await request(ctx.port, 'GET', '/api/conversations/' + id, { cookie });
+  assert.equal(res.status, 200);
+  const chat = res.json.conversation;
+  assert.ok(!chat.run);
+  assert.equal(chat.messages.find((m) => m.id === replyId)?.status, 'done');
+}
+
 async function setup(overrides) {
   const dirs = await makeDirs();
   const ctx = await startApp(dirs, overrides);
@@ -63,6 +76,7 @@ test('a message whose answer was lost is sent once, however often it is asked fo
     assert.equal((await s.call('POST', path, bad)).status, 400);
     const good = await s.call('POST', path, { ...bad, text: 'echo three', parentId: (await conv()).leafId });
     assert.equal(good.status, 201, good.text);
+    await finished(s.ctx, s.cookie, list[0].id, good.json.assistantMessage.id);
   } finally {
     await s.close();
   }
@@ -81,6 +95,7 @@ test('a repeated send is still recognised after a restart', async () => {
     assert.equal(again.status, 201, again.text);
     assert.equal(again.json.conversation.id, first.json.conversation.id);
     assert.equal(again.json.userMessage.id, first.json.userMessage.id);
+    await finished(ctx, s.cookie, first.json.conversation.id, first.json.assistantMessage.id);
   } finally {
     await ctx.app.close();
     await s.dirs.cleanup();

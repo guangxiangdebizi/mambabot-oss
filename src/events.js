@@ -26,10 +26,71 @@ export const STREAM_HEADERS = {
   'X-Accel-Buffering': 'no',
 };
 
-export class AppEvents {
-  constructor() {
+class EventClients {
+  constructor(onFirst, onEmpty) {
     this.clients = new Set();
     this.heartbeat = null;
+    this.onFirst = onFirst;
+    this.onEmpty = onEmpty;
+  }
+
+  add(res) {
+    this.clients.add(res);
+    if (!this.heartbeat) {
+      this.onFirst?.();
+      this.heartbeat = setInterval(() => this.broadcast(PING), HEARTBEAT_MS);
+      this.heartbeat.unref?.();
+    }
+    const drop = () => {
+      this.clients.delete(res);
+      if (!this.clients.size) this.stopHeartbeat();
+    };
+    res.on('close', drop);
+    res.on('error', drop);
+    return drop;
+  }
+
+  broadcast(frame) {
+    for (const res of this.clients) {
+      if (res.writableEnded || res.destroyed) this.clients.delete(res);
+      else {
+        try { res.write(frame); } catch { this.clients.delete(res); }
+      }
+    }
+    if (!this.clients.size) this.stopHeartbeat();
+  }
+
+  stopHeartbeat() {
+    if (!this.heartbeat) return;
+    clearInterval(this.heartbeat);
+    this.heartbeat = null;
+    this.onEmpty?.();
+  }
+
+  closeAll() {
+    this.stopHeartbeat();
+    for (const res of [...this.clients]) {
+      try { res.end(); } catch { /* ignore */ }
+    }
+    this.clients.clear();
+  }
+}
+
+/** One per source, only for routes whose subscribers all see the same snapshot. */
+export function snapshotStream(source, snapshot) {
+  const frame = () => `data: ${JSON.stringify(snapshot())}\n\n`;
+  const changed = () => clients.broadcast(frame());
+  const clients = new EventClients(() => source.on('change', changed), () => source.off('change', changed));
+  return (res) => {
+    res.writeHead(200, STREAM_HEADERS);
+    res.write(frame());
+    clients.add(res);
+  };
+}
+
+export class AppEvents extends EventClients {
+  constructor() {
+    super();
     this.recent = new Map(); // conversation id -> { at, frame } of its latest 'conv' event
   }
 
@@ -51,15 +112,7 @@ export class AppEvents {
     }
     const since = Date.now() - REPLAY_MS;
     for (const { at, frame } of this.recent.values()) if (at >= since && !res.writableEnded) res.write(frame);
-    this.clients.add(res);
-    this.ensureHeartbeat();
-    const drop = () => {
-      this.clients.delete(res);
-      if (!this.clients.size) this.stopHeartbeat();
-    };
-    res.on('close', drop);
-    res.on('error', drop);
-    return drop;
+    return this.add(res);
   }
 
   /** Broadcasts a named JSON event to all connected clients. */
@@ -72,45 +125,6 @@ export class AppEvents {
       this.recent.set(id, { at: Date.now(), frame });
       if (this.recent.size > REPLAY_MAX) this.recent.delete(this.recent.keys().next().value);
     }
-    for (const res of [...this.clients]) {
-      if (res.writableEnded || res.destroyed) {
-        this.clients.delete(res);
-        continue;
-      }
-      try {
-        res.write(frame);
-      } catch {
-        this.clients.delete(res);
-      }
-    }
-    if (!this.clients.size) this.stopHeartbeat();
-  }
-
-  ensureHeartbeat() {
-    if (this.heartbeat) return;
-    this.heartbeat = setInterval(() => {
-      for (const res of [...this.clients]) {
-        if (res.writableEnded || res.destroyed) this.clients.delete(res);
-        else {
-          try { res.write(PING); } catch { this.clients.delete(res); }
-        }
-      }
-      if (!this.clients.size) this.stopHeartbeat();
-    }, HEARTBEAT_MS);
-    this.heartbeat.unref?.();
-  }
-
-  stopHeartbeat() {
-    if (!this.heartbeat) return;
-    clearInterval(this.heartbeat);
-    this.heartbeat = null;
-  }
-
-  closeAll() {
-    this.stopHeartbeat();
-    for (const res of [...this.clients]) {
-      try { res.end(); } catch { /* ignore */ }
-    }
-    this.clients.clear();
+    this.broadcast(frame);
   }
 }

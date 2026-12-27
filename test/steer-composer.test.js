@@ -85,6 +85,17 @@ test('the button says so too: off for the draft, on for the queue; 停止 is not
 
 const down = Object.assign(new Error('服务器出错'), { status: 500 });
 
+test('stop and interrupt address the visible reply, never a historical retry button', async () => {
+  const p = page({ text: '改变方向' });
+  p.state.run = { messageId: 'answer' };
+  await p.ctrl.steerNow({ replyId: 'older' });
+  assert.equal(p.calls.length, 0);
+  assert.equal(p.ui.input.value, '改变方向');
+  await p.ctrl.steerFromButton();
+  await p.ctrl.stopOnly();
+  assert.deepEqual(p.calls.map(([, body]) => body.replyId), ['answer', 'answer']);
+});
+
 test('打断并发送 fails after the chat was switched: text and files go back to their own chat', async () => {
   const p = page({ text: '写给甲', files: [file(1)], answer: async () => { goTo(p.state, p.ui, 'b', '乙的草稿'); throw down; } });
   await p.ctrl.steerNow({ includeComposer: true });

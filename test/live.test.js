@@ -1,5 +1,6 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { storage } from './browser-storage.js';
 
 // The page's connection (public/live.js, public/outbox.js) against a network that misbehaves.
 
@@ -144,7 +145,8 @@ test('a message given up on keeps its id when the owner sends it again', async (
 /* ---------- a send outlives the page ---------- */
 
 const disk = new Map();
-globalThis.localStorage = { getItem: (k) => disk.get(k) ?? null, setItem: (k, v) => { disk.set(k, String(v)); }, removeItem: (k) => { disk.delete(k); } };
+globalThis.localStorage = storage(disk);
+const pendingIds = () => [...disk.keys()].filter((k) => k.startsWith('aw.outbox/')).map((k) => k.slice(10));
 const held = new Set(); // by the tabs that are alive
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
   async request(name, _options, work) {
@@ -169,7 +171,7 @@ test('a message whose page is reloaded in the middle of the send arrives once, u
   const other = page(async () => assert.fail('another tab is still sending it'));
   await other.resume();
   assert.deepEqual(other.seen, { sent: [], back: [] });
-  assert.ok(disk.has('aw.outbox'), 'and its record stays');
+  assert.equal(pendingIds().length, 1, 'and its record stays');
 
   held.clear(); // the page is gone
   const next = page(async (_p, o) => { got.push(o.body.clientId); return { ok: true }; });
@@ -189,7 +191,7 @@ test('one that is refused, or too old to send by itself, goes back to its draft 
   assert.deepEqual(a.seen.back, [['refused', '已有回复']]);
 
   await leave('old');
-  const [id] = Object.keys(JSON.parse(disk.get('aw.outbox')));
+  const [id] = pendingIds();
   mock.timers.tick(2 * 60 * 60 * 1000);
   const asked = [];
   const b = page(async (path, o) => { asked.push([path, o?.method]); return { conversationId: null }; });
@@ -197,7 +199,7 @@ test('one that is refused, or too old to send by itself, goes back to its draft 
   assert.deepEqual([asked, b.seen], [[[`/api/conversations/sent?clientId=${id}`, undefined]], { sent: [], back: [['old', '']] }], 'nothing is sent hours later');
 
   await leave('old but there');
-  const [id2] = Object.keys(JSON.parse(disk.get('aw.outbox')));
+  const [id2] = pendingIds();
   assert.notEqual(id, id2);
   mock.timers.tick(2 * 60 * 60 * 1000);
   const c = page(async () => ({ conversationId: '1' }));
@@ -223,4 +225,61 @@ test('time the device slept is not time it tried', async () => {
   const sent = deliver('/api/x', { text: 'a' });
   await pass(5000);
   assert.deepEqual([await sent, tries], [{ ok: true }, 2]);
+});
+
+test('a second tab finishing an item must not resurrect a stale image of the next one', async () => {
+  disk.clear();
+  held.clear();
+  for (const text of ['one', 'two']) {
+    page(never).deliver('/api/conversations', { text }, { draft: { ...draft, text } });
+    await settle();
+  }
+  held.clear();
+  const seen = [];
+  const b = page(async (_, o) => { seen.push(o.body.text); return {}; });
+  const a = page(async (_, o) => {
+    seen.push(o.body.text);
+    if (seen.length === 1) await b.resume();
+    return {};
+  });
+  await a.resume();
+  assert.equal(seen.length, 2);
+  assert.equal(new Set(seen).size, 2);
+});
+
+test('without Web Locks a fresh orphan gets one deferred recovery without another page load', async () => {
+  disk.clear();
+  held.clear();
+  const locks = navigator.locks;
+  navigator.locks = undefined;
+  try {
+    page(never).deliver('/api/conversations', { text: 'waiting' }, { draft });
+    await settle();
+    const b = page(async () => ({}));
+    await b.resume();
+    await b.resume();
+    assert.deepEqual(b.seen.sent, []);
+    mock.timers.tick(5 * 60 * 1000 + 1);
+    await settle();
+    assert.deepEqual(b.seen.sent, ['/api/conversations']);
+    assert.equal(disk.size, 0);
+  } finally { navigator.locks = locks; }
+});
+
+test('a legacy follow-up is checked, never reposted to an unrelated turn', async () => {
+  disk.clear();
+  const legacy = { path: '/api/conversations/c1/followups', at: Date.now(), body: { text: 'hello' }, draft };
+  disk.set('aw.outbox', JSON.stringify({ beforeUpgrade: legacy }));
+  const offline = page(async () => { throw Object.assign(new Error('login'), { status: 401 }); });
+  await offline.resume();
+  assert.equal(disk.has('aw.outbox'), true);
+  assert.deepEqual(offline.seen.back, []);
+  const next = page(async (path, options) => {
+    assert.equal(options, undefined);
+    assert.equal(path, '/api/conversations/sent?clientId=beforeUpgrade');
+    return { conversationId: null };
+  });
+  await next.resume();
+  assert.deepEqual(next.seen.back, [['hello', '']]);
+  assert.equal(disk.size, 0);
 });

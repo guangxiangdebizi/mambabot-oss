@@ -1,19 +1,62 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Drafts, joinTexts } from '../public/drafts.js';
+import { Drafts, draftAutosave, joinTexts } from '../public/drafts.js';
 import { keepBlock, setChildren } from '../public/redraw.js';
+import { storage } from './browser-storage.js';
 
 /** A tab with its own localStorage view; `other(key, rec)` is what another tab saves. */
 function tab(fn) {
   const saved = { window: globalThis.window, localStorage: globalThis.localStorage };
-  let raw = '{}';
   let onStorage;
-  globalThis.localStorage = { getItem: () => raw, setItem: (_k, v) => { raw = v; } };
+  globalThis.localStorage = storage();
   globalThis.window = { addEventListener: (_type, cb) => { onStorage = cb; } };
-  const other = (key, rec) => { raw = JSON.stringify({ ...JSON.parse(raw), [key]: rec }); onStorage({ key: 'd' }); };
+  const other = (key, rec) => { localStorage.setItem('d/' + key, JSON.stringify(rec)); onStorage({ key: 'd/' + key }); };
   try { fn(other); } finally { Object.assign(globalThis, saved); }
 }
+
+test('two tabs saving different drafts do not depend on storage event ordering', () => tab(() => {
+  const a = new Drafts('d');
+  const b = new Drafts('d');
+  a.set('c:a', 'A');
+  b.set('c:b', 'B');
+  assert.equal(new Drafts('d').get('c:a').text, 'A');
+  a.delete('c:a');
+  assert.equal(new Drafts('d').get('c:b').text, 'B');
+  b.set('c:b', 'second');
+  assert.equal(new Drafts('d').get('c:a'), null);
+}));
+
+test('the mobile hidden transition flushes the last edit once before pagehide', () => {
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const events = {};
+  const target = { addEventListener(name, fn) { events[name] = fn; } };
+  try {
+    globalThis.window = target;
+    globalThis.document = { ...target, visibilityState: 'hidden' };
+    let calls = 0;
+    draftAutosave(target, () => { calls += 1; });
+    events.input();
+    events.input();
+    events.visibilitychange();
+    assert.equal(calls, 1);
+    events.pagehide();
+    assert.equal(calls, 1);
+  } finally { Object.assign(globalThis, previous); }
+});
+
+test('old drafts and files survive an upgrade, including partial edits and removals', () => tab(() => {
+  localStorage.setItem('d', JSON.stringify({ a: { text: 'old' }, b: { text: 'B', attachments: [{ id: 'file' }] } }));
+  const d = new Drafts('d');
+  assert.equal(d.get('a').text, 'old');
+  d.set('a', 'edited');
+  const reloaded = new Drafts('d');
+  assert.equal(reloaded.get('a').text, 'edited');
+  assert.equal(reloaded.get('b').attachments[0].id, 'file');
+  reloaded.delete('b');
+  assert.equal(new Drafts('d').get('b'), null);
+  assert.equal(localStorage.getItem('d'), null);
+}));
 
 test('drafts: another tab says which drafts it changed, and an upload under way here is kept', () => tab((other) => {
   const seen = [];

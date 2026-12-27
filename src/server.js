@@ -35,6 +35,7 @@ import { TeamFiles } from './team-files.js';
 import { TEAM_PATH, createTeamRoutes } from './routes-team.js';
 import { createMountRoutes } from './routes-mounts.js';
 import { createAdminRoutes } from './routes-admin.js';
+import { createVisitRoutes } from './routes-visits.js';
 import { TerminalManager } from './terminal.js';
 import { HostFiles } from './hostfiles.js';
 import { RemoteImages } from './remote.js';
@@ -443,6 +444,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   const twoFactor = await new TwoFactor(cfg.configDir).load();
   const signIn = createLoginRoutes({ cfg, log, sessions, guard, twoFactor, audit, notifications, cookieFlags });
   const admins = createAdminRoutes({ cfg, sessions, audit, notifications, cookieFlags, guard, twoFactor });
+  const visits = createVisitRoutes({ cfg, store, audit });
   const securityRoutes = createSecurityRoutes({ cfg, sessions, policy, audit, log, guard, twoFactor, deviceCookie: signIn.deviceCookie });
   const ecosystemRoutes = createEcosystemRoutes({
     cfg, devices, extensions, usageLedger, analyticsEngine, projects, runtimeList: rt.runtimeList, notifications, machines, browser, uploads, clis,
@@ -510,6 +512,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (hook) return panels.receiveTaskHook(req, res, hook[1]);
     if (MEMORY_EXTERNAL_PATH.test(path)) return memory.externalApi(req, res, url, method);
     if (TEAM_PATH.test(path)) return teamRoutes.memberApi(req, res, url);
+    if (path.startsWith('/api/visit/')) return visits.guest(req, res, path);
     if (method !== 'GET' && method !== 'HEAD' && !checkOrigin(req.headers)) throw new HttpError(403, '请求来源无效');
     if (path === '/api/login' && method === 'POST') return signIn.login(req, res);
     if (path === '/api/attachment-pull' && method === 'GET') {
@@ -548,6 +551,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     if (path === '/api/logout' && method === 'POST') return signIn.logout(res, token);
     sessions.hold(token, res, () => res.destroy());
     const delegated = sessions.adminOf(token);
+    if (/^\/api\/visit-invitations(?:\/|$)/.test(path)) return visits.owner(req, res, path, delegated);
     if (delegated && (/^\/api\/(?:auth|administrators)(?:\/|$)/.test(path) && method !== 'GET')) {
       throw new HttpError(403, '只有所有者能修改登录设置或授予实例管理员');
     }
@@ -699,7 +703,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
         res.setHeader('X-Frame-Options', 'SAMEORIGIN');
         return serveStatic(req, res, '/team.html');
       }
-      if (url.pathname === '/team') {
+      if (url.pathname === '/team' || url.pathname === '/visit') {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         return serveStatic(req, res, '/team.html');
       }
@@ -747,6 +751,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       snapshots.stop();
       events.closeAll();
       teamRoutes.close();
+      visits.close();
       terminal.shutdown();
       pty.shutdown();
       takeover.close();

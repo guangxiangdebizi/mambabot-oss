@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { changedFiles, walkChanged } from '../src/changed-files.js';
@@ -129,6 +129,21 @@ test('the walk finds what changed since, says a new folder once, and stays insid
     assert.deepEqual(walkChanged({ ...what, until: since + 1 }), [], 'nothing after the end counts');
     assert.equal(await changedFiles(what, { signal: AbortSignal.abort() }), null, 'given up is not the same as nothing');
     assert.deepEqual(walkChanged({ dir: at('no-such-folder'), since }), []);
+  } finally { await dirs.cleanup(); }
+});
+
+test('a turn includes its last ISO millisecond of filesystem changes but not the following one', async () => {
+  const dirs = await makeDirs();
+  try {
+    const path = join(dirs.root, 'last.txt');
+    writeFileSync(path, 'final');
+    const ms = Date.parse(new Date(statSync(path).ctimeMs).toISOString());
+    const range = { dir: dirs.root, since: ms, until: ms };
+    for (const walk of [walkChanged, changedFiles]) {
+      assert.deepEqual(await walk(range), [{ path }]);
+      assert.deepEqual(await walk({ ...range, since: ms - 1, until: ms - 1 }), []);
+      assert.deepEqual(await walk({ ...range, since: ms + 1, until: ms + 1 }), []);
+    }
   } finally { await dirs.cleanup(); }
 });
 

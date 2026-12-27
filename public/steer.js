@@ -83,6 +83,7 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
       const nowBtn = el('button', 'link-btn', '立即发送');
       nowBtn.type = 'button';
       nowBtn.dataset.action = 'steer-now';
+      if (msg) nowBtn.dataset.replyId = msg.id;
       nowBtn.title = '打断当前回复，立即发送并处理这条消息';
       note.append(nowBtn);
       if (!part.stdinWritten && !part.injected) {
@@ -105,6 +106,7 @@ export function followupView(part, { queued = false, msg = null, rt = null, atta
     const resend = el('button', 'link-btn', '立即重发');
     resend.type = 'button';
     resend.dataset.action = 'steer-now';
+    if (msg) resend.dataset.replyId = msg.id;
     resend.title = '作为新的一轮消息立即发送';
     note.append(resend);
     if (part.text || part.attachments?.length) {
@@ -180,9 +182,13 @@ export function createSteerController({
     ui.input.focus();
   }
 
-  async function steerNow({ includeComposer = false } = {}) {
+  async function steerNow({ includeComposer = false, replyId = state.run?.messageId } = {}) {
     const conv = state.conv;
     if (!conv?.id || steering) return;
+    if (replyId && replyId !== (state.run?.messageId || conv.leafId)) {
+      toast('这条补充属于之前的回复，请先放回输入框');
+      return;
+    }
     const blocked = includeComposer && attachmentBlock(state.attachments);
     if (blocked) { setError(ui.composerError, blocked); return; }
     setError(ui.composerError, '');
@@ -213,25 +219,23 @@ export function createSteerController({
         method: 'POST',
         body: {
           idemKey: localId(),
+          replyId,
           ...(text ? { text, translation } : {}),
           ...(ready.length ? { attachments: ready.map((a) => a.id) } : {}),
           ...selBody(),
         },
       });
       if (saved) for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
-      if (!res.steered) { await reloadCurrent(); return; }
+      if (state.conv?.id !== conv.id) return;
+      if (!res.steered || state.conv !== conv) { await reloadCurrent(); return; }
       if (prevMsg) {
         prevMsg.status = 'stopped';
         prevMsg.finishedAt = new Date().toISOString();
         delete prevMsg.queued;
         prevMsg.parts = (prevMsg.parts || []).filter((p) => !(p.type === 'followup' && p.undelivered));
       }
-      if (state.conv?.id === conv.id) {
-        state.conv.messages.push(res.userMessage, res.assistantMessage);
-        afterStart(res);
-      } else {
-        await reloadCurrent();
-      }
+      state.conv.messages.push(res.userMessage, res.assistantMessage);
+      afterStart(res);
     } catch (err) {
       if (state.conv?.id !== conv.id) { // the composer shown now belongs to another chat
         if (saved) stashDraft(conv, saved.text, saved.attachments);
@@ -252,9 +256,10 @@ export function createSteerController({
     if (!conv?.id || steering) return;
     ui.stop.disabled = true;
     try {
-      await api(`/api/conversations/${conv.id}/stop`, { method: 'POST', body: {} });
+      await api(`/api/conversations/${conv.id}/stop`, { method: 'POST', body: { replyId: state.run?.messageId } });
     } catch (err) {
-      if (err.status === 409) reloadCurrent();
+      if (state.conv?.id !== conv.id) return;
+      if (err.status === 409) { await reloadCurrent(); if (err.data?.replyChanged) toast(err.message); }
       else if (err.status !== 401) setError(ui.composerError, err.message);
     }
   }

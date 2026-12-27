@@ -1,5 +1,6 @@
 import { el, iconButton } from './dom.js';
 import { icon } from './icons.js';
+import { openVisitInvites } from './visit-invites.js';
 import { button } from './team-view.js';
 import { deadlinePicker, inviteBox, parseInvitation, roleName, sheet, until } from './workspace-access.js';
 
@@ -140,6 +141,10 @@ function adminForm(h, needCode, refresh) {
 
 async function inviteVisitor(h) {
   const { body, dlg } = sheet('邀请与访问管理');
+  body.append(button('全部对话 · 领取和管理只读邀请码', 'jt-chat-pick', () => {
+    dlg.close();
+    openVisitInvites(h);
+  }, 'users'));
   const projects = h.state.projects.filter((p) => !p.remote && !p.archived);
   body.append(el('p', 'jt-hint', '选一个工作空间邀请访客。默认只读，可设置读写、空间管理员和访问期限。'));
   for (const p of projects) {

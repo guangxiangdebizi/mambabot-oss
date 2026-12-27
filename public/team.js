@@ -12,7 +12,7 @@ import { discussion, management, syncPublished } from './workspace-discussion.js
 const $ = (id) => document.getElementById(id);
 const TABS = [['tasks', '任务'], ['files', '文件'], ['discussion', '讨论'], ['activity', '动态']];
 const mount = location.pathname === '/workspace' && /^[0-9a-f-]{36}$/.test(location.search.slice(1)) ? location.search.slice(1) : '';
-const endpoint = (path) => path.startsWith('/administrators/') ? '/api' + path : (mount ? '/api/mounts' : '/api/team') + path;
+const endpoint = (path) => /^\/(administrators|visit)\//.test(path) ? '/api' + path : (mount ? '/api/mounts' : '/api/team') + path;
 
 const st = { me: null, projects: [], id: null, data: null, tab: 'tasks', aboutOpen: true };
 const manager = () => st.data?.me.role === 'manager';
@@ -86,6 +86,10 @@ function noWayIn(text = '粘贴工作空间的邀请码或邀请链接，不需�
 }
 
 async function preview(secret) {
+  if (secret.startsWith('visit.')) {
+    const { previewVisit } = await import('./visit-reader.js');
+    return previewVisit(secret.slice(6), { api, gate, noWayIn, toast });
+  }
   const admin = secret.startsWith('admin.');
   const link = admin ? secret.slice(6) : secret;
   const send = (join) => api(admin ? '/administrators/' + (join ? 'join' : 'preview') : join ? '/join' : '/invite',
@@ -112,6 +116,10 @@ async function start() {
   const link = location.hash.slice(1);
   if (link) history.replaceState(null, '', location.pathname + location.search);
   if (link && !mount) return preview(link);
+  if (location.pathname === '/visit') {
+    const { openVisit } = await import('./visit-reader.js');
+    return openVisit({ api, gate });
+  }
   if (!(await enter())) noWayIn();
 }
 

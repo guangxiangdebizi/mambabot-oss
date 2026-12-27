@@ -230,10 +230,15 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   for good puts the text and attachments back. A new chat sends
   `POST /api/conversations` with `message: { text, attachments }`, which validates everything
   (text, model, concurrency, remote machine) before the chat exists and starts the reply in the
-  same request. Queued follow-ups name the step they wait for (the running tool and its age).
+  same request. A stop, steer or follow-up carries the intended assistant message's `replyId`.
+  A stale action gets 409 before touching the next turn. Replays of accepted requests still
+  return the original result. Old untargeted outbox follow-ups are checked, not auto-posted.
   Each chat has its own composer (`public/drafts.js`): switching chats parks the text, attachments
   and 补充/提问 mode under `c:<id>` (or `new:<project>` for the new-chat page) and shows the other
-  chat's; text and finished attachments are kept in `localStorage` (`aw.drafts`, newest 100), one
+  chat's. While the first send is pending, a separate slot moves with the outbox entry to
+  the assigned id. Each draft and send has its own `localStorage` key (`aw.drafts/`,
+  `aw.sideDrafts/`, `aw.outbox/`; legacy maps remain readable). The newest 100 settled
+  drafts keep their text and finished attachments on disk; a file can also be
   still uploading in memory, and it is saved with its own chat's draft when it arrives. A failed
   send, a failed 打断 or a withdrawn follow-up goes back to its own chat's draft, whichever is shown.
   Two tabs on one draft (`public/draft-tabs.js`): the last save wins, but never over unsaved typing;

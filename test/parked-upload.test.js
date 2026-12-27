@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Drafts } from '../public/drafts.js';
+import { storage } from './browser-storage.js';
 
 const node = () => ({
   dataset: {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {}, addEventListener() {}, focus() {}, querySelector: () => null,
 });
-let raw = '{}';
 let onStorage = () => {};
 globalThis.window = globalThis;
 globalThis.addEventListener = (type, fn) => { if (type === 'storage') onStorage = fn; };
 globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
-globalThis.localStorage = { getItem: () => raw, setItem: (_k, v) => { raw = v; } };
+globalThis.localStorage = storage();
 globalThis.document = { documentElement: { dataset: {} }, body: node(), getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], createElement: node, createElementNS: node, addEventListener() {} };
 /** Uploads end when the test says so, in any order. */
 const sent = new Map();
@@ -28,7 +28,7 @@ const settle = () => new Promise((r) => { setTimeout(r, 5); });
 
 /** The composer of app.js, reduced to showing one draft at a time. */
 function page() {
-  raw = '{}';
+  localStorage.clear();
   sent.clear();
   const drafts = new Drafts('d');
   const state = { attachments: [] };
@@ -70,10 +70,10 @@ test('a file that arrived while parked survives the other tab changing that draf
   p.show('c:b');
   sent.get('1.txt').arrive('f1');
   await settle();
-  const all = JSON.parse(raw); // the other tab has what is stored, and adds to it
-  all['c:a'].text = '甲，另一页补了一句';
-  raw = JSON.stringify(all);
-  onStorage({ key: 'd' });
+  const rec = JSON.parse(localStorage.getItem('d/c:a'));
+  rec.text = '甲，另一页补了一句';
+  localStorage.setItem('d/c:a', JSON.stringify(rec));
+  onStorage({ key: 'd/c:a' });
   const d = p.show('c:a');
   assert.equal(d.text, '甲，另一页补了一句');
   assert.deepEqual(names(d), ['1.txt']);
@@ -105,4 +105,20 @@ test('back in its chat before it arrives: saved from there, once', async () => {
   await settle();
   assert.deepEqual(p.state.attachments.map((a) => a.status), ['ready']);
   assert.deepEqual(names(p.stored('c:a')), ['1.txt']);
+});
+
+test('a file in the next draft finishes uploading after the conversation gets its id', async () => {
+  const p = page();
+  p.show('pending:initial');
+  p.type('next');
+  await p.add('next.txt');
+  p.show('new:');
+  p.type('different draft');
+  p.drafts.move('pending:initial', 'c:created');
+  sent.get('next.txt').arrive('f9');
+  await settle();
+  assert.deepEqual(names(p.stored('c:created')), ['next.txt']);
+  assert.equal(p.stored('c:created').text, 'next');
+  assert.equal(p.stored('new:').text, 'different draft');
+  assert.equal(p.stored('pending:initial'), null);
 });

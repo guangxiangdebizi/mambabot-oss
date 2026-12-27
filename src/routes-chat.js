@@ -15,7 +15,7 @@ import { readJson } from './fsutil.js';
 import { displayPath } from './machines.js';
 import { HttpError, readBody, sendJson } from './http.js';
 import { PING, STREAM_HEADERS } from './events.js';
-import { createSteerRoutes } from './routes-steer.js';
+import { checkReply, createSteerRoutes } from './routes-steer.js';
 import { AGENT_GONE, createChatSelection } from './routes-chat-selection.js';
 import { Idempotency, clientIdOf } from './idempotency.js';
 import { readTranslation } from './translate-meta.js';
@@ -672,6 +672,7 @@ export function createChatRoutes({
         return sendJson(res, 200, { ok: true });
       }
       if (body.steer) return steer.steerConversation(req, res, conv, body);
+      checkReply(body.replyId, runs.active.get(conv.id)?.msg.id);
       if (!runs.stop(conv.id)) throw new HttpError(409, '没有正在进行的回复');
       return sendJson(res, 200, { ok: true });
     }

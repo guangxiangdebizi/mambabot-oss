@@ -10,12 +10,12 @@ export const until = (time) => time ? new Date(time).toLocaleString('zh-CN', { h
 export function parseInvitation(value, local = false) {
   try {
     const raw = value.trim();
-    const parts = /^MB1\.([a-zA-Z0-9_-]+)\.((?:admin\.)?[a-zA-Z0-9_-]{43})$/.exec(raw);
+    const parts = /^MB1\.([a-zA-Z0-9_-]+)\.((?:(?:admin|visit)\.)?[a-zA-Z0-9_-]{43})$/.exec(raw);
     const url = parts ? new URL(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')) + '/team#' + parts[2])
-      : local && /^(?:admin\.)?[\w-]{43}$/.test(raw) ? new URL('/team#' + raw, location.origin) : new URL(raw);
-    if (url.username || url.password || url.pathname !== '/team' || url.search || !/^#(?:admin\.)?[\w-]{43}$/.test(url.hash)) throw Error();
+      : local && /^(?:(?:admin|visit)\.)?[\w-]{43}$/.test(raw) ? new URL('/team#' + raw, location.origin) : new URL(raw);
+    if (url.username || url.password || url.pathname !== '/team' || url.search || !/^#(?:(?:admin|visit)\.)?[\w-]{43}$/.test(url.hash)) throw Error();
     if (local && url.origin !== location.origin) throw Error();
-    if (!local && (url.protocol !== 'https:' || url.hash.startsWith('#admin.'))) throw Error();
+    if (!local && (url.protocol !== 'https:' || url.hash.includes('.'))) throw Error();
     return url;
   } catch {
     throw new Error(local ? '请粘贴本站的邀请码或邀请链接' : '请使用对方 HTTPS 站点的工作空间邀请码或链接。实例管理员邀请只能在邀请方登录。');

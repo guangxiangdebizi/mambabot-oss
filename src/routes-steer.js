@@ -15,6 +15,14 @@ const IDEM_TTL_MS = 30 * 1000;
 const ONE_AT_A_TIME = '外部智能体一次只收一条。等这条有回应，或先点停止，再发送';
 const FROM_THE_COMPOSER = '发给外部智能体要先确认。点「放回输入框」，再发送';
 
+// A retry may arrive after the next turn started. Match the message, not the
+// transient run id: the same reply can survive a restart or a provider switch.
+export function checkReply(replyId, current) {
+  if (replyId !== undefined && (!replyId || replyId !== current)) {
+    throw new HttpError(409, '原回复已结束或切换，未操作当前回复', { replyChanged: true });
+  }
+}
+
 export function createSteerRoutes({
   reserved = new Set(),
   store, catalog, uploads, runs, projects, side, sends,
@@ -49,8 +57,10 @@ export function createSteerRoutes({
 
   async function addFollowup(conv, body, clientId) {
     const NOT_RUNNING = '这条回复已经结束，请直接发送';
-    if (!runs.isRunning(conv.id)) throw new HttpError(409, NOT_RUNNING);
-    if (isAgent(runs.active.get(conv.id)?.msg.requested)) throw new HttpError(409, ONE_AT_A_TIME);
+    const target = runs.active.get(conv.id);
+    if (!target || !runs.isRunning(conv.id)) throw new HttpError(409, NOT_RUNNING);
+    checkReply(body.replyId, target.msg.id);
+    if (isAgent(target.msg.requested)) throw new HttpError(409, ONE_AT_A_TIME);
     const { text, files, translation } = await readInput(body);
     if (COMPACT_RE.test(text)) throw new HttpError(400, '压缩上下文要等当前回复结束');
     const entry = {
@@ -62,8 +72,8 @@ export function createSteerRoutes({
       ...(clientId ? { clientId } : {}),
       ...(translation ? { translation } : {}),
     };
-    const live = runs.active.get(conv.id);
-    const content = await contentFor(text, files, live?.remote ? { machine: live.remote.host } : null);
+    const content = await contentFor(text, files, target.remote ? { machine: target.remote.host } : null);
+    checkReply(target.msg.id, runs.active.get(conv.id)?.msg.id);
     if (!runs.followup(conv.id, entry, content)) throw new HttpError(409, NOT_RUNNING);
     await store.saveNow(conv);
     return { followup: entry };
@@ -117,6 +127,8 @@ export function createSteerRoutes({
     const result = await withConvLock(conv.id, async () => {
       if (idemKey && idemCache.has(idemKey)) return idemCache.get(idemKey);
       const liveRun = runs.active.get(conv.id);
+      const expectedLeaf = liveRun?.msg.id ?? conv.leafId;
+      checkReply(body.replyId, expectedLeaf);
       let pulled = [];
       /** Back into the reply they waited in, as messages the AI never saw: they can be sent again. */
       const putBack = async () => {
@@ -132,6 +144,9 @@ export function createSteerRoutes({
       if (isAgent(to) && (!liveRun || hasInline || liveRun.msg.queued?.length)) throw new HttpError(409, liveRun ? ONE_AT_A_TIME : FROM_THE_COMPOSER); // before anything is stopped
 
       if (liveRun) {
+        if (body.replyId && !hasInline && !liveRun.msg.queued?.length) {
+          throw new HttpError(409, '排队的补充已处理或撤回，未打断当前回复');
+        }
         pulled = runs.drainQueued(conv.id);
         if (!pulled.length && !hasInline) {
           runs.stop(conv.id);
@@ -175,7 +190,7 @@ export function createSteerRoutes({
           { parentId, runtime: body.runtime, model: body.model, effort: body.effort, serviceTier: body.serviceTier, contextLimit: body.contextLimit },
           merged,
           offline,
-          { bypassMaxRuns: true },
+          { bypassMaxRuns: true, expectedLeaf },
         );
         return {
           status: 201,

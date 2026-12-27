@@ -12,7 +12,7 @@ import { DEFAULT_ROOT, FileError, projectRef } from './projects.js';
 import { createProjectWithRemote } from './projects-mcp.js';
 import { buildPreview, previewPart, sendFile, typeOf } from './preview.js';
 import { displayPath } from './machines.js';
-import { PING, STREAM_HEADERS } from './events.js';
+import { PING, snapshotStream, STREAM_HEADERS } from './events.js';
 import { COOKIE, HttpError, readBody, readCookie, sendJson, sendPart } from './http.js';
 
 const MAX_COMMAND = 20000;
@@ -345,17 +345,12 @@ export function createPanelRoutes({
     return sendJson(res, 200, terminal.snapshot(key, dir));
   }
 
+  const subscribeBrowser = snapshotStream(browser, () => browser.snapshot());
   async function browserApi(req, res, path, method) {
     if (!browser) throw new HttpError(404, '浏览器功能未启用');
     if (path === '/api/browser' && method === 'GET') return sendJson(res, 200, { browser: browser.snapshot() });
     if (path === '/api/browser/events' && method === 'GET') {
-      res.writeHead(200, STREAM_HEADERS);
-      const send = (snap) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(snap)}\n\n`); };
-      send(browser.snapshot());
-      browser.on('change', send);
-      const ping = setInterval(() => { if (!res.writableEnded) res.write(PING); }, 15000);
-      res.on('close', () => { clearInterval(ping); browser.off('change', send); });
-      return undefined;
+      return subscribeBrowser(res);
     }
     if (method !== 'POST') throw new HttpError(405, '不支持的请求方法');
     const body = await readBody(req);

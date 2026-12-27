@@ -22,7 +22,11 @@ export function walkChanged({ dir, since, until = Infinity, known = [], skip = [
   const accounted = new Set(known);
   const closed = new Set(skip);
   const names = new Set(skipNames);
-  const during = (ms) => ms >= since && ms <= until;
+  // ISO turn boundaries are inclusive whole milliseconds; stat can report a
+  // fraction of the last one. Preserve an explicitly higher-precision bound.
+  const during = Number.isInteger(until)
+    ? (ms) => ms >= since && ms < until + 1
+    : (ms) => ms >= since && ms <= until;
   const found = [];
   const look = (path) => { try { return lstatSync(path); } catch { return null; } };
   const root = look(dir);

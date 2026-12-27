@@ -6,7 +6,7 @@
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
 import { highlight } from './highlight.js';
-import { Drafts, joinTexts } from './drafts.js';
+import { Drafts, draftAutosave, joinTexts } from './drafts.js';
 import { el } from './dom.js';
 import { fitText, keepEnd } from './geometry.js';
 import { focusWidget, setWidgetState } from './widget-registry.js';
@@ -23,10 +23,11 @@ const coarse = window.matchMedia('(pointer: coarse)');
 const ALLOW_KEY = 'aw.sideAllowTools';
 let hooks = {};
 const drafts = new Drafts('aw.sideDrafts');
+let flushDraft;
 const polls = new Map(); // btw id -> timer
 const unread = new Set(); // answered while the panel was closed
 const st = {
-  convId: null,
+  draftKey: null,
   sending: false,
   stick: true,
   allowTools: (() => { try { return localStorage.getItem(ALLOW_KEY) === '1'; } catch { return false; } })(),
@@ -75,11 +76,20 @@ function blocked() {
   return '';
 }
 
+// Keep the original bare conversation ids used by aw.sideDrafts.
+const slot = (key) => key.replace(/^c:/, '');
+export function adoptSide(from, to) {
+  const shown = st.draftKey === slot(from);
+  if (shown) flushDraft?.();
+  drafts.move(slot(from), slot(to));
+  if (shown) st.draftKey = slot(to);
+}
+
 export function syncSide() {
-  const id = hooks.conv()?.id || null;
-  if (id !== st.convId) {
-    if (st.convId) drafts.set(st.convId, ui.input.value);
-    st.convId = id;
+  const id = slot(hooks.chatKey());
+  if (id !== st.draftKey) {
+    flushDraft?.();
+    st.draftKey = id;
     ui.input.value = (id && drafts.get(id)?.text) || '';
     autosize();
     setError('');
@@ -90,7 +100,11 @@ export function syncSide() {
 }
 
 /** A question that was not asked: back in the field, above what is being written there. */
-function giveBack(question) { ui.input.value = joinTexts(question, ui.input.value); autosize(); }
+function giveBack(question) {
+  ui.input.value = joinTexts(question, ui.input.value);
+  if (st.draftKey) drafts.set(st.draftKey, ui.input.value);
+  autosize();
+}
 
 export async function askSide(question) {
   if (!isSideOpen()) openSide();
@@ -105,11 +119,16 @@ export async function askSide(question) {
   renderChrome();
   let conv = hooks.conv();
   if (!conv?.id && hooks.ensureConv) {
+    const source = st.draftKey;
     try {
       conv = await hooks.ensureConv();
-      st.convId = conv?.id || null;
     } catch (err) {
       st.sending = false;
+      if (source !== st.draftKey) {
+        drafts.giveBack(source, question);
+        renderChrome();
+        return;
+      }
       giveBack(question);
       if (err.status !== 401) setError(err.message);
       renderChrome();
@@ -118,6 +137,7 @@ export async function askSide(question) {
   }
   if (!conv?.id) {
     st.sending = false;
+    giveBack(question);
     setError('请先创建或打开一个对话');
     renderChrome();
     return;
@@ -127,8 +147,7 @@ export async function askSide(question) {
     createdAt: new Date().toISOString(), allowTools: st.allowTools, tools: [],
   };
   conv.btw = [...(conv.btw || []), temp];
-  st.stick = true;
-  renderFeed(true);
+  if (hooks.conv()?.id === conv.id) { st.stick = true; renderFeed(true); }
   try {
     const { btw } = await hooks.api(`/api/conversations/${conv.id}/btw`, {
       method: 'POST', body: { text: question, allowTools: st.allowTools },
@@ -402,7 +421,7 @@ function submit() {
   const question = ui.input.value.trim();
   if (!question || ui.send.disabled) return;
   ui.input.value = '';
-  if (st.convId) drafts.delete(st.convId);
+  if (st.draftKey) drafts.delete(st.draftKey);
   autosize();
   askSide(question);
 }
@@ -436,12 +455,8 @@ export function initSide(h) {
   ui.close.addEventListener('click', () => closeSide());
   ui.back.addEventListener('click', () => closeSide());
   ui.form.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
-  let saveTimer = null;
-  ui.input.addEventListener('input', () => {
-    autosize();
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { if (st.convId) drafts.set(st.convId, ui.input.value); }, 400);
-  });
+  ui.input.addEventListener('input', autosize);
+  flushDraft = draftAutosave(ui.input, () => { if (st.draftKey) drafts.set(st.draftKey, ui.input.value); });
   ui.input.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse.matches) return;
     e.preventDefault();
@@ -464,7 +479,6 @@ export function initSide(h) {
     st.stick = ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 40;
   }, { passive: true });
   keepEnd(ui.feed, () => st.stick, () => { ui.feed.scrollTop = ui.feed.scrollHeight; });
-  window.addEventListener('pagehide', () => { if (st.convId) drafts.set(st.convId, ui.input.value); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && isSideOpen() && narrow.matches && !document.querySelector('dialog[open]')) closeSide();
   });

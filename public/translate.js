@@ -243,17 +243,17 @@ async function sendElsewhere(pin, sent) {
   const original = sent.translation?.original || sent.text;
   const base = `/api/conversations/${pin.convId}`;
   const asNext = () => h.deliver(`${base}/messages`, { ...message, parentId: pin.parentId, ...pin.sel });
-  const asFollowup = () => h.deliver(`${base}/followups`, message);
+  const asFollowup = () => h.deliver(`${base}/followups`, { ...message, replyId: pin.parentId });
   try {
     if (!pin.convId) {
       const res = await h.deliver('/api/conversations', { ...pin.sel, projectId: pin.projectId || undefined, message });
       adoptChat(pin.chat, `c:${res.conversation.id}`);
     } else if (pin.kind === 'steer') {
-      await h.api(`${base}/steer`, { method: 'POST', body: { ...message, idemKey: newId(), ...pin.sel } });
+      await h.api(`${base}/steer`, { method: 'POST', body: { ...message, replyId: pin.parentId, idemKey: newId(), ...pin.sel } });
     } else if (pin.live) {
-      await asFollowup().catch((err) => { if (err.status !== 409) throw err; return asNext(); });
+      await asFollowup();
     } else {
-      await asNext().catch((err) => { if (err.status !== 409 || pin.kind === 'edit') throw err; return asFollowup(); });
+      await asNext();
     }
     if (pin.kind !== 'edit') h.dropDraft(pin.chat, original);
     h.toast('已译好并发到原来的对话');
@@ -275,7 +275,14 @@ export async function translated(text, override = {}) {
   try {
     const sent = await prepare(text, kind);
     if (!sent) return null;
-    if (h.chatKey() === pin.chat) return checked(sent, text, kind);
+    if (h.chatKey() === pin.chat) {
+      const now = h.pin();
+      if (kind !== 'edit' && (pin.live !== now.live || pin.parentId !== now.parentId)) {
+        h.toast('翻译期间回复已变更，原文已保留，请确认后再发送');
+        return null;
+      }
+      return checked(sent, text, kind);
+    }
     // Still this chat's job until it is through, so coming back cannot send it a second time.
     Object.assign(jobs.get(pin.chat), { state: 'sending' });
     h.onChange();

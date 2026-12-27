@@ -1,7 +1,7 @@
 // HTTP and WebSocket routes of browser takeover (/api/takeover*). One WebSocket carries the
 // pictures down and the owner's taps up, so a tap costs one round trip and no new connection.
 import { checkHost, checkOrigin } from './auth.js';
-import { PING, STREAM_HEADERS } from './events.js';
+import { snapshotStream } from './events.js';
 import { COOKIE, HttpError, readCookie, sendJson } from './http.js';
 import { FrameParser, acceptUpgrade, encodeFrame, rejectUpgrade } from './ws.js';
 
@@ -11,17 +11,12 @@ const IN_FLIGHT = 2;
 const WS_PATH = /^\/api\/takeover\/([0-9a-f-]{36})\/ws$/;
 
 export function createTakeoverRoutes({ cfg, sessions, hub }) {
+  const subscribe = snapshotStream(hub, () => ({ items: hub.list() }));
   function api(req, res, url, method) {
     const path = url.pathname;
     if (path === '/api/takeover' && method === 'GET') return sendJson(res, 200, { items: hub.list() });
     if (path === '/api/takeover/events' && method === 'GET') {
-      res.writeHead(200, STREAM_HEADERS);
-      const send = () => { if (!res.writableEnded) res.write(`data: ${JSON.stringify({ items: hub.list() })}\n\n`); };
-      send();
-      hub.on('change', send);
-      const ping = setInterval(() => { if (!res.writableEnded) res.write(PING); }, 15000);
-      res.on('close', () => { clearInterval(ping); hub.off('change', send); });
-      return undefined;
+      return subscribe(res);
     }
     const m = path.match(/^\/api\/takeover\/([0-9a-f-]{36})\/(done|cancel)$/);
     if (m && method === 'POST') {

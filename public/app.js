@@ -18,6 +18,7 @@ import {
 import { isFoldedRun } from './sidebar-scheduled.js';
 import { isDataImage, mdImage, projectSource, remoteImageUrl } from './reader.js';
 import { initTeam, onTeamEvent, openTeam } from './team-panel.js';
+import { openVisitInvites } from './visit-invites.js';
 import { highlight } from './highlight.js';
 import {
   closeTerminal, initTerminal, openTerminal, refreshTerminalClaude, setTerminalRoot, showClaudeCommand,
@@ -41,8 +42,8 @@ import { createOutbox } from './outbox.js';
 import { attachmentBlock, createAttachments, isAttachmentBlock } from './attachments.js';
 import { initDownloads } from './download.js';
 import { initQuote, quoteLines } from './quote.js';
-import { closeSide, initSide, askSide, openSide, syncSide } from './side.js';
-import { Drafts, joinTexts, serializeReady } from './drafts.js';
+import { adoptSide, closeSide, initSide, askSide, openSide, syncSide } from './side.js';
+import { Drafts, draftAutosave, joinTexts, serializeReady } from './drafts.js';
 import { createDraftTabs } from './draft-tabs.js';
 import { adoptChat, initTranslate, openTranslateSettings, resetChat, syncTranslate, translateSummary, translated, translating, wantsTranslation } from './translate.js';
 import { ownText } from './translate-view.js';
@@ -248,6 +249,7 @@ function setTheme(t) {
 /* ================= views ================= */
 
 function showLogin() {
+  deliver.pause();
   if (state.admin) { location.reload(); return; }
   draftTabs.forget();
   conversationReads.cancel();
@@ -266,6 +268,7 @@ function showLogin() {
 }
 
 async function showApp() {
+  const visitPickup = new URLSearchParams(location.search).get('visits') === '1';
   ui.boot.hidden = true;
   lowerLogin(ui.loginView);
   ui.loginView.hidden = true;
@@ -287,6 +290,7 @@ async function showApp() {
   else startDraft();
   finishSends();
   resumeFileEdit();
+  if (visitPickup && !state.admin) openVisitInvites({ api, toast, confirmDialog, setChatUrl });
 }
 
 /* ================= models (delegated to model-picker.js) ================= */
@@ -945,9 +949,17 @@ function setComposer(text) {
 /* ---------- one composer per chat ---------- */
 
 /** The draft slot of a chat, or of the new-chat page of a project (or of no project). */
-const draftKey = (conv) => (conv?.id ? `c:${conv.id}` : `new:${(conv ? conv.projectId : state.draftProject) || ''}`);
+const draftKey = (conv) => (conv?.id ? `c:${conv.id}` : conv?.pendingKey || `new:${(conv ? conv.projectId : state.draftProject) || ''}`);
 const composerKey = () => draftKey(state.conv);
 let composerLoaded = false; // until the first chat is shown, the empty composer is no one's draft
+
+function moveComposer(from, to) {
+  if (!from || from === to) return;
+  drafts.move(from, to);
+  adoptSide(from, to);
+  adoptChat(from, to);
+  adoptVoice(from, to);
+}
 
 /** Keeps what is in the composer under `key` (the shown chat by default) before switching away. */
 function saveComposer(key = composerKey()) {
@@ -1289,7 +1301,7 @@ function assistantChildren(msg) {
     } else if (part.type === 'file' && part.attachment) {
       list.push(shownFile(part));
     } else if (part.type === 'followup') {
-      list.push(followupView(part, { rt: runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime()), attachmentView }));
+      list.push(followupView(part, { msg, rt: runtimeInfo(runtimeIdOf(msg.requested)) || runtimeInfo(currentRuntime()), attachmentView }));
     }
   });
   flushTools(live);
@@ -1531,13 +1543,22 @@ function selBody() {
 }
 
 async function ensureConversation() {
-  if (state.conv) return state.conv.id;
+  if (state.conv) return state.conv;
+  const page = conversationReads.begin();
+  const from = composerKey();
   const { conversation } = await api('/api/conversations', {
     method: 'POST', body: { ...selBody(), projectId: state.draftProject || undefined },
   });
-  state.conv = { ...conversation, messages: [], leafId: null, run: null };
-  setChatUrl(`#${conversation.id}`);
-  return conversation.id;
+  const created = { ...conversation, messages: [], leafId: null, run: null };
+  if (page.current() && !state.conv && composerKey() === from) {
+    saveComposer();
+    moveComposer(from, draftKey(created));
+    state.conv = created;
+    setChatUrl(`#${created.id}`);
+    render();
+  }
+  refreshList();
+  return created;
 }
 
 function afterStart(res) {
@@ -1617,6 +1638,13 @@ async function send(extra = {}) {
   }
   const conv = state.conv;
   const keep = fromComposer ? { draft: keptDraft(conv, saved) } : {};
+  if (draft && fromComposer) {
+    // Typing can continue before the server has assigned a conversation id.
+    conv.pendingKey = keep.draft.pendingKey = 'pending:' + localId();
+    adoptSide(fromKey, conv.pendingKey);
+    adoptChat(fromKey, conv.pendingKey);
+    adoptVoice(fromKey, conv.pendingKey);
+  }
   const path = visiblePath();
   const parentId = path.length ? path[path.length - 1].id : null;
   const temp = {
@@ -1629,7 +1657,7 @@ async function send(extra = {}) {
   if (fromComposer) {
     ui.input.value = '';
     state.attachments = [];
-    drafts.delete(draftKey(conv));
+    drafts.delete(fromKey);
     renderAttachments();
     autosize();
   }
@@ -1640,9 +1668,10 @@ async function send(extra = {}) {
     let res;
     if (draft) {
       res = await deliver('/api/conversations', { ...selBody(), projectId: conv.projectId || undefined, message: { text: payload, translation, attachments }, enqueue: true, ...bodyExtra }, keep);
+      if (state.conv === conv) saveComposer();
+      moveComposer(conv.pendingKey || fromKey, `c:${res.conversation.id}`);
       Object.assign(conv, res.conversation, { pending: false });
-      adoptChat(fromKey, `c:${conv.id}`);
-      adoptVoice(fromKey, `c:${conv.id}`);
+      delete conv.pendingKey;
       if (state.conv === conv) setChatUrl(`#${conv.id}`);
     } else {
       res = await deliver(`/api/conversations/${conv.id}/messages`, { text: payload, translation, parentId, attachments, enqueue: true, ...selBody(), ...bodyExtra }, keep);
@@ -1658,7 +1687,20 @@ async function send(extra = {}) {
   } catch (err) {
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.leafId = prevLeaf;
-    if (state.conv !== conv) { if (fromComposer) { stashDraft(conv, saved.text, saved.attachments); toast(`发送失败：${err.message}。内容已放回原对话的输入框`); } return; }
+    const reopened = state.conv !== conv && fromKey === composerKey();
+    if (reopened) saveComposer();
+    if (conv.pendingKey) {
+      moveComposer(conv.pendingKey, fromKey);
+      delete conv.pendingKey;
+    }
+    if (state.conv !== conv) {
+      if (fromComposer) {
+        stashDraft(conv, saved.text, saved.attachments);
+        if (reopened) loadComposer();
+        toast(`发送失败：${err.message}。内容已放回原对话的输入框`);
+      }
+      return;
+    }
     if (draft) state.conv = null;
     const restored = fromComposer ? restoreComposer(saved.text, saved.attachments) : false;
     render();
@@ -1681,15 +1723,18 @@ const keptDraft = (conv, saved) => ({ key: draftKey(conv), text: saved.text, fil
 /** Messages an earlier page was still sending when it was reloaded or closed. */
 function finishSends() {
   return deliver.resume({
-    sent(path, res) {
+    arrived(draft, id) { moveComposer(draft.pendingKey, `c:${id}`); },
+    sent(path, res, draft) {
       refreshList();
       const id = res.conversation?.id || path.split('/')[3];
+      moveComposer(draft.pendingKey, `c:${id}`);
       if (state.conv?.id === id) reloadCurrent();
-      else if (res.conversation && !state.conv && !ui.input.value.trim()) openConversation(id);
+      else if (res.conversation && !state.conv && !ui.input.value.trim() && !state.attachments.length) openConversation(id);
       toast('刚才没发完的消息已经发出');
     },
     back(draft, why) {
       saveComposer();
+      moveComposer(draft.pendingKey, draft.key);
       drafts.giveBack(draft.key, draft.text, draft.files.map((f) => ({ ...f, key: `back-${f.id}`, status: 'ready', url: f.image ? `/api/uploads/${encodeURIComponent(f.id)}` : null })));
       if (draft.key === composerKey()) loadComposer();
       toast(why ? `有一条消息没有发出：${why}。内容已放回输入框` : '有一条之前没发出的消息，内容已放回输入框');
@@ -1716,7 +1761,7 @@ async function sendFollowup(text, ready, translation) {
   state.sending = true;
   updateChrome();
   try {
-    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { text, translation, attachments: ready.map((a) => a.id) }, { draft: keptDraft(conv, saved) });
+    const { followup } = await deliver(`/api/conversations/${conv.id}/followups`, { replyId: msgId, text, translation, attachments: ready.map((a) => a.id) }, { draft: keptDraft(conv, saved) });
     for (const a of saved.attachments) if (a.url) URL.revokeObjectURL(a.url);
     // The stream usually reports it too; whichever comes first shows it.
     const m = conv.messages.find((x) => x.id === msgId);
@@ -1731,11 +1776,11 @@ async function sendFollowup(text, ready, translation) {
     if (state.conv?.id !== conv.id) { stashDraft(conv, saved.text, saved.attachments); toast('补充没有送达，内容已放回原对话的输入框'); return; }
     if (m && state.conv === conv) scheduleMessageRender(m);
     const restored = restoreComposer(saved.text, saved.attachments);
-    if (err.status === 409 && err.message === '这条回复已经结束，请直接发送') {
+    if (err.status === 409 && (err.data?.replyChanged || err.message === '这条回复已经结束，请直接发送')) {
       // A definite rejection, not a transport failure: show the chat as it is now.
       await reloadCurrent();
       if (state.conv?.id === conv.id) {
-        const reason = isLive() ? '这条回复的输入已关闭，补充未送达。请等当前回复结束后发送。' : '上一条回复已结束，现在可以直接发送。';
+        const reason = err.data?.replyChanged ? '回复已切换，未发出。' : isLive() ? '这条回复的输入已关闭，补充未送达。请等当前回复结束后发送。' : '上一条回复已结束，现在可以直接发送。';
         setError(ui.composerError, reason + (restored ? '内容已放回输入框。' : ''));
       }
       return;
@@ -1889,13 +1934,8 @@ initLogin({ api, onSignedIn: showApp });
 
 ui.composer.addEventListener('submit', (e) => { e.preventDefault(); send(); });
 ui.composer.addEventListener('click', (e) => { if (e.target === ui.composer) ui.input.focus(); });
-let draftTimer = null;
-ui.input.addEventListener('input', () => {
-  autosize();
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => saveComposer(), 400);
-});
-window.addEventListener('pagehide', () => { if (authed) saveComposer(); });
+ui.input.addEventListener('input', () => autosize());
+draftAutosave(ui.input, () => { if (authed) saveComposer(); });
 ui.input.addEventListener('keydown', (e) => {
   if (handleMentionKey(e)) return;
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse.matches) return;
@@ -2034,6 +2074,7 @@ initTerminal({ api, toast, claudeCommands, loadCommandIndex,
     return command ? loadToolDetail(command.messageId, id) : Promise.resolve();
   }, closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeSide({ focus: false }); } });
 initSidebar({
+  setChatUrl,
   state, api, toast, showBanner, updateChrome, store, openMenu, askName, confirmDialog, newChat, openFiles, newProject,
   openConversation, convMenu, render, openProjectSettings, openGitPanel, openTasks, openTeam, closeDrawer: () => { if (narrow.matches) setDrawer(false); },
 });
@@ -2042,9 +2083,9 @@ initSide({
   conv: () => state.conv,
   supported: () => can('btw'),
   serviceName: () => runtimeDisplayName(runtimeInfo(currentRuntime())),
-  ensureConv: async () => { await ensureConversation(); refreshList(); return state.conv; },
+  ensureConv: ensureConversation, chatKey: composerKey,
   onPromoted: async (newId) => { await refreshList(); await openConversation(newId); },
-  blockedReason: () => '',
+  blockedReason: () => state.conv?.pending ? '正在创建对话，请稍后提问' : '',
   closeOthers: () => { closeBrowser({ focus: false }); closeFiles({ focus: false }); closeTerminal({ focus: false }); },
 });
 const PANELS = { files: openFiles, terminal: openTerminal, browser: openBrowser, side: openSide };
@@ -2238,7 +2279,7 @@ ui.messages.addEventListener('click', (e) => {
   else if (action === 'del-msg') chatActions.deleteMessage(id);
   else if (action === 'branch') switchBranch(id, Number(btn.dataset.dir));
   else if (action === 'open-browser') openBrowser();
-  else if (action === 'steer-now') steerCtrl.steerNow({ includeComposer: false });
+  else if (action === 'steer-now') steerCtrl.steerNow({ replyId: btn.dataset.replyId });
   else if (action === 'withdraw-followup') steerCtrl.withdrawFollowup(id);
   else if (action === 'refill' || action === 'refill-followup') steerCtrl.refillFollowup(id, btn.dataset.text || '');
 });

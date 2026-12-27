@@ -119,6 +119,12 @@ p.jt-hint { margin: 6px 0; }
 .jt-mounted iframe { flex: 1; min-height: 0; width: 100%; border: none; }
 .jt-entry input, .jt-admin-form input:not([type="checkbox"]), .jt-deadline input { width: 100%; min-width: 0; min-height: 44px; border: 1px solid var(--border-strong); padding: 8px; background: var(--bg); border-radius: 10px; font-size: 16px; color: var(--text); }
 .jt-entry input { margin: 4px 0 14px; }
+.visit-grant { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.visit-grant .jt-about-head { margin-bottom: 0; }
+.visit-grant .jt-link { margin-top: 6px; }
+.visit-grant .jt-link-row { flex-wrap: wrap; }
+.visit-grant .jt-link-row .btn { white-space: nowrap; }
+.visit-invites .jt-sheet { overflow-wrap: anywhere; }
 .jt-join .field-label { display: grid; gap: 6px; margin-top: 16px; }
 .jt-summary { overflow-wrap: anywhere; background: var(--surface-2); border-radius: 12px; margin-top: 14px; padding: 14px; }
 .jt-summary .jt-text { margin-top: 5px; }
