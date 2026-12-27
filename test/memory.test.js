@@ -45,6 +45,35 @@ test('secret redaction masks API keys, bearer tokens and private keys before dis
   assert.ok(digest.questions.length >= 1);
 });
 
+test('distillation distinguishes 要不要再 from a request to stop, even in the same message', () => {
+  const questions = ['要不要再更换颜色方案？', '你看，要不要再调亮一点?', '要 不要再换个字体'];
+  const preferences = ['不要再更换颜色方案。', '要不要再改？我喜欢浅色。', '图标还要，不要再动背景，可以吗？'];
+  const { preferences: cues, questions: highlights } = analyzeConversations([{
+    id: 'design', updatedAt: new Date().toISOString(),
+    messages: [...questions, ...preferences].map(text => ({ role: 'user', text })),
+  }]);
+  assert.deepEqual(cues.map(p => p.text), preferences);
+  assert.deepEqual(highlights.slice(0, questions.length).map(q => q.text), questions);
+});
+
+test('distillation counts distinct questions before limiting highlights and still counts later turns', () => {
+  const updatedAt = new Date().toISOString();
+  const chat = (id, texts) => ({ id, updatedAt, messages: texts.map(text => ({ role: 'user', text })) });
+  const digest = analyzeConversations([
+    chat('first', Array(18).fill('如何选择一种配色？')),
+    chat('second', ['如何调整字体大小？', ...Array.from({ length: 20 }, (_, i) => `方案 ${i} 可行吗？`)]),
+    chat('third', Array.from({ length: 11 }, (_, i) => `请记住规则 ${i}。`)),
+    chat('fourth', ['怎么换个图标？']),
+  ]);
+  assert.equal(digest.totalUserTurns, 51);
+  assert.equal(digest.providers.claude, 4);
+  assert.equal(digest.questions.length, 14);
+  assert.deepEqual(digest.questions.slice(0, 2).map(q => q.convId), ['first', 'second']);
+  assert.equal(digest.questions[1].text, '如何调整字体大小？');
+  assert.equal(digest.preferences.length, 10);
+  assert.equal(digest.preferences[0].convId, 'third');
+});
+
 test('owner memory API supports CRUD, optimistic locking (409), supersession, distillation, and handoff brief', async () => {
   // Seed a real conversation so manual distillation scans actual host chats.
   const conv = await ctx.app.store.create({ provider: 'codex', model: 'gpt-5' });
