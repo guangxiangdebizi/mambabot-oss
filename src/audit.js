@@ -6,6 +6,23 @@ import { ensurePrivateDir, writeAtomic } from './fsutil.js';
 
 const MAX_ITEMS = 1000;
 
+// Mask values, not the entire operation. A long quoted value can extend past the
+// display limit, so filter before clipping (also for summaries saved by older versions).
+const FIELD = /(?:\b(?:pass(?:word|wd)?|(?:access|refresh|id)?[_-]?token|(?:client[_-]?)?secret|api[_-]?key|session[_-]?id|authorization|cookie)|密码|口令|密钥|验证码|授权码|令牌|邀请码)/;
+const VALUE = /"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|(?:bearer|basic)\s+[^\s,;]+|[^\s,;&，；}]+/;
+const ASSIGNMENT = new RegExp(String.raw`(${FIELD.source}["']?\s*[:：=]\s*|--${FIELD.source}\s+)(?:${VALUE.source})`, 'gi');
+
+function auditSummary(text) {
+  return String(text || '')
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '••••')
+    .replace(/\b(?:set-cookie|cookie)\s*[:=][^\r\n]*/gi, '[Cookie 已隐藏]')
+    .replace(ASSIGNMENT, '$1••••')
+    .replace(/(\bbearer\s+|远程注销设备会话\s+)\S+/gi, '$1••••')
+    .replace(/(\b[\w+.-]{1,24}:\/\/)[^/\s@]+@/gi, '$1••••@')
+    .replace(/(\bhttps?:\/\/[^\s?#]+)[?#]\S+/gi, '$1…')
+    .replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 260).toWellFormed();
+}
+
 export class AuditLog {
   constructor(dataDir) {
     this.dir = dataDir;
@@ -23,6 +40,7 @@ export class AuditLog {
       try { rows.push(JSON.parse(line)); } catch { /* skip */ }
     }
     this.items = rows.slice(-MAX_ITEMS);
+    for (const row of this.items) if (row?.summary) row.summary = auditSummary(row.summary);
   }
 
   async record({ action, actor = 'owner', convId = null, projectId = null, tool = null, decision = null, summary = '', ip = null } = {}) {
@@ -34,7 +52,7 @@ export class AuditLog {
       ...(projectId ? { projectId } : {}),
       ...(tool ? { tool: String(tool).slice(0, 64) } : {}),
       ...(decision ? { decision: String(decision).slice(0, 32) } : {}),
-      summary: String(summary || '').replace(/\s+/g, ' ').trim().slice(0, 260),
+      summary: auditSummary(summary),
       ...(ip ? { ip: String(ip).slice(0, 64) } : {}),
     };
     this.items.push(entry);
