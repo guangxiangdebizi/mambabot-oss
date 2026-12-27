@@ -477,9 +477,25 @@ export function installCodeCopyHandler(onError = null) {
  * @param opts.highlight (code, lang) => Node|null   syntax-highlighted code
  */
 export function renderMarkdown(src, doc = globalThis.document, opts = {}) {
+  return fragment(parseBlocks(src), doc, opts);
+}
+
+// A new line can turn earlier text into a table or close a fence. Parse as usual, then
+// keep only identical leading blocks (each has one top-level node). Images use a
+// per-render cache shared across blocks, so render those parts together as before.
+export function renderMarkdownTail(src, doc, opts, previous = []) {
+  const blocks = parseBlocks(src);
+  const plain = blocks.length === 1 && blocks[0].type === 'paragraph';
+  const keys = plain || String(src ?? '').includes('![') ? [] : blocks.map((b) => JSON.stringify(b));
+  let keep = 0;
+  while (keep < keys.length && keys[keep] === previous[keep]) keep++;
+  return { keep, keys, tail: fragment(blocks.slice(keep), doc, opts) };
+}
+
+function fragment(blocks, doc, opts) {
   const frag = doc.createDocumentFragment();
   const rich = { math: [], diagrams: [] };
-  renderBlocks(doc, frag, parseBlocks(src), { ...opts, rich });
+  renderBlocks(doc, frag, blocks, { ...opts, rich });
   if (rich.math.length || rich.diagrams.length) enhance(rich);
   return frag;
 }
