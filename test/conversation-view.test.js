@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { conversationWindow, messageView } from '../src/conversation-view.js';
-import { LatestRequest, mergeWindow } from '../public/conversation-load.js';
+import { LatestRequest, mergeWindow, messageIndex } from '../public/conversation-load.js';
 import { login, makeDirs, request, startApp } from './helpers.js';
 
 function fixture(count = 85) {
@@ -66,6 +66,31 @@ test('branch and cursor validation; merging pages retains already downloaded bod
   assert.equal(forkPage.messages.find((m) => m.id === fork.id).deferred, undefined);
   assert.equal(forkPage.messages.find((m) => m.id === conv.messages[13].id).deferred, true);
   assert.equal(conv.leafId, conv.messages[84].id);
+});
+
+test('lookups reuse the message index while streaming and see replacements, appends and window changes', () => {
+  const first = { id: 'a', deferredText: true, parts: [] };
+  const messages = [first];
+  const index = messageIndex(messages);
+  assert.equal(index.get('a'), first);
+  assert.equal(index.get('missing'), undefined);
+  // Fetching the full text or refreshing a cleaned file replaces a message in its slot.
+  const full = { id: 'a', parts: [{ type: 'text', text: 'full' }] };
+  messages[0] = full;
+  assert.equal(messageIndex(messages).get('a'), full);
+  const reply = { id: 'b', parentId: 'a', parts: [] };
+  messages.push(reply);
+  const open = messageIndex(messages);
+  assert.equal(open.get('b'), reply);
+  reply.parts.push({ type: 'text', text: 'stream' });
+  assert.equal(messageIndex(messages), open);
+  assert.equal(open.get('b').parts[0].text, 'stream');
+  // Equal-length windows are independent, even with an ID in common.
+  const next = messageIndex([{ id: 'c' }, first]);
+  assert.equal(next.get('a'), first);
+  assert.equal(next.get('b'), undefined);
+  assert.equal(messageIndex(messages.filter(m => m !== reply)).get('b'), undefined);
+  assert.equal(messageIndex().get(null), undefined);
 });
 
 test('superseded requests cannot publish success, error or finally; cancelling a draft invalidates all', () => {

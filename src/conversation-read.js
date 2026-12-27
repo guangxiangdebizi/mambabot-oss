@@ -3,7 +3,7 @@
 // a token for that server (run-tools.js); the members of a shared project have a server of their
 // own (team-mcp.js) without this tool, because chats are never part of what is shared.
 import { withMarks } from './cleaned-files.js';
-import { pathTo } from './store.js';
+import { ancestors } from './store.js';
 
 export const CONVERSATION_TOOL = 'read_conversation';
 
@@ -47,7 +47,6 @@ export function linkNote(text, get) {
 }
 
 const titleOf = (conv) => conv.title || '新对话';
-const sizeOf = (value) => Buffer.byteLength(JSON.stringify(value, null, 2));
 
 /**
  * What was said in one message, as entries: a reply is split where the owner added something to it.
@@ -83,14 +82,35 @@ function entriesOf(message) {
 /** Where the longest end of `text` that takes at most `room` bytes of JSON starts. */
 function tailStart(text, room) {
   let at = text.length;
-  for (let left = room; at > 0;) {
-    const pair = at > 1 && /[\uDC00-\uDFFF]/.test(text[at - 1]) && /[\uD800-\uDBFF]/.test(text[at - 2]);
-    const from = at - (pair ? 2 : 1);
-    left -= Buffer.byteLength(JSON.stringify(text.slice(from, at))) - 2;
-    if (left < 0) break;
-    at = from;
+  // Count JSON string bytes backwards without serializing a separate string per character.
+  while (at > 0 && room > 0) {
+    const c = text.charCodeAt(at - 1);
+    const pair = c >= 0xdc00 && c <= 0xdfff && text.charCodeAt(at - 2) >= 0xd800 && text.charCodeAt(at - 2) <= 0xdbff;
+    if (pair) room -= 4;
+    else if (c >= 0xd800 && c <= 0xdfff) room -= 6; // lone surrogate, escaped as \uXXXX
+    else if (c < 32) room -= [8, 9, 10, 12, 13].includes(c) ? 2 : 6;
+    else if (c === 34 || c === 92) room -= 2; // quote or backslash
+    else room -= c < 128 ? 1 : c < 2048 ? 2 : 3;
+    if (room < 0) break;
+    at -= pair ? 2 : 1;
   }
   return at;
+}
+
+// Work back from the cursor. Only expand messages that the page actually reaches.
+function* backwards(conv, cursor, cleaned) {
+  for (const message of ancestors(conv, cursor ? cursor[2] : conv.leafId)) {
+    const entries = entriesOf(withMarks(message, cleaned));
+    let end = entries.length;
+    if (cursor) {
+      const at = entries.findIndex((e) => e.key === cursor[1]);
+      if (at < 0) throw new Error('before 无效：这条消息已经变了，请不填重新从最新的开始');
+      end = Number(cursor[3]) ? at + 1 : at;
+      cursor = null;
+    }
+    while (end > 0) yield entries[--end];
+  }
+  if (cursor) throw new Error('before 无效：请用上一次返回的值，或不填从最新的开始');
 }
 
 /**
@@ -99,21 +119,16 @@ function tailStart(text, room) {
  */
 export function conversationPage(conv, before = null, room = PAGE_BYTES, cleaned = () => null) {
   const cursor = before ? /^(([\w-]+)\.\d+)(?::(\d+))?$/.exec(before) : null;
-  if (before && !(cursor && conv.messages.some((m) => m.id === cursor[2]))) throw new Error('before 无效：请用上一次返回的值，或不填从最新的开始');
+  if (before && !cursor) throw new Error('before 无效：请用上一次返回的值，或不填从最新的开始');
   // A cursor stays on the branch it was given for, even if another one is on show by now.
-  const entries = pathTo(conv, cursor ? cursor[2] : conv.leafId).flatMap((m) => entriesOf(withMarks(m, cleaned)));
-  let end = entries.length;
-  let cut = null;
-  if (cursor) {
-    const at = entries.findIndex((e) => e.key === cursor[1]);
-    if (at < 0) throw new Error('before 无效：这条消息已经变了，请不填重新从最新的开始');
-    cut = cursor[3] ? Number(cursor[3]) : null;
-    end = cut ? at + 1 : at;
-  }
+  let cut = Number(cursor?.[3]) || null;
+  // A UTF-16 code unit takes at least one JSON byte. Never encode a whole long reply just
+  // to find out that it cannot fit on this page, especially when paging through it again.
+  const sizeOf = (value) => value.text.length > room ? Infinity : Buffer.byteLength(JSON.stringify(value, null, 2));
   const messages = [];
   let left = room;
-  while (end > 0) {
-    const { key, ...entry } = entries[end - 1];
+  let firstKey = null;
+  for (const { key, ...entry } of backwards(conv, cursor, cleaned)) {
     const whole = entry.text;
     const to = cut || whole.length;
     // What belongs to an entry's end was given with its end.
@@ -122,7 +137,7 @@ export function conversationPage(conv, before = null, room = PAGE_BYTES, cleaned
     const size = sizeOf(view);
     if (size > left) {
       // Cut into an entry only to fill a page that is mostly empty: most are then read in one piece.
-      if (left < room / 2) break;
+      if (left < room / 2) return { messages, before: firstKey };
       const part = { from: whole.length, to, of: whole.length };
       const from = tailStart(view.text, left - sizeOf({ ...view, text: '', part }));
       if (from < to) {
@@ -130,14 +145,14 @@ export function conversationPage(conv, before = null, room = PAGE_BYTES, cleaned
         return { messages, before: `${key}:${from}` };
       }
       // Only what goes with the text (a long error, many file names) is too long for a page.
-      if (messages.length) break;
+      if (messages.length) return { messages, before: firstKey };
     }
     messages.unshift(view);
     left -= size;
-    end -= 1;
+    firstKey = key;
     cut = null;
   }
-  return { messages, before: end > 0 ? entries[end].key : null };
+  return { messages, before: null };
 }
 
 /** @param ctx  { get(id), projectName(id), serviceName(conv), isRunning(id), cleaned(uploadId) } */
@@ -146,7 +161,7 @@ export function conversationToolCall({ get, projectName, serviceName, isRunning,
   if (!id) throw new Error('请给出对话链接，或链接里 # 后面的 id');
   const conv = get(id);
   if (!conv) throw new Error('没有这个对话：可能已被删除，或者链接不是这个 MambaBot 的');
-  const leaf = conv.messages.find((m) => m.id === conv.leafId);
+  const leaf = conv.messages.findLast((m) => m.id === conv.leafId);
   const { messages, before } = conversationPage(conv, args.before ? String(args.before) : null, PAGE_BYTES, cleaned);
   return {
     note: REFERENCE,

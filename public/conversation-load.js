@@ -15,9 +15,24 @@ export class LatestRequest {
   }
 }
 
+// A text delta changes a part, not the tree. New windows and rollbacks replace the array;
+// new turns append to it. Full-text and file refreshes can replace an object in the same
+// slot with the same id, so keep positions rather than the old message bodies.
+const indexes = new WeakMap();
+const empty = [];
+export function messageIndex(messages = empty) {
+  const cached = indexes.get(messages);
+  if (cached?.length === messages.length) return cached;
+  const positions = new Map();
+  for (let i = 0; i < messages.length; i++) positions.set(messages[i].id, i);
+  const index = { length: messages.length, get: (id) => messages[positions.get(id)] };
+  indexes.set(messages, index);
+  return index;
+}
+
 export function mergeWindow(previous, next) {
-  const old = new Map(previous.messages.map((m) => [m.id, m]));
-  return { ...next, messages: next.messages.map((m) => m.deferred && old.has(m.id) ? old.get(m.id) : m) };
+  const old = messageIndex(previous.messages);
+  return { ...next, messages: next.messages.map((m) => m.deferred ? old.get(m.id) ?? m : m) };
 }
 
 /** Stands in for a chat that could not be read: still that chat, with nothing to show but why. */

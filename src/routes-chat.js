@@ -590,13 +590,18 @@ export function createChatRoutes({
 
   async function handleConversation(req, res, url, method, conv, action, sub) {
     if (!action && method === 'GET') {
-      const mOpts = meterOf ? meterOf(conv, null, true) : null;
-      let view = { messages: conv.messages, leafId: conv.leafId, tips: conv.tips || {}, ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) };
+      let view;
       if (url.searchParams.get('view') === 'window') {
-        try { view = conversationWindow(conv, url.searchParams, mOpts); }
+        // The window computes its own meter for the requested leaf. Its placeholders
+        // only carry tree metadata, never files that need a cleanup mark.
+        const opts = meterOf ? meterOf(conv, null, true) : null;
+        try { view = conversationWindow(conv, url.searchParams, opts); }
         catch (err) { throw new HttpError(400, err.message); }
+        view.messages = view.messages.map((m) => m.deferred ? m : shown(m));
+      } else {
+        view = { messages: conv.messages.map(shown), leafId: conv.leafId, tips: conv.tips || {},
+          ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) };
       }
-      view.messages = view.messages.map(shown);
       view.waitingSend = null;
       view.autoCompactions = compactionHistory(conv);
       if (conv.pendingSend) {
