@@ -8,7 +8,7 @@ import { sweepTemp, writeJsonAtomic } from '../src/fsutil.js';
 import { yieldMemory } from '../src/proc.js';
 import { exitNotice, logStamp, parseLastExit, stampedLog, watchDisk, watchHealth } from '../src/service-health.js';
 import { Snapshots } from '../src/snapshots.js';
-import { client, makeDirs, startApp } from './helpers.js';
+import { client, makeDirs, startApp, until } from './helpers.js';
 
 const quiet = { info() {}, warn() {}, error() {} };
 const inbox = () => { const items = []; return { items, dispatch: async (x) => { items.push(x); } }; };
@@ -184,6 +184,8 @@ test('damaged state files do not keep the service down: back from the snapshot, 
   try {
     const { api, cookie } = await client(ctx);
     await api('POST', '/api/todos', { text: 'kept' });
+    // The initial probe saves asynchronously. Let it finish before damaging that file.
+    await until(async () => (await readdir(dirs.dataDir)).includes('models.json'), 'initial model cache');
     await ctx.app.close();
     const at = (...p) => join(dirs.dataDir, ...p);
     const snapshot = join(`${dirs.dataDir}-snapshots`, '2026-12-24');

@@ -66,6 +66,7 @@ test('engines without such a setting say why, and a failed question is asked aga
 
 test('Claude Code gets the limit with every reply; the ring shows its answer; compaction stays separate', async () => {
   await withApp({}, async ({ ctx, api, say, set }) => {
+    await ctx.app.catalog.probing;
     const limits = (await api('GET', '/api/cli/context-limits?runtime=claude&model=default')).json;
     assert.deepEqual(limits.stops, [{ tokens: 200000, usable: 200000 }, { tokens: 1000000, usable: 1000000, default: true }]);
     assert.equal((await api('GET', '/api/cli/context-limits?runtime=claude&model=claude-haiku-4-5-20251001')).json.stops.length, 1);

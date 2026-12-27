@@ -29,6 +29,7 @@ before(async () => { dirs = await makeDirs(); ctx = await startApp(dirs); c = aw
 after(async () => { await ctx.app.close(); await dirs.cleanup(); });
 
 test('a chat on 默认 stays there after a message, a new answer and an edit, whatever new chats start with', async () => {
+  await ctx.app.catalog.probing;
   const { runtimes } = await c.api('GET', '/api/models');
   const model = runtimes[0].models.find((m) => m.efforts.includes('high')).value;
   await c.api('PUT', '/api/prefs', { model, effort: 'high' });
