@@ -313,3 +313,31 @@ test('a text that cannot be read may name anything: nothing is called unused the
     assert.deepEqual([o.unread, o.unused.files, o.waiting.files], [1, 0, 1]);
   } finally { rmSync(secret, { force: true }); }
 });
+
+test('showing an old snapshot again protects it from both age filters and stale previews', async () => {
+  const { snapshotReplyImages } = await import('../src/media.js');
+  const source = join(dirs.claudeCwd, 'old.png');
+  writeFileSync(source, 'one');
+  const item = await file('old.png', { from: { path: source }, text: 'one' });
+  const { id } = await chat('repeat', { media: { 'old.png': view(item) } });
+  const preview = days => c.api('POST', store('/preview'), { kind: 'old', days, chats: [id] });
+  const all = await preview(0);
+  assert.equal(all.files, 1);
+  const conv = ctx.app.store.get(id);
+  const msg = { id: crypto.randomUUID(), role: 'assistant', parentId: conv.leafId, status: 'done',
+    createdAt: new Date().toISOString(), parts: [{ type: 'text', text: '![again](old.png)' }] };
+  conv.messages.push(msg);
+  conv.leafId = msg.id;
+  await snapshotReplyImages({ conv, msg, cwd: dirs.claudeCwd }, {
+    hostFiles: { file: async () => ({ real: source, size: 3 }) }, uploads: ctx.app.uploads, runs: { emit() {} },
+  });
+  await ctx.app.store.saveNow(conv);
+  assert.equal(msg.media['old.png'].id, item.id);
+  assert.equal((await preview(30)).files, 0);
+  assert.equal((await c.api('POST', store('/clean'), { token: all.token })).files, 0);
+  assert.ok(existsSync(item.path));
+  await ctx.app.close();
+  await open();
+  assert.equal((await preview(30)).files, 0, 'the protection survives a restart');
+  assert.equal((await preview(0)).files, 1, 'a fresh explicit preview still sees the file');
+});

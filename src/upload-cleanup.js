@@ -104,7 +104,7 @@ export class UploadCleanup {
   /** Nothing mentions these: { ready, waiting } for a message that may still be written. */
   #unused() {
     const loose = [...this.uploads.list(), ...this.report.strays.filter((s) => !this.uploads.items.has(s.id))].filter((u) => !this.report.refs.has(u.id));
-    const old = (u) => this.now() - Date.parse(u.createdAt) > WAITING_DAYS * DAY;
+    const old = (u) => this.now() - Date.parse(u.lastShownAt || u.createdAt) > WAITING_DAYS * DAY;
     return { ready: this.report.unread ? [] : loose.filter(old), waiting: this.report.unread ? loose : loose.filter((u) => !old(u)) };
   }
 
@@ -122,7 +122,7 @@ export class UploadCleanup {
     return [...chats.values()].map((c) => ({ ...c, title: this.#titleOf(c.id), archived: Boolean(this.store.items.get(c.id)?.archived) })).sort((a, b) => b.bytes - a.bytes);
   }
 
-  #olderThan(days) { return this.uploads.list().filter((u) => this.now() - Date.parse(u.createdAt) >= days * DAY); }
+  #olderThan(days) { return this.uploads.list().filter((u) => this.now() - Date.parse(u.lastShownAt || u.createdAt) >= days * DAY); }
 
   /** The total alone, which takes no looking. */
   brief() { return sum(this.uploads.list()); }
@@ -211,7 +211,7 @@ export class UploadCleanup {
     await this.#fresh();
     const { items, kept } = this.#pick(what);
     const token = randomUUID();
-    this.previews.set(token, { what, ids: new Set(items.map((u) => u.id)) });
+    this.previews.set(token, { what, ids: new Map(items.map((u) => [u.id, u.lastShownAt])) });
     while (this.previews.size > PREVIEWS) this.previews.delete(this.previews.keys().next().value);
     const chats = what.kind === 'old' ? this.#byChat(items) : [];
     return {
@@ -240,7 +240,8 @@ export class UploadCleanup {
         const began = since;
         since = this.now();
         for (const id of this.#mentionedSince(began, preview.ids)) said.add(id);
-        return this.#pick(preview.what).items.filter((u) => preview.ids.has(u.id) && !said.has(u.id));
+        return this.#pick(preview.what).items.filter((u) =>
+          preview.ids.has(u.id) && preview.ids.get(u.id) === u.lastShownAt && !said.has(u.id));
       };
       let items = pick();
       this.previews.delete(token);

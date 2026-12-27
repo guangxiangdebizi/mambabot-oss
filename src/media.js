@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { open } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { HostFiles } from './hostfiles.js';
 import { IMAGE_TYPES } from './preview.js';
@@ -33,12 +34,13 @@ export class MediaMcp {
   /**
    * @param show (runId, file) => Promise<boolean>  adds the copied upload to that run's reply;
    *   false when the run is gone
+   * @param conversationOf  (runId) => the owning chat, for reuse of identical local snapshots
    * @param fetchRemote (runId, path) => Promise<{ path, size, cleanup } | null>  for a run on
    *   another computer, its file copied here (remote-show-file.js); null for a run on this server
    */
-  constructor({ cfg, uploads, show, cwdOf = null, hostFiles = new HostFiles(cfg), fetchRemote = null }) {
+  constructor({ cfg, uploads, show, cwdOf = null, conversationOf = null, hostFiles = new HostFiles(cfg), fetchRemote = null }) {
     // Credentials never leave the host through this tool, even if a page or file asks for it.
-    Object.assign(this, { cfg, uploads, show, cwdOf, hostFiles, fetchRemote });
+    Object.assign(this, { cfg, uploads, show, cwdOf, conversationOf, hostFiles, fetchRemote });
     this.tokens = new Map();
     this.counts = new Map();
   }
@@ -88,7 +90,9 @@ export class MediaMcp {
     try {
       if (!size) throw new Error('文件是空的');
       if (size > MAX_UPLOAD) throw new Error(`文件超过 ${MAX_UPLOAD / 1024 / 1024} MB 上限`);
-      item = await this.uploads.importFile(path, { from });
+      const conv = !from && this.conversationOf?.(runId);
+      item = conv ? await saveLocal(path, size, previousFiles(conv, this.uploads), this.uploads)
+        : await this.uploads.importFile(path, { from });
     } finally {
       await cleanup?.();
     }
@@ -127,10 +131,57 @@ export class MediaMcp {
 
 const MAX_SNAPSHOTS = 30;
 
+// Reuse a saved file only within this chat and only for the same local source.
+// The live source can change in place. Never link to it or trust size/mtime alone.
+function previousFiles(conv, uploads) {
+  const previous = new Map();
+  const remember = (a) => {
+    const u = a?.id && uploads.get(a.id);
+    if (u?.source === 'claude' && u.from?.path && !u.from.machine) previous.set(u.from.path, u);
+  };
+  for (const msg of conv.messages) {
+    if (msg.role !== 'assistant') continue;
+    if (msg.media) for (const a of Object.values(msg.media)) remember(a);
+    for (const p of msg.parts || []) if (p.type === 'file') remember(p.attachment);
+  }
+  return previous;
+}
+
+// Compare in bounded chunks and stop at the first difference. Any short read,
+// concurrent change or missing copy means we need a fresh snapshot.
+async function sameBytes(path, copy, size) {
+  let a, b;
+  try {
+    a = await open(path, 'r');
+    b = await open(copy, 'r');
+    const [start, saved] = await Promise.all([a.stat(), b.stat()]);
+    if (!start.isFile() || !saved.isFile() || start.size !== size || saved.size !== size) return false;
+    const left = Buffer.allocUnsafe(Math.min(size, 256 * 1024));
+    const right = Buffer.allocUnsafe(left.length);
+    for (let pos = 0; pos < size; pos += left.length) {
+      const n = Math.min(size - pos, left.length);
+      const [x, y] = await Promise.all([a.read(left, 0, n, pos), b.read(right, 0, n, pos)]);
+      if (x.bytesRead !== n || y.bytesRead !== n || !left.subarray(0, n).equals(right.subarray(0, n))) return false;
+    }
+    const [end, current] = await Promise.all([a.stat(), b.stat()]);
+    return start.ctimeMs === end.ctimeMs && saved.ctimeMs === current.ctimeMs;
+  } catch { return false; }
+  finally { await Promise.all([a?.close(), b?.close()]); }
+}
+
+async function saveLocal(real, size, previous, uploads) {
+  const prior = previous.get(real);
+  if (prior?.size === size && await sameBytes(real, prior.path, size) && await uploads.reuse(prior)) return prior;
+  const item = await uploads.importFile(real);
+  previous.set(real, item);
+  return item;
+}
+
 export async function snapshotReplyImages(run, { hostFiles, uploads, runs }) {
   const refs = new Set();
   for (const p of run.msg.parts) if (p.type === 'text' && p.text) for (const src of imageRefs(p.text)) refs.add(src);
   const media = { ...(run.msg.media || {}) };
+  let previous;
   let added = 0;
   for (const ref of refs) {
     if (Object.keys(media).length >= MAX_SNAPSHOTS) break;
@@ -138,7 +189,8 @@ export async function snapshotReplyImages(run, { hostFiles, uploads, runs }) {
     try {
       const { real, size } = await hostFiles.file(ref, run.cwd);
       if (!IMAGE_TYPES[extname(real).toLowerCase()] || !size || size > MAX_UPLOAD) continue;
-      media[ref] = uploads.publicView(await uploads.importFile(real));
+      previous ||= previousFiles(run.conv, uploads);
+      media[ref] = uploads.publicView(await saveLocal(real, size, previous, uploads));
       added += 1;
     } catch { /* missing or refused */ }
   }
