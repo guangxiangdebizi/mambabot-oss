@@ -102,6 +102,31 @@ export function toolNotes(parts = [], { whole = false } = {}) {
   return { text, count };
 }
 
+const delivered = (p) => p.type === 'followup' && !p.undelivered;
+
+function fileNames(attachments) {
+  const names = attachments?.map(a => a.name).join(', ');
+  return names ? `\n附件：${names}` : '';
+}
+
+// A follow-up changes the speaker inside a reply, not the turn counted by the carry marker.
+// Keep the whole reply together for clipping, tool notes and image selection.
+function turnText(m, refused = '') {
+  const lines = [];
+  let resume = false;
+  for (const p of m.parts || []) {
+    if (delivered(p)) {
+      lines.push(`${lines.length ? '\n' : ''}user: ${p.text || ''}${fileNames(p.attachments)}`);
+      resume = true;
+    } else if (p.type === 'text' && p.text && (!refused || oneLine(p.text) !== refused)) {
+      const prefix = resume ? '\nassistant: ' : !lines.length ? `${m.role}: ` : '';
+      lines.push(prefix + p.text);
+      resume = false;
+    }
+  }
+  return lines.join('\n');
+}
+
 /**
  * What was done for this request so far, for the reply that goes on with it (continue-reply.js).
  * Follows the replies that went on from one another only; a manual regenerate is a different
@@ -116,8 +141,7 @@ export function continuationNotes(conv, failed, why = '') {
   while (msg?.role === 'assistant' && msg.parentId === failed.parentId && !seen.has(msg.id)) {
     seen.add(msg.id);
     const refused = oneLine(refusal || msg.error);
-    const text = msg.parts.filter((p) => p.type === 'text' || (p.type === 'followup' && !p.undelivered))
-      .map((p) => p.text).filter((t) => !refused || oneLine(t) !== refused).join('\n');
+    const text = turnText(msg, refused);
     const rest = msg.parts.filter((p) => p.type === 'tool' && !COMMAND_TOOLS.has(p.name) && !EDIT_TOOLS.has(p.name))
       .map((p) => oneLine(`${p.name} (${p.state}) ${p.summary || ''}`)).join('\n');
     const summary = [clipMiddle(text, 3000), clipMiddle(toolNotes(msg.parts, { whole: true }).text, 8000), clipMiddle(rest, 4000)]
@@ -134,9 +158,17 @@ export function continuationNotes(conv, failed, why = '') {
 
 function imagesOf(m) {
   const out = [];
-  for (const a of m.attachments || []) if (a?.image || IMAGE_TYPES.has(a?.type)) out.push(a);
-  for (const p of m.parts || []) if (p?.type === 'file' && (p.attachment?.image || IMAGE_TYPES.has(p.attachment?.type))) out.push(p.attachment);
-  return out.filter((a) => a?.id && (a.size || 0) <= IMAGE_MAX);
+  const add = (a, role) => {
+    if (a?.id && (a.image || IMAGE_TYPES.has(a.type)) && (a.size || 0) <= IMAGE_MAX) {
+      out.push({ id: a.id, name: a.name, type: a.type, size: a.size || 0, role });
+    }
+  };
+  for (const a of m.attachments || []) add(a, m.role);
+  for (const p of m.parts || []) {
+    if (p.type === 'file') add(p.attachment, m.role);
+    else if (delivered(p)) for (const a of p.attachments || []) add(a, 'user');
+  }
+  return out;
 }
 
 /** Id of the runtime that wrote a reply. */
@@ -162,14 +194,13 @@ export function carryContext(conv, parentId, { budget = CARRY_BUDGET, maxImages 
     }
   }
   const items = full.slice(startIdx).map((m) => {
-    const text = (m.parts || []).filter((p) => p.type === 'text' || p.type === 'followup').map((p) => p.text || '').join('\n');
-    const files = (m.attachments || []).map((f) => f.name).join(', ');
+    const text = turnText(m);
     const cut = m.delivery && m.status !== 'done' // what an agent on another platform was given: nobody here did it
       ? `\n[这条发给了外部智能体「${m.delivery.to}」。${m.error || m.delivery.note || ''}]`
       : m.role === 'assistant' && (m.status === 'stopped' || m.status === 'interrupted')
       ? (text ? '\n[上一条回复在此处被用户打断]' : '[上一条回复在输出文字前被用户打断]')
       : '';
-    return { m, text: `${m.role}: ${text}${cut}${files ? `\n附件：${files}` : ''}`, notes: m.role === 'assistant' ? toolNotes(m.parts) : null };
+    return { m, text: (text || `${m.role}: `) + cut + fileNames(m.attachments), notes: m.role === 'assistant' ? toolNotes(m.parts) : null };
   });
   if (compact) items.unshift({ m: null, text: compact, notes: null });
   const from = runtimeOfReply(full.filter((m) => m.role === 'assistant').at(-1));
@@ -208,7 +239,7 @@ export function carryContext(conv, parentId, { budget = CARRY_BUDGET, maxImages 
       if (images.length >= maxImages || images.some((x) => x.id === a.id)) continue;
       if (bytes + (a.size || 0) > imageBytes) continue;
       bytes += a.size || 0;
-      images.push({ id: a.id, name: a.name, type: a.type, size: a.size || 0, role: kept[i].m.role });
+      images.push(a);
     }
   }
   // A saved tool output can already have a split character, even if we made no cut here.

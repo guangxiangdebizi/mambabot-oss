@@ -12,19 +12,25 @@ function markOf(cleaned, id) {
   return u && { at: u.cleaned, addedAt: u.createdAt, ...(u.from ? { from: u.from } : {}) };
 }
 
-/** Every file a message names: attached to it, shown in it, copied for its pictures, added while it ran. */
-function filesOf(m) {
-  const parts = m.parts || [];
-  return [
-    ...(m.attachments || []), ...Object.values(m.media || {}),
-    ...parts.flatMap((p) => (p.type === 'file' && p.attachment ? [p.attachment] : p.type === 'followup' ? p.attachments || [] : [])),
-    ...(m.queued || []).flatMap((q) => q.attachments || []),
-  ].filter((a) => a?.id);
+// The page also shows drafts. The AI only saw delivered follow-ups, always as user uploads.
+function filesOf(m, { drafts = false } = {}) {
+  const files = [];
+  const add = (a, role) => { if (a?.id) files.push({ file: a, role }); };
+  for (const a of m.attachments || []) add(a, m.role);
+  for (const a of Object.values(m.media || {})) add(a, m.role);
+  for (const p of m.parts || []) {
+    if (p.type === 'file') add(p.attachment, m.role);
+    else if (p.type === 'followup' && (drafts || !p.undelivered)) {
+      for (const a of p.attachments || []) add(a, 'user');
+    }
+  }
+  if (drafts) for (const q of m.queued || []) for (const a of q.attachments || []) add(a, 'user');
+  return files;
 }
 
 /** The message with `cleaned` on each file that is gone; itself when none is. */
 export function withMarks(m, cleaned) {
-  if (!filesOf(m).some((a) => cleaned(a.id))) return m;
+  if (!filesOf(m, { drafts: true }).some(({ file }) => cleaned(file.id))) return m;
   const one = (a) => { const mark = markOf(cleaned, a?.id); return mark ? { ...a, cleaned: mark } : a; };
   const entry = (e) => (e.attachments ? { ...e, attachments: e.attachments.map(one) } : e);
   return {
@@ -58,11 +64,11 @@ export function sharedWithMarks(messages, cleaned) {
 export function cleanedNote(conv, userMessage, { cleaned, told = null }) {
   const lines = new Map();
   const add = (m, since) => {
-    for (const a of filesOf(m)) {
+    for (const { file: a, role } of filesOf(m)) {
       const u = cleaned(a.id);
       if (!u || (since && u.cleaned <= since) || lines.has(a.id)) continue;
       const from = u.from ? `，原文件在${u.from.machine ? `「${u.from.machine}」的 ` : ' '}${u.from.path}` : '';
-      lines.set(a.id, `- ${a.name || u.name}（${m.role === 'user' ? '所有者上传' : '回复中展示'}于 ${String(u.createdAt).slice(0, 10)}${from}）`);
+      lines.set(a.id, `- ${a.name || u.name}（${role === 'user' ? '所有者上传' : '回复中展示'}于 ${String(u.createdAt).slice(0, 10)}${from}）`);
     }
   };
   add(userMessage, null);

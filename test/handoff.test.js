@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CARRY_BUDGET, carryContext, carryOver, historyText, toolNotes } from '../src/handoff.js';
+import { CARRY_BUDGET, carryContext, carryOver, continuationNotes, historyText, toolNotes } from '../src/handoff.js';
 import { codexInput } from '../src/codex.js';
 import { acpContent } from '../src/gemini-protocol.js';
 import { SnippetStore, isSafeSnippetTool, snippetToolCall } from '../src/snippets.js';
@@ -48,6 +48,56 @@ test('history keeps the old text format and adds tool notes per reply', () => {
   assert.match(text, /\[本轮工具\]\n- 运行 npm test：失败（退出码 1）\n {2}…line a\n {2}…line b\n {2}…AssertionError 0/);
   assert.match(text, /- 改动文件：src\/f0\.js/);
   assert.match(text, /- 另有 1 次读取、搜索等操作/);
+});
+
+test('handoff keeps delivered follow-ups in order, under the right speaker, without counting another turn', () => {
+  const conv = branch(1);
+  const reply = conv.messages[1];
+  const tool = reply.parts[0];
+  const sent = { type: 'followup', text: 'Check B', translation: { original: '看 B' }, attachments: [{ name: 'b.txt' }] };
+  reply.parts = [
+    { type: 'text', text: 'A' }, sent, tool, { type: 'followup', text: 'Check C' },
+    { type: 'text', text: 'D' }, { type: 'followup', text: 'draft', undelivered: true, attachments: [{ name: 'draft.png' }] },
+  ];
+  reply.queued = [{ text: 'queued' }];
+  reply.status = 'stopped';
+  const ctx = carryContext(conv, reply.id);
+  assert.match(ctx.text, /assistant: A\n\nuser: Check B\n附件：b\.txt\n\nuser: Check C\n\nassistant: D\n\[上一条回复/);
+  assert.deepEqual([ctx.turns, ctx.tools, ctx.omitted], [1, 1, 0]);
+  const notes = continuationNotes(conv, reply);
+  assert.match(notes, /user: Check B[\s\S]*user: Check C[\s\S]*assistant: D/);
+  assert.doesNotMatch(ctx.text + notes, /draft|queued|看 B/);
+  reply.parts = [sent];
+  assert.ok(historyText(conv, reply.id).includes('\n\nuser: Check B'));
+  reply.parts = [{ ...sent, undelivered: true }];
+  assert.match(historyText(conv, reply.id), /assistant: \[上一条回复在输出文字前被用户打断\]$/);
+  assert.equal(continuationNotes(conv, reply), '');
+});
+
+test('a new continuation starts as the assistant even after a trailing follow-up', () => {
+  const first = { id: 'a1', role: 'assistant', parentId: 'u', parts: [{ type: 'followup', text: 'Check A' }] };
+  const next = { id: 'a2', role: 'assistant', parentId: 'u', parts: [
+    { type: 'carry', failover: { previous: 'a1' } }, { type: 'text', text: 'Checked A' },
+  ] };
+  assert.match(continuationNotes({ messages: [first, next] }, next), /user: Check A\n\nassistant: Checked A/);
+});
+
+test('follow-up images share the existing limits with reply images and keep the newest attribution', () => {
+  const conv = branch(1);
+  const img = (id) => ({ id, name: id + '.png', type: 'image/png', size: 10 });
+  const file = (id) => ({ type: 'file', attachment: img(id) });
+  const extra = (id) => ({ type: 'followup', text: '', attachments: [img(id)] });
+  conv.messages[1].parts = [file('b'), file('a'), extra('b'), file('c'), { ...extra('d'), undelivered: true }];
+  const ctx = carryContext(conv, 'a0');
+  assert.deepEqual(ctx.images.map(i => [i.id, i.role]), [['c', 'assistant'], ['b', 'user'], ['a', 'assistant']]);
+  assert.match(ctx.text, /附件：b\.png/);
+  assert.doesNotMatch(ctx.text, /d\.png/);
+  for (const limit of [{ maxImages: 2 }, { imageBytes: 20 }]) {
+    assert.deepEqual(carryContext(conv, 'a0', limit).images.map(i => i.id), ['c', 'b']);
+  }
+  conv.messages[1].parts.push({ type: 'text', text: 'x'.repeat(500) });
+  conv.messages.push({ id: 'u1', parentId: 'a0', role: 'user', parts: [{ type: 'text', text: 'next' }] });
+  assert.deepEqual(carryContext(conv, 'u1', { budget: 100 }).images, []);
 });
 
 test('tool notes: Codex exit codes and changed files, Antigravity edits, other failures', () => {
@@ -146,6 +196,18 @@ test('carryOver: images per engine, captions inside the budget, the marker only 
       const chars = small.blocks.filter((b) => b.type === 'text').reduce((n, b) => n + b.text.length, 0) - 'H：\n'.length - '当前消息：'.length;
       assert.ok(chars <= budget, `${chars} > ${budget}`);
     }
+    // Image-only additions keep their owner caption. Never request a draft from the upload store.
+    const added = branch(1);
+    const image = { id: 'added', name: 'added.png', type: 'image/png', size: PNG.length };
+    added.messages[1].parts.push(
+      { type: 'followup', attachments: [image] },
+      { type: 'followup', attachments: [{ ...image, id: 'draft' }], undelivered: true },
+    );
+    const store = { get(id) { assert.equal(id, 'added'); return uploads.get(id); } };
+    const moved = await carryOver(added, 'a0', { uploads: store, header: 'H：', to });
+    assert.equal(moved.part.images, 1);
+    assert.match(moved.blocks[1].text, /added\.png（所有者上传）/);
+    assert.equal(moved.blocks[2].source.data, PNG.toString('base64'));
     // Same service, account and computer (an interrupted reply, a lost thread): no marker.
     const same = await carryOver(conv, conv.leafId, { uploads, header: 'H：', to: { provider: 'claude', account: null } });
     assert.equal(same.part, null);

@@ -2,6 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { cleanedNote, withMarks } from '../src/cleaned-files.js';
 import { conversationToolCall } from '../src/conversation-read.js';
 import { client, makeDirs, readEvents, request, startApp, until } from './helpers.js';
 
@@ -67,6 +68,18 @@ async function nothingBroken() {
     }
   }
 }
+
+test('the page marks cleaned drafts too, but the AI only hears about delivered uploads', () => {
+  const followup = (id) => ({ type: 'followup', attachments: [{ id, name: id + '.png' }] });
+  const m = { id: 'a', role: 'assistant', parts: [followup('sent'), { ...followup('draft'), undelivered: true }],
+    queued: [followup('queued')] };
+  const cleaned = () => ({ cleaned: '2026-12-24', createdAt: '2026-12-23' });
+  const note = cleanedNote({ messages: [m] }, { parentId: 'a' }, { cleaned });
+  assert.match(note, /sent\.png（所有者上传/);
+  assert.doesNotMatch(note, /draft|queued/);
+  const marked = withMarks(m, cleaned);
+  assert.ok([...marked.parts, ...marked.queued].every(p => p.attachments[0].cleaned));
+});
 
 test('the page knows how much there is, by month and by chat, and what nothing needs any more', async () => {
   const [plan, photo, chart] = [await file('plan.txt'), await file('photo.png', { days: 40, text: 'x'.repeat(500) }), await file('chart.png', { days: 2, text: 'y'.repeat(50) })];
