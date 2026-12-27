@@ -86,6 +86,22 @@ test('what is in an entry: words only, additions as the owner\'s, how a reply en
   assert.deepEqual(conversationPage(chat([])), { messages: [], before: null });
 });
 
+test('every page of an undelivered follow-up distinguishes it from a delivered message', () => {
+  const draft = '未送达'.repeat(1000);
+  const conv = chat([reply('a1', null, [
+    { type: 'followup', text: '发出' },
+    { type: 'followup', text: draft, undelivered: true, attachments: [{ name: 'ref.png' }] },
+  ], { status: 'stopped' })]);
+  const { pages, texts } = readAll(conv, 900);
+  assert.deepEqual(texts, ['发出', draft, '']);
+  assert.equal(pages[0].messages.at(-1).status, 'stopped');
+  const all = pages.flatMap(p => p.messages);
+  const pieces = all.filter(m => m.part);
+  assert.ok(pieces.length > 1 && pieces.every(m => m.undelivered === true));
+  assert.equal(all.find(m => m.text === '发出').undelivered, undefined);
+  assert.deepEqual(all.flatMap(m => m.attachments || []), ['ref.png']);
+});
+
 test('a cursor holds while the chat goes on, and on the branch it was given for', () => {
   const live = reply('a1', 'u1', `${'写着写着\n'.repeat(4000)}`, { status: 'running' });
   const conv = chat([user('u1', null, '写长文'), live]);
