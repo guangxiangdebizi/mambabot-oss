@@ -102,6 +102,7 @@ test('task-only bearer, request isolation, idempotency, one-time disclosure and 
   const { app, port, password } = await startApp(dirs, { durableRuns: false });
   t.after(async () => { await app.close(); await dirs.cleanup(); });
   const cookie = await login(port, password);
+  await app.catalog.probing;
   const a = (await app.taskMcp.call('create_scheduled_task', { ...root, scheduleKind: 'webhook', cron: '' })).created;
   const b = (await app.taskMcp.call('create_scheduled_task', after(a.id))).created;
   const config = '/api/tasks/' + a.id + '/hook';
@@ -163,6 +164,7 @@ test('a task with its own backup moves the moment its account runs out, then han
   t.after(async () => { await app.close(); await dirs.cleanup(); });
   const c = await client({ app, port, password });
   await until(async () => (await c.api('GET', '/api/models')).runtimes.find((r) => r.id === 'codex')?.models.length, 'codex models');
+  await app.catalog.probing;
   const call = (name, args) => app.taskMcp.call(name, args);
   const backup = { runtime: 'codex', model: 'codex-test', effort: 'high' };
   const settled = async (convId, count) => until(async () => {

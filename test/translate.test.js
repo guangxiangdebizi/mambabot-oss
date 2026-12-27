@@ -22,6 +22,7 @@ before(async () => {
   process.env.FAKE_TRANSLATE_LOG = log;
   ctx = await startApp(dirs);
   cookie = await login(ctx.port, ctx.password);
+  await ctx.app.catalog.probing;
 });
 
 after(async () => {

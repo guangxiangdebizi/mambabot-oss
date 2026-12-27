@@ -78,6 +78,7 @@ before(async () => {
   dirs = await makeDirs();
   ctx = await startApp(dirs, { autoCheckServices: false });
   c = await client(ctx);
+  await ctx.app.catalog.probing;
 });
 after(async () => { await ctx.app.close(); await dirs.cleanup(); });
 
