@@ -118,6 +118,46 @@ test('only the latest state of a tool is kept for pages that join, in order with
   await t.finish(0);
 });
 
+test('a finished reply keeps its replay without pinning the run or whole conversation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = { touch() {}, scheduleSave() {}, saveNow() {} };
+  const runs = new RunManager({ cfg: {}, store, log: quiet });
+  const conv = { id: 'chat', messages: [] };
+  const finish = async (id) => {
+    const msg = { id, role: 'assistant', parts: [] };
+    conv.messages.push(msg);
+    const run = runs.newRun({ id, conv, msg });
+    run.outcome = { status: 'done' };
+    run.seq = run.baseSeq = 100;
+    run.translator.appendText('answer');
+    runs.finish(run, 0);
+    await run.donePromise;
+    return run.events;
+  };
+  const read = (id, after) => {
+    const events = [];
+    const sub = runs.subscribe(conv.id, id, after, (ev) => events.push(ev));
+    if (!sub) return null;
+    assert.equal(sub.live, false);
+    return events;
+  };
+
+  const first = await finish('first');
+  const replay = runs.recent.get(conv.id);
+  assert.equal(replay.conv, undefined);
+  assert.equal(replay.events, first, 'no copy of the stream');
+  assert.equal(read('first', 99), null, 'before the last recovery');
+  assert.deepEqual(read('first', 100), first);
+  assert.deepEqual(read('first', 102).map(e => e.type), ['status', 'end']);
+  t.mock.timers.tick(60000);
+  const second = await finish('second');
+  assert.equal(read('first', 100), null);
+  t.mock.timers.tick(60000);
+  assert.deepEqual(read('second', 100), second);
+  t.mock.timers.tick(60000);
+  assert.equal(read('second', 100), null);
+});
+
 test('an interruption that cannot start the new turn puts the waiting messages back', async () => {
   const t = await reply();
   await t.cli.say(INIT, says('working'));
