@@ -132,6 +132,46 @@ test('downloads stream from the machine: whole, by range, HEAD; nothing lands in
   assert.match(res.headers.etag, /^"[0-9a-f]{40}\.md"$/);
 });
 
+test('remote media under the cache limit: metadata and ranges do not copy the whole file', async (t) => {
+  const served = join(dirs.root, 'media-served');
+  process.env.FAKE_SFTP_SERVED = served;
+  t.after(() => { delete process.env.FAKE_SFTP_SERVED; });
+  const bytes = big.subarray(0, 512 * 1024);
+  const name = 'clip.WEBM';
+  await writeFile(join(work, name), bytes);
+  const raw = `/api/machines/${id}/raw?${q({ root: ROOT, path: name })}`;
+  const cached = async () => (await readdir(join(dirs.dataDir, 'machine-cache'))).filter(n => n.endsWith('.webm'));
+  const count = async () => Number(await readFile(served, 'utf8').catch(() => '0'));
+  const { file } = (await preview(name)).json;
+  assert.deepEqual([file.name, file.kind, file.type, file.size], [name, 'video', 'video/webm', bytes.length]);
+  assert.equal(await count(), 0, 'metadata reads no file bytes');
+  const head = await request(ctx.port, 'HEAD', raw, { cookie });
+  assert.equal(head.status, 200);
+  const tag = head.headers.etag;
+  assert.equal(await count(), 0, 'HEAD reads no file bytes');
+  const unchanged = await request(ctx.port, 'GET', raw, { cookie, headers: { 'If-None-Match': tag } });
+  assert.equal(unchanged.status, 304);
+  const outside = await request(ctx.port, 'GET', raw, { cookie, headers: { Range: 'bytes=999999-' } });
+  assert.equal(outside.status, 416);
+  assert.equal(await count(), 0, 'a cache check or unsatisfiable range reads no bytes');
+  const { res } = await open(raw, { Range: 'bytes=8192-12287', 'If-Range': tag });
+  assert.equal(res.statusCode, 206);
+  assert.equal(res.headers['content-range'], `bytes 8192-12287/${bytes.length}`);
+  assert.ok((await body(res)).equals(bytes.subarray(8192, 12288)));
+  assert.equal(await count(), 4096);
+  assert.deepEqual(await cached(), []);
+  // Another consumer can still request a complete copy. It is the same version.
+  const copy = await ctx.app.machines.fetch(id, ROOT, name);
+  assert.ok(bytes.equals(await readFile(copy.path)));
+  assert.equal((await cached()).length, 1);
+  await writeFile(served, '0');
+  const warm = await open(raw, { Range: 'bytes=-32', 'If-Range': tag });
+  assert.equal(warm.res.statusCode, 206);
+  assert.ok((await body(warm.res)).equals(bytes.subarray(-32)));
+  assert.equal(await count(), 0, 'an existing copy is reused');
+  await until(() => copies() === 0, 'media transfers ended');
+});
+
 test('a stream reads ahead only as far as the browser reads, gives way to a chat, and stops when the browser leaves', async () => {
   const huge = randomBytes(40 * 1024 * 1024);
   await writeFile(join(work, 'huge.bin'), huge);

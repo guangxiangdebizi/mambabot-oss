@@ -27,8 +27,8 @@ export { MachineError, displayPath, parseLsLine, remotePath, remoteWithin, unesc
 // Every request first canonicalises the allowed root and the target directory on the remote
 // side (`cd` + `pwd`, which resolves `..` and symlinks), and refuses anything outside the root.
 // Symbolic links are not listed, secret files and folders are hidden as on this host (plus the
-// usual Windows credential locations). Files themselves go through remote-files.js: small ones
-// are copied into a local cache for the reader, downloads and large ones stream, and a machine
+// usual Windows credential locations). Files themselves go through remote-files.js: small documents
+// are cached for the reader, uncached media and downloads stream, and a machine
 // the owner marked 「允许写入」 can be edited.
 
 const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -401,7 +401,7 @@ export class MachineStore {
   /**
    * A regular file inside a root, copied into the local cache (keyed by path, size and date, so
    * an unchanged file is fetched once). Returns { path (local), name, size, display, mtime(Ms) }.
-   * With `big`, a file above the cache limit comes back as { big: true, … } instead of a 413.
+   * For previews (`big`), large files and streamable media can return metadata without a copy.
    */
   async fetch(id, rootPath, raw, { big = false } = {}) {
     const m = this.get(id);
@@ -454,8 +454,8 @@ export class MachineStore {
     const f = await this.fetch(id, rootPath, raw, { big: true });
     if (f.dir) return { path: f.path, kind: 'dir', display: f.display };
     const display = relParts(raw).join('/');
-    if (f.big) {
-      // Too large to copy for the reader: video and sound play from the stream, the rest downloads.
+    if (f.big || f.stream) {
+      // Video and sound can play by range. Other files over the cache limit download.
       const kind = ['video', 'audio'].includes(kindOf(f.name)) && this.sshBin ? kindOf(f.name) : 'binary';
       return {
         path: display, name: f.name, size: f.size, mtime: f.mtime, mtimeMs: f.mtimeMs, type: typeOf(f.name), kind, remote: f.display,
@@ -468,7 +468,7 @@ export class MachineStore {
   }
 
   /**
-   * The bytes of a file: from the local cache when small, else (and for every download) streamed
+   * File bytes come from the local cache when available. Uncached media and downloads stream
    * from the machine (see RemoteFiles.raw). Without ssh, only cached copies.
    */
   async raw(id, rootPath, raw, { download = false } = {}) {

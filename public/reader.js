@@ -377,7 +377,7 @@ function binaryCard(file, ctx, note) {
 /**
  * Renders `file` (reader data) from `src` into `body`.
  * ctx: { showSource, reload(params), openSource(src), mdImage(token, block, src), remoteMode }
- * Returns { destroy() } for viewers that hold resources (PDF).
+ * Returns { destroy() } for viewers that hold resources (PDF, video and audio).
  */
 export function renderPreview(body, file, src, ctx) {
   const full = { ...ctx, src };
@@ -495,10 +495,17 @@ export function renderPreview(body, file, src, ctx) {
       media.controls = true;
       media.preload = 'metadata';
       media.setAttribute('playsinline', '');
+      const failed = () => media.replaceWith(binaryCard(file, full, '浏览器无法播放这个格式，可以下载后查看。'));
+      media.addEventListener('error', failed, { once: true });
       media.src = src.raw();
-      media.addEventListener('error', () => media.replaceWith(binaryCard(file, full, '浏览器无法播放这个格式，可以下载后查看。')), { once: true });
       body.append(media);
-      break;
+      // Returning to the file tree hides the viewer without removing its DOM.
+      return { destroy() {
+        media.removeEventListener('error', failed);
+        media.pause();
+        media.removeAttribute('src');
+        media.load();
+      } };
     }
     case 'notebook':
       body.append(notebookView(file.notebook, full));
