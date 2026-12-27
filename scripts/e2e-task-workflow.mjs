@@ -47,6 +47,7 @@ async function exercise(mobile, timezoneId) {
   };
   try {
     await until(async () => (await api('models')).runtimes.find((r) => r.id === 'codex')?.models.length, 'codex models');
+    await ctx.app.catalog.probing;
     const { project } = await api('projects', { name: '内容创作' });
     const { task } = await api('tasks', { name: '采集行业动态', prompt: 'echo {{input.topic}}', dynamicPrompt: true, scheduleKind: 'webhook', projectId: project.id });
     await api('snippets', { name: '研究摘要', text: '概括{{input.主题}}，列出{{input.主题}}的来源' });
@@ -72,6 +73,8 @@ async function exercise(mobile, timezoneId) {
     await hit('.tasks-bar button');
     await page.fill('#task-name', '整理成简报');
     await page.fill('#task-prompt', '根据以下材料写简报，保留来源。\n');
+    assert.equal(await page.isChecked('#task-require-ok'), false);
+    await hit('#task-require-ok');
     await hit('#task-dynamic');
     await hit('.flow-fields button', '上游结果');
     await hit('.sched [data-mode=after]');
@@ -91,9 +94,11 @@ async function exercise(mobile, timezoneId) {
     await page.locator('.dd-detail-meta', {hasText:'采集行业动态'}).waitFor();
     await page.locator('.kv dt', {hasText:'额度用完时改用'}).evaluate(x => x.scrollIntoView({block:'center'}));
     assert.match(await page.locator('.kv dt:has-text("额度用完时改用") + dd').innerText(), /Codex Test · 高/);
+    assert.match(await page.locator('.kv').innerText(), /仅在 AI 明确报告完成后执行/);
     await shot('detail');
     await hit('#tasks-dialog button', '编辑');
     assert.equal(await page.inputValue('#task-parent'), task.id);
+    assert.equal(await page.isChecked('#task-require-ok'), true);
     assert.deepEqual([await page.inputValue('#task-fallback'), await page.inputValue('#task-fallback-model'), await page.inputValue('#task-fallback-effort')], ['codex', 'codex-test', 'high']);
     assert.ok((await page.inputValue('#task-prompt')).includes('{{upstream.output}}'));
     await hit('#tasks-back');
@@ -113,6 +118,21 @@ async function exercise(mobile, timezoneId) {
     await hit('#tasks-dialog .dd-row-main', '整理成简报');
     await page.locator('#tasks-body .dd-row-sub', {hasText:'接力'}).waitFor();
     await shot('done');
+
+    // The same upstream task can finish without reporting ok. Once opted in, stop there.
+    await hit('#tasks-back');
+    await hit('#tasks-dialog .dd-row-main', '采集行业动态');
+    await hit('#tasks-dialog button', '编辑');
+    await hit('#task-require-ok');
+    await shot('require-ok');
+    await hit('#tasks-body [type=submit]');
+    await hit('#tasks-body button', '立即运行');
+    await page.fill('#task-input', '{"topic":"第二次"}');
+    await hit('#tasks-body button', '立即运行');
+    await until(async () => (await api('tasks')).tasks.find(t => t.id === task.id)?.lastHandoffSkipped, 'guarded handoff');
+    await page.locator('#tasks-body .dd-badge', { hasText: '未接力' }).first().waitFor();
+    assert.equal(ctx.app.scheduler.runsFor(child.id).length, 1);
+    await shot('skipped');
     assert.deepEqual(errors, []);
     console.log(name, 'passed');
   } catch (err) {

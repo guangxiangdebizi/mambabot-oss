@@ -32,7 +32,7 @@ import {
 // Claude through the `assistant-tasks` MCP tools (each change is a normal approval card).
 
 import { parseCron, describeCron, nextRun } from './task-cron.js';
-import { children, eventKind, followSuccess, retryWaiting, renderPrompt, workflowFields, workflowSnapshot } from './task-workflow.js';
+import { children, eventKind, followSuccess, retryWaiting, renderPrompt, checkHandoff, workflowFields, workflowSnapshot } from './task-workflow.js';
 import { deliverHook, hookChange } from './task-webhooks.js';
 import { checkFallback, cleanFallback } from './task-fallback.js';
 import { taskNotice } from './task-notice.js';
@@ -193,6 +193,7 @@ export class TaskScheduler {
         : t.scheduleKind === 'webhook' ? 'Webhook · 外部触发' : t.scheduleKind === 'once' ? `一次性 · ${t.runAt || ''}` : describeCron(t.cron),
       stats: runs.get(t.id)?.stats || NO_RUNS,
       ...lastWord(runs.get(t.id)?.last),
+      ...(runs.get(t.id)?.last?.handoffSkipped ? { lastHandoffSkipped: true } : {}),
       ...this.waitsForLimit(reruns),
     }));
   }
@@ -341,7 +342,7 @@ export class TaskScheduler {
       projectId: fields.projectId ?? null, permissionMode: fields.permissionMode ?? 'inherit',
       timeoutSec: fields.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: fields.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
-      notifyMode: fields.notifyMode ?? 'on_error',
+      notifyMode: fields.notifyMode ?? 'on_error', requireOk: fields.requireOk ?? false,
       fallback: fields.fallback ?? null, target: fields.target ?? 'new', conversationId: null, createdBy, createdAt: now, updatedAt: now,
       lastRunAt: null, lastStatus: null, lastError: null, lastConversationId: null, nextRunAt: null,
     };
@@ -473,6 +474,7 @@ export class TaskScheduler {
     if (!OUTCOMES.includes(outcome)) throw new Error(`outcome 只能是 ${OUTCOMES.join(' 或 ')}`);
     const text = String(summary ?? '').trim();
     if (!text) throw new Error('请在 summary 里用一两句话写明结果');
+    if (rec.aliases?.length) rec.outcomeRunId = runId;
     this.runLog.report(rec, outcome, text);
     const task = this.get(rec.taskId);
     const told = task && taskNotice(task, { ...rec, status: 'done' });
@@ -483,8 +485,9 @@ export class TaskScheduler {
     const { status, error = null, costUsd = null, tokens = null, output = '', replyId = null, limit = null } = result;
     const start = this.runLog.byRunId.get(runId);
     if (!start || start.taskId !== taskId || start.status !== 'running') return start;
-    const rec = this.runLog.recordEnd(runId, { status, error, finishedAt: this.now().toISOString(), costUsd, tokens, replyId });
     const task = this.get(taskId);
+    if (status === 'done') checkHandoff(task, start);
+    const rec = this.runLog.recordEnd(runId, { status, error, finishedAt: this.now().toISOString(), costUsd, tokens, replyId });
     if (!task) return rec;
     // One that was only handed over (`submitted`) is no success: what waits for its result does not start.
     const mapped = ['done', 'stopped', ...OPEN_ENDS].includes(status) ? status : 'failed';
@@ -493,7 +496,7 @@ export class TaskScheduler {
       task.lastError = ['done', 'submitted'].includes(mapped) ? null : (error || (status === 'timeout' ? '运行超时' : '执行未完成'));
     }
     await this.settle(task, rec, limit);
-    if (status === 'done') await followSuccess(this, task, rec, output);
+    if (status === 'done' && !rec.handoffSkipped) await followSuccess(this, task, rec, output);
     return rec;
   }
 

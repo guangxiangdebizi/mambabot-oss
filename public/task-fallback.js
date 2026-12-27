@@ -68,7 +68,7 @@ export function fallbackControls(t, h, own, effortLabel) {
   effort.addEventListener('change', () => { changed = true; });
 
   wrap.append(field('额度用完时改用', runtime, 'task-fallback'), modelField, effortField,
-    el('p', 'sheet-muted', '任务账号额度用完、余额不足、登录失效或电脑离线时，当场换后备在同一对话接着做，成功后照常接力。'));
+    el('p', 'sheet-muted', '任务账号额度用完、余额不足、登录失效或电脑离线时，当场换后备在同一对话接着做，完成后仍按任务的接力条件处理。'));
   return {
     wrap,
     fields: () => (wrap.hidden && isAgentId(own.value) ? { fallback: null } : changed ? { fallback: runtime.value ? { runtime: runtime.value, model: model.value || null, effort: (model.value && effort.value) || null } : null } : {}),

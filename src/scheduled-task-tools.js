@@ -9,6 +9,7 @@ const notifyField = {
 const timingFields = {
   scheduleKind: { type: 'string', enum: ['cron', 'once', 'after', 'webhook'], description: '重复使用 cron；单次使用 once 和 runAt；上游成功后使用 after 和 afterTaskId；webhook 由所有者在详情生成密钥后外部触发。' },
   afterTaskId: { type: ['string', 'null'], description: '同一工作空间的上游任务 id，接力时必填' },
+  requireOk: { type: 'boolean', description: '仅在运行成功且最终服务用 report_task_outcome 明确报告 ok 时启动下游并发送结果回调。默认关闭。不支持结果报告的服务开启后不会接力。' },
   dynamicPrompt: { type: 'boolean', description: '勾选后才展开 {{date}} {{time}} {{now}} {{trigger}} {{task.name}} {{input.字段}} {{upstream.output}} {{upstream.runId}}，缺值中止。' },
   variables: { type: 'object', description: 'input 默认值，运行参数逐字段覆盖，勿填密钥' },
   runAt: { type: 'string', description: '单次执行时间，ISO 8601；不带时区时按服务器时间解释' },

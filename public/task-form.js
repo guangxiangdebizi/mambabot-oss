@@ -116,6 +116,7 @@ export function buildTaskDetail(t, { h, timezone, known = {}, onEdit, onHook, on
   if (t.lastOutcome === 'needs_owner') {
     card.append(noteButton(`需要你处理：${t.lastSummary}`, () => { closeDialogStack(onCloseDialog()); h.openConversation(t.lastConversationId); }));
   }
+  if (t.lastHandoffSkipped) card.append(el('p', 'sheet-muted', '上次没有收到最终完成报告，已跳过接力和结果回调。'));
   if (t.rerun) {
     const wait = el('div', 'task-wait');
     wait.append(el('span', '', `${t.rerun.text}${zoneSuffix(timezone)}`), btn('不用再跑', 'btn btn-ghost btn-sm', () => onSkipRerun(t)));
@@ -150,17 +151,19 @@ export function buildTaskDetail(t, { h, timezone, known = {}, onEdit, onHook, on
   dl.append(el('dt', '', '任务归属'), el('dd', '', scopeName(t.projectId, h.projects())));
   if (!outside) dl.append(el('dt', '', '执行权限'), el('dd', '', PERM_OPTS.find(([k]) => k === (t.permissionMode || 'inherit'))?.[1] || t.permissionMode));
   dl.append(el('dt', '', '通知'), el('dd', '', NOTIFY_OPTS.find(([k]) => k === (t.notifyMode || 'on_error'))?.[1] || t.notifyMode));
+  if (t.requireOk) dl.append(el('dt', '', '接力与回调'), el('dd', '', '仅在 AI 明确报告完成后执行'));
   const next = h.tasks().filter(x => x.afterTaskId === t.id).map(x => x.name + (x.enabled ? '' : '（停用）'));
-  if (next.length) dl.append(el('dt', '', '成功后接力'), el('dd', '', next.join('、')));
+  if (next.length) dl.append(el('dt', '', '下游任务'), el('dd', '', next.join('、')));
   if (t.dynamicPrompt) dl.append(el('dt', '', '动态指令'), el('dd', '', '已开启'));
   if (t.webhookHost) dl.append(el('dt', '', '结果发送至'), el('dd', '', t.webhookHost));
   const hardSec = t.timeoutSec ?? 3600;
   const stallSec = t.stallTimeoutSec ?? 600;
   if (!outside) dl.append(el('dt', '', '超时策略'), el('dd', '', `最长 ${hardSec} 秒 · ${stallSec > 0 ? `无响应 ${stallSec} 秒终止` : '已关闭无响应终止'}`));
   if (t.stats?.total || t.stats?.open) {
-    const { total, done, open = 0 } = t.stats;
+    const { total, done, open = 0, handoffSkipped = 0 } = t.stats;
     dl.append(el('dt', '', '历史统计'), el('dd', '', [
-      total && `近 ${total} 次 · 成功率 ${Math.round((done / total) * 100)}%`, open && `${total ? '另有 ' : ''}${open} 次不知道结果`,
+      total && `近 ${total} 次 · 运行成功率 ${Math.round((done / total) * 100)}%`,
+      handoffSkipped && `其中 ${handoffSkipped} 次未接力`, open && `${total ? '另有 ' : ''}${open} 次不知道结果`,
     ].filter(Boolean).join('，')));
   }
   cfgCard.append(dl);
@@ -185,7 +188,8 @@ export function buildTaskDetail(t, { h, timezone, known = {}, onEdit, onHook, on
         chevron: Boolean(r.conversationId),
         onClick: r.conversationId ? () => { closeDialogStack(onCloseDialog()); h.openConversation(r.conversationId); } : null,
       });
-      const said = [r.summary, r.note && `${r.note}${zoneSuffix(timezone)}`].filter(Boolean);
+      const said = [r.handoffSkipped && '未收到最终完成报告，已跳过接力和结果回调。',
+        r.previousReport && `切换前的报告（仅供参考） · ${r.previousReport.summary}`, r.summary, r.note && `${r.note}${zoneSuffix(timezone)}`].filter(Boolean);
       row.querySelector('.dd-row-body').append(...said.map((line) => el('span', 'task-said', line)));
       return row;
     });
@@ -288,7 +292,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       preview.className = 'sched-preview';
       const up = s.mode === 'after' && h.tasks().find((x) => x.id === parent.value);
       preview.textContent = s.mode === 'webhook' ? '保存后在任务详情的 n8n / Webhook 中生成密钥。仅外部或手动触发。'
-        : `上游成功后立即执行。开启动态指令，用 {{upstream.output}} 接收结果。${isAgentId(taskRuntime(up)) ? '上游交给外部智能体：它直接返回结果才会接力，只显示已提交时不会。' : ''}`;
+        : `${up?.requireOk ? '上游运行成功且明确报告完成后执行。' : '上游成功后立即执行。'}开启动态指令，用 {{upstream.output}} 接收结果。${isAgentId(taskRuntime(up)) ? '上游交给外部智能体：它直接返回结果才会接力，只显示已提交时不会。' : ''}`;
       return;
     }
     if (s.mode === 'once') {
@@ -489,6 +493,13 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     lab.append(r, el('span', '', l));
     target.append(lab);
   }
+  const requireOk = Object.assign(el('input'), { id: 'task-require-ok', type: 'checkbox', checked: !!t?.requireOk });
+  const condition = el('label', 'radio');
+  condition.append(requireOk, el('span', '', '只有 AI 明确报告完成，才启动下游任务和结果回调'));
+  const help = el('p', 'sheet-muted', '需要你处理、未报告或服务不支持报告时，本次不会接力或发送结果。');
+  const syncCondition = () => { help.hidden = !requireOk.checked; };
+  requireOk.onchange = syncCondition;
+  syncCondition();
   const enabledLab = el('label', 'radio');
   const enabled = el('input'); enabled.type = 'checkbox'; enabled.checked = t ? t.enabled : true;
   enabledLab.append(enabled, el('span', '', '启用此任务'));
@@ -508,7 +519,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     field('任务归属', projSel, 'task-project'),
     own[2], own[3], own[4],
     field('通知策略', notifySel, 'task-notify'),
-    target, enabledLab, err, actions,
+    target, condition, help, enabledLab, err, actions,
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -527,7 +538,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       permissionMode: permSel.value || 'inherit',
       timeoutSec: Number(timeoutIn.value) || 3600,
       stallTimeoutSec: stallIn.value === '' ? 600 : Math.max(0, Math.round(Number(stallIn.value) || 0)),
-      notifyMode: notifySel.value || 'on_error',
+      notifyMode: notifySel.value || 'on_error', requireOk: requireOk.checked,
       target: form.querySelector('input[name="task-target"]:checked')?.value || 'new',
     };
     save.disabled = true;

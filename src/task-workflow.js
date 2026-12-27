@@ -38,6 +38,10 @@ export function renderPrompt(task, { input, upstream, trigger, now }) {
 export function workflowFields(tasks, input, existing, change) {
   const kind = input.scheduleKind ?? existing?.scheduleKind ?? 'cron';
   const project = change.projectId !== undefined ? change.projectId : existing?.projectId ?? null;
+  if (input.requireOk !== undefined) {
+    if (typeof input.requireOk !== 'boolean') throw new Error('请选择接力与回调是否需要明确完成报告');
+    change.requireOk = input.requireOk;
+  }
   if (input.dynamicPrompt !== undefined) {
     if (typeof input.dynamicPrompt !== 'boolean') throw new Error('请选择是否启用动态指令');
     change.dynamicPrompt = input.dynamicPrompt;
@@ -74,7 +78,22 @@ export function workflowSnapshot(scheduler, task, { upstream, requestKey }) {
     ...(requestKey ? { requestKey } : {}),
     nextIds: children(scheduler.tasks, task.id).filter(t => t.enabled).map(t => t.id),
     hookVersion: scheduler.hooks[task.id]?.version || null,
+    ...(task.requireOk ? { requireOk: true } : {}),
   };
+}
+
+// The stricter choice at start or finish wins. A report from a previous service
+// cannot confirm the work of the one that finished the run after a switch.
+export function checkHandoff(task, rec) {
+  if (!(rec.requireOk || task?.requireOk) || !(rec.nextIds?.length || rec.hookVersion)) return;
+  const last = rec.aliases?.at(-1);
+  if (rec.outcome && last && last !== rec.outcomeRunId) {
+    rec.previousReport = { outcome: rec.outcome, summary: rec.summary };
+    // The log merges successive entries on restart. Explicit nulls clear the old result.
+    rec.outcome = null;
+    rec.summary = null;
+  }
+  if (rec.outcome !== 'ok') rec.handoffSkipped = true;
 }
 
 /** Starts a task after the one before it; false when the server had no room and it is to wait. */
