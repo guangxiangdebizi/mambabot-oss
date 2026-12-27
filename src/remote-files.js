@@ -6,7 +6,7 @@ import { extname, join, posix } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { TRASH_DIR } from './file-ops.js';
 import { lanes } from './lanes.js';
-import { typeOf } from './preview.js';
+import { kindOf, typeOf } from './preview.js';
 import {
   MachineError, displayPath, fold, hasHiddenSegment, hiddenName, isHiddenDir, isWindowsPath, joinRemote, remoteWithin,
 } from './remote-paths.js';
@@ -14,7 +14,7 @@ import { BLOCK, FX, OPEN, Pace, SftpError, SftpSession, readStream } from './sft
 
 // Files on the owner's computers read and written through one SFTP session per request (see
 // sftp-client.js), over the machine's shared SSH connection:
-// - small files are copied into the local cache for the reader, keyed by exact size and date;
+// - small files are cached by size and date, except media the browser can play by range;
 // - downloads, and files above the cache limit, stream from the machine straight into the
 //   response, paced by the line and by the browser, paused while a chat connects (lanes.js);
 // - a machine the owner marked 「允许写入」 can be edited through SftpBackend, the remote twin of
@@ -22,6 +22,7 @@ import { BLOCK, FX, OPEN, Pace, SftpError, SftpSession, readStream } from './sft
 // Every path is canonicalised on the remote side (realpath) and must stay inside the folder the
 // panel shows; symbolic links are never followed or written, credential files never touched.
 
+const playable = (name) => ['video', 'audio'].includes(kindOf(name));
 const INIT_TIMEOUT_MS = 20 * 1000;
 const REAL_ROOT_TTL_MS = 10 * 60 * 1000;
 
@@ -165,8 +166,8 @@ export class RemoteFiles {
   }
 
   /**
-   * A file for the reader: copied into the local cache when small. With `big`, a larger file
-   * comes back described ({ big: true }) instead of refused.
+   * A file for the reader. With `big`, return metadata for large files and playable
+   * media. A caller requiring a local copy still gets a path or a size error.
    */
   fetch(m, scope, parts, { big = false } = {}) {
     return this.with(m, async (sess) => {
@@ -176,16 +177,21 @@ export class RemoteFiles {
         if (big) return { ...f, big: true };
         throw new MachineError(413, `文件有 ${(f.size / 1048576).toFixed(1)} MB，超过远程预览上限 ${Math.round(this.store.maxFile / 1048576)} MB，可以下载查看。`);
       }
+      // The player only needs metadata before it asks /raw for the bytes to play.
+      if (big && playable(f.name)) return { ...f, stream: true };
       return { ...f, path: await this.cached(sess, m, f) };
     });
   }
 
-  /** Local copy of a located file; one copy at a time per version of a file. */
-  async cached(sess, m, f) {
-    const s = this.store;
+  cachePath(m, f) {
     const at = this.written.get(`${m.host}\0${fold(f.path)}`) || 0;
     const key = createHash('sha256').update(`${m.host}\0${fold(f.path)}\0${f.size}\0${f.mtimeMs}\0${at}`).digest('hex').slice(0, 40);
-    const local = join(s.cacheDir, `${key}${extname(f.name).toLowerCase().replace(/[^.\w]/g, '')}`);
+    return join(this.store.cacheDir, `${key}${extname(f.name).toLowerCase().replace(/[^.\w]/g, '')}`);
+  }
+
+  /** Local copy of a located file; one copy at a time per version of a file. */
+  async cached(sess, m, f, { local = this.cachePath(m, f), existingOnly = false } = {}) {
+    const s = this.store;
     const have = await stat(local).catch(() => null);
     if (have && have.size === f.size) {
       const now = new Date();
@@ -193,6 +199,7 @@ export class RemoteFiles {
       return local;
     }
     if (!s.copies.has(local)) {
+      if (existingOnly) return null;
       s.copies.set(local, (async () => {
         const tmp = `${local}.part`;
         const handle = await sess.open(f.path, OPEN.READ);
@@ -212,8 +219,8 @@ export class RemoteFiles {
   }
 
   /**
-   * The bytes of a file for /raw. Small files come from the cache (as before); a download, or a
-   * file above the cache limit, streams: { name, size, type, etag, open(start, end), release() }.
+   * The bytes of a file for /raw. Small files other than uncached media use the cache.
+   * Downloads and files above the cache limit always stream: { name, size, type, etag, open(start, end), release() }.
    * `open` hands the session to the stream; `release` ends it when nothing was sent (HEAD, 304).
    */
   async raw(m, scope, parts, { download = false } = {}) {
@@ -223,15 +230,20 @@ export class RemoteFiles {
       const f = await this.locate(sess, m, scope, parts);
       if (f.dir) throw new MachineError(400, '这不是文件');
       const type = typeOf(f.name);
+      let etag = `"r-${f.size.toString(36)}-${Math.round((f.mtimeMs || 0) / 1000).toString(36)}"`;
       if (!download && f.size <= this.store.maxFile) {
-        const local = await this.cached(sess, m, f);
-        return { path: local, name: f.name, size: f.size, type, etag: `"${posix.basename(local)}"` };
+        const local = this.cachePath(m, f);
+        // A range on a cold video must not wait for the whole file. Keep the same
+        // version tag if a different reader later fills the cache.
+        etag = `"${posix.basename(local)}"`;
+        const path = await this.cached(sess, m, f, { local, existingOnly: playable(f.name) });
+        if (path) return { path, name: f.name, size: f.size, type, etag };
       }
       const handle = await sess.open(f.path, OPEN.READ);
       kept = true;
       let opened = false;
       return {
-        name: f.name, size: f.size, type, etag: `"r-${f.size.toString(36)}-${Math.round((f.mtimeMs || 0) / 1000).toString(36)}"`,
+        name: f.name, size: f.size, type, etag,
         open: (start, end) => {
           opened = true;
           lanes.copy(m.host, sess.child, 0, 'get');
