@@ -1,6 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { EventEmitter } from 'node:events';
+import { createChatRoutes } from '../src/routes-chat.js';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -391,6 +393,44 @@ test('reconnecting replays only events after the last seen one', async () => {
   await request(ctx.port, 'POST', `/api/conversations/${id}/stop`, { body: {}, cookie });
   const stale = await readEvents(ctx.port, eventsPath(id, { id: 'unknown-run', seq: 0 }), cookie);
   assert.equal(stale.gone, true);
+});
+
+test('SSE replay batches writes, keeping every id and sending new events immediately', async () => {
+  const frame = (e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`;
+  const events = Array.from({ length: 600 }, (_, i) => ({ type: 'text', seq: 4 + i, index: 0, delta: '下一行\n🧩' }));
+  events[33] = { type: 'part', seq: 37, part: { type: 'tool', output: 'x'.repeat(40000) } };
+  const end = { type: 'end', seq: 604 };
+  for (const live of [true, false]) {
+    const chunks = [];
+    const res = new EventEmitter();
+    res.writeHead = () => {};
+    res.write = (s) => chunks.push(s);
+    res.end = (s) => { if (s) chunks.push(s); res.writableEnded = true; };
+    let send;
+    const runs = { subscribe(id, run, after, write) {
+      assert.equal(after, 3, 'Last-Event-ID takes precedence over a stale URL');
+      send = write;
+      for (const e of events) write(e);
+      if (!live) write(end);
+      return { live, unsubscribe() {} };
+    } };
+    const chat = createChatRoutes({ runs, linkStats: { note() {} } });
+    try {
+      const url = new URL('http://localhost/?run=demo&after=1');
+      await chat.handleConversation({ headers: { 'last-event-id': '3' } }, res, url, 'GET', { id: 'c' }, 'events');
+      assert.equal(chunks[0], frame(events[0]));
+      assert.equal(chunks.join(''), events.map(frame).join('') + (live ? ': ok\n\n' : frame(end)));
+      assert.ok(chunks.length < events.length / 2, 'small frames share response writes');
+      assert.ok(chunks.includes(frame(events[33])), 'a large frame is sent on its own');
+      if (live) {
+        const next = { type: 'text', seq: 604, index: 0, delta: 'live' };
+        send(next);
+        assert.equal(chunks.at(-1), frame(next));
+        send({ type: 'end', seq: 605 });
+      }
+      assert.ok(res.writableEnded);
+    } finally { res.emit('close'); }
+  }
 });
 
 test('a crashing Claude process is reported as an error', async () => {

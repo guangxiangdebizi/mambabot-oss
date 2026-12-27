@@ -26,6 +26,7 @@ import { projectDispatch } from './project-dispatch.js';
 import { compactionHistory } from './compactions.js';
 
 const MAX_MESSAGE = 20000;
+const REPLAY_CHARS = 8192;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 
 export function createChatRoutes({
@@ -60,16 +61,34 @@ export function createChatRoutes({
     if (!Number.isFinite(after)) after = 0;
 
     res.writeHead(200, STREAM_HEADERS);
+    // subscribe replays synchronously before registering the live listener. Keep the first
+    // frame immediate and group only the rest of the backlog, without changing SSE ids.
+    let replaying = true;
+    let first = true;
+    let batch = '';
+    const flush = () => {
+      if (batch) res.write(batch);
+      batch = '';
+    };
     let sawEnd = false;
     const write = (ev) => {
       if (res.writableEnded) return;
-      res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+      const frame = `id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`;
+      if (replaying && !first) {
+        if (batch.length + frame.length > REPLAY_CHARS) flush();
+        if (frame.length > REPLAY_CHARS) res.write(frame);
+        else batch += frame;
+      } else res.write(frame);
+      first = false;
       if (ev.type === 'end') {
+        flush();
         sawEnd = true;
         res.end();
       }
     };
     const sub = runs.subscribe(conv.id, runId, after, write);
+    replaying = false;
+    flush();
     if (!sub || (!sub.live && !sawEnd)) {
       if (!res.writableEnded) res.end('event: gone\ndata: {}\n\n');
       return;
