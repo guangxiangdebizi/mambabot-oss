@@ -7,7 +7,7 @@ const tool = {
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['requestId'],
     properties: {
-      requestId: { type: 'string', description: '本次派活唯一标识，重试保持不变' },
+      requestId: { type: 'string', description: '本次派活唯一标识，原样重试保持不变，修改任务或模型请换新标识' },
       title: { type: 'string', description: '新对话标题，1–80 字' },
       message: { type: 'string', description: '首条消息或追加任务；仅开窗时可省略' },
       id: { type: 'string', description: '追加任务的原对话 ID，新建时不填' },
@@ -16,6 +16,8 @@ const tool = {
     },
   },
 };
+
+const digest = (values) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
 export function projectDispatch({ store, runs, projects, projectConfig, runtimeOf, resolveRuntime, queue, create, send }) {
   const pending = new Map();
@@ -48,7 +50,12 @@ export function projectDispatch({ store, runs, projects, projectConfig, runtimeO
     if (typeof requestId !== 'string' || !requestId.trim() || Object.keys(args).some((k) => !Object.hasOwn(tool.inputSchema.properties, k) || typeof args[k] !== 'string')) throw new Error('需要 requestId 和有效的派活参数');
     const name = title?.replace(/\s+/g, ' ').trim();
     if (id ? (!message?.trim() || title) : (!name || name.length > 80)) throw new Error('新对话需要 1–80 字标题，追加任务需要原对话 ID 和消息');
-    const key = createHash('sha256').update(JSON.stringify([projectId, sourceId, id || '', requestId])).digest('hex');
+    // Keep the lookup key stable across upgrades. Compare the caller's input, never today's
+    // project defaults, the title the owner may have edited, or the runtime that finally ran.
+    const key = digest([projectId, sourceId, id || '', requestId]);
+    const text = message?.trim() || '';
+    const dispatchDigest = digest([name || '', text, runtime || '', model || '', effort || '']);
+    const conflict = (targetId) => new Error(`requestId 冲突：已用于不同的派活参数${targetId ? '（/#' + targetId + '）' : ''}。请核对原任务，新任务请换用新的 requestId`);
     const guard = (c) => {
       if (!c || !allowed(c, sourceId, projectId)) throw new Error('只能跟进当前项目中由本对话派出的任务');
       return c;
@@ -59,10 +66,22 @@ export function projectDispatch({ store, runs, projects, projectConfig, runtimeO
       if (existing) {
         const prior = guard(store.get(existing.id));
         const job = prior.pendingSend;
-        if (job?.clientId === key && job.error && job.sourceId === sourceId && job.leafId === prior.leafId) {
+        const queued = job?.clientId === key;
+        const saved = queued ? job.body : prior.messages.find((m) => m.clientId === key);
+        const original = prior.dispatchKey === key ? prior.dispatchDigest : saved?.dispatchDigest;
+        if (!original) {
+          // Pre-upgrade entries still deduplicate. Their resolved settings cannot prove the
+          // original options, so never restart a failed job on the strength of its ID alone.
+          const oldText = queued ? saved?.text : saved?.parts?.find((p) => p.type === 'text')?.text;
+          if (oldText !== undefined && oldText !== text) throw conflict(prior.id);
+          if (queued && job.error) throw new Error(`旧版派活缺少原始参数，未重新排队。请先核对原任务 /#${prior.id}`);
+          return { id: prior.id, warning: '旧版派活无法核对全部原始参数，仅返回原对话状态，未再次派活' };
+        }
+        if (original !== dispatchDigest) throw conflict(prior.id);
+        if (queued && job.error && job.sourceId === sourceId && job.leafId === prior.leafId) {
           await queue.put(prior, { ...job, error: null, at: new Date().toISOString() });
         }
-        return prior.id;
+        return { id: prior.id };
       }
       const target = id ? guard(store.get(id)) : null;
       const defaults = await projectConfig.get(projectId);
@@ -75,14 +94,23 @@ export function projectDispatch({ store, runs, projects, projectConfig, runtimeO
         effort: effort || (!target && defaults.defaultEffort) || (match && !model ? base.settings?.effort : undefined), enqueue: true };
       if (caller(runId) !== run || !allowed(target, sourceId, projectId)) throw new Error('项目或授权已变更');
       if (target) {
-        await send(target, { ...selection, text: message, parentId: target.leafId }, key, sourceId);
-        return target.id;
+        await send(target, { ...selection, dispatchDigest, text: message, parentId: target.leafId }, key, sourceId);
+        return { id: target.id };
       }
-      const result = await create({ ...selection, projectId, message: message ? { text: message } : null }, key, { title: name, sourceId });
-      return result.conversation.id;
+      const result = await create({ ...selection, projectId, message: message ? { text: message } : null }, key, { title: name, sourceId, dispatchDigest });
+      return { id: result.conversation.id };
     };
-    if (!pending.has(key)) pending.set(key, execute().finally(() => pending.delete(key)));
-    return state(guard(store.get(await pending.get(key))));
+    let active = pending.get(key);
+    if (active) {
+      if (active.dispatchDigest !== dispatchDigest) throw conflict();
+    } else {
+      active = { dispatchDigest, result: execute().finally(() => pending.delete(key)) };
+      pending.set(key, active);
+    }
+    const { id: childId, warning } = await active.result;
+    const result = state(guard(store.get(childId)));
+    if (warning) result.warning = warning;
+    return result;
   }
   return { name: tool.name, call, allowed, toolsFor: (runId) => eligible(caller(runId)) ? [tool] : [] };
 }
