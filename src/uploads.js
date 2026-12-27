@@ -150,9 +150,18 @@ export class UploadStore {
       for (const u of ids.map((id) => this.cleaned(id)).filter(Boolean)) {
         const copy = await copyOf(u);
         if (!copy) continue;
-        back.push(u);
         await mkdir(dirname(u.path), { recursive: true, mode: 0o700 });
-        await copyFile(copy, u.path, constants.COPYFILE_FICLONE);
+        // A crash during the copy must not leave a partially written file at its final path.
+        const tmp = join(dirname(u.path), `.restore-${randomUUID()}.tmp`);
+        try {
+          await copyFile(copy, tmp, constants.COPYFILE_FICLONE);
+          if ((await stat(tmp)).size !== u.size) throw Object.assign(new Error('附件副本大小不符，恢复已中止'), { status: 409 });
+          await rename(tmp, u.path);
+          back.push(u);
+        } catch (err) {
+          await rm(tmp, { force: true }).catch(() => {});
+          throw err;
+        }
       }
     } catch (err) { // the disk is full, say: all or nothing
       for (const u of back) await this.#deleteFile(u).catch(() => {});

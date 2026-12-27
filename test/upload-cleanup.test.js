@@ -291,6 +291,59 @@ test('with much to go through the page has the total at once, and hears when the
   } finally { delete uploadCleanup.look; }
 });
 
+test('a failed first snapshot leaves the files available and a new preview can retry', async () => {
+  const a = await file('report.txt');
+  const { snapshots } = ctx.app;
+  const { token, until } = await c.api('POST', store('/preview'), { kind: 'unused' });
+  assert.ok(until);
+  snapshots.tick = async () => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }); };
+  try {
+    assert.equal((await get(store('/clean'), { token })).status, 507);
+  } finally { delete snapshots.tick; }
+  assert.equal(readFileSync(a.path, 'utf8'), 'report.txt content');
+  assert.ok(ctx.app.uploads.get(a.id));
+  const done = await cleanUp({ kind: 'unused' });
+  assert.equal(done.files, 1);
+  assert.equal((await c.api('POST', store('/restore'), { at: done.at })).files, 1);
+  assert.equal(readFileSync(a.path, 'utf8'), 'report.txt content');
+});
+
+test('a truncated upload is kept even when its snapshot matches it', async () => {
+  const a = await file('report.txt');
+  writeFileSync(a.path, 'short');
+  const { token } = await c.api('POST', store('/preview'), { kind: 'unused' });
+  assert.equal((await get(store('/clean'), { token })).status, 409);
+  assert.equal(readFileSync(a.path, 'utf8'), 'short');
+  assert.ok(ctx.app.uploads.get(a.id));
+});
+
+test('a partial snapshot never replaces a whole attachment or counts as a successful restore', async () => {
+  const a = await file('report.txt');
+  const { snapshots, uploads } = ctx.app;
+  const day = await snapshots.tick();
+  const retained = join(snapshots.root, day, 'uploads', a.id, a.name);
+  // Simulate an interrupted copy from a disk without hard links.
+  rmSync(retained);
+  for (const replacement of ['short', 'REPORT.TXT CONTENT']) {
+    writeFileSync(retained, replacement);
+    const { token } = await c.api('POST', store('/preview'), { kind: 'unused' });
+    assert.equal((await get(store('/clean'), { token })).status, 409);
+  }
+  assert.equal(readFileSync(a.path, 'utf8'), 'report.txt content');
+  assert.ok(uploads.get(a.id));
+
+  writeFileSync(retained, 'report.txt content');
+  const done = await cleanUp({ kind: 'unused' });
+  assert.equal(done.files, 1);
+  writeFileSync(retained, 'short');
+  assert.equal((await get(store('/restore'), { at: done.at })).status, 409);
+  assert.equal(uploads.cleaned(a.id).cleaned, done.at);
+  assert.ok(!existsSync(a.path));
+  writeFileSync(retained, 'report.txt content');
+  assert.equal((await c.api('POST', store('/restore'), { at: done.at })).files, 1);
+  assert.equal(readFileSync(a.path, 'utf8'), 'report.txt content');
+});
+
 test('a full disk: nothing goes when the clean-up cannot be written down', async () => {
   const a = await file('a.txt');
   const { uploads } = ctx.app;

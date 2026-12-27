@@ -249,7 +249,7 @@ export class UploadCleanup {
       const unknown = new Set(items.filter((u) => u.source === 'claude' && !u.from).map((u) => u.id));
       const origins = await findOrigins(this.report.files.filter(([file]) => dirname(file) === this.store.dir)
         .map(([file, there]) => [file, there.filter((id) => unknown.has(id))]).filter(([, there]) => there.length));
-      const held = items.length ? await this.snapshots.hold('uploads', items.map((u) => this.#rel(u))) : null;
+      const held = items.length ? await this.snapshots.hold('uploads', items.map((u) => ({ rel: this.#rel(u), size: u.size }))) : null;
       const until = held && await this.snapshots.lastDay(held);
       const at = new Date(this.now()).toISOString();
       items = pick(); // all of that took a moment; from here to the mark in the index nothing comes between
