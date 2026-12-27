@@ -348,6 +348,7 @@ export function createChatRoutes({
       id: crypto.randomUUID(), role: 'user', parentId, createdAt: new Date().toISOString(), status: 'done',
       parts: [{ type: 'text', text }], attachments: files.map((f) => uploads.publicView(f)), ...(clientId ? { clientId } : {}), ...(translation ? { translation } : {}),
     };
+    if (sourceId && body.dispatchDigest) userMessage.dispatchDigest = body.dispatchDigest;
     const { assistantMessage, run, titled } = await startTurn(conv, {
       appendUser: true, firstTitle: makeTitle(translation?.original || text || files[0].name),
       job, sourceId, expectedLeaf, expectedProjectId, transfer: bypassMaxRuns,
@@ -410,6 +411,7 @@ export function createChatRoutes({
       const intent = { text: input.text, attachments: input.files.map((f) => f.id), translation: input.translation,
         ignoreOffline: body.ignoreOffline === true,
         parentId: body.parentId ?? null, runtime: idOfRuntime(chosen.sel), model, effort, serviceTier, contextLimit };
+      if (sourceId && body.dispatchDigest) intent.dispatchDigest = body.dispatchDigest;
       if (!conv.title) conv.title = makeTitle(input.translation?.original || input.text || input.files[0].name);
       await queue.put(conv, { at: new Date().toISOString(), id: crypto.randomUUID(), clientId, sourceId,
         projectId: expectedProjectId, leafId: expectedLeaf, body: intent });
@@ -427,7 +429,7 @@ export function createChatRoutes({
     return sendJson(res, 201, await sends.once(clientId, startedBefore, () => startConversation(body, clientId)));
   }
 
-  async function startConversation(body, clientId, { title, sourceId } = {}) {
+  async function startConversation(body, clientId, { title, sourceId, dispatchDigest } = {}) {
     const rt = typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : defaultRuntime();
     if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
     let settings = { provider: rt.provider, account: rt.account, ...machineField(rt), ...defaultSel(catalogKey(rt)) };
@@ -452,7 +454,7 @@ export function createChatRoutes({
     }
     const conv = await store.create(settings);
     if (project) Object.assign(conv, { projectId: project.id, cwd: project.dir });
-    if (sourceId) Object.assign(conv, { title, dispatchedBy: sourceId, dispatchKey: clientId });
+    if (sourceId) Object.assign(conv, { title, dispatchedBy: sourceId, dispatchKey: clientId, dispatchDigest });
     let started;
     try {
       if (!input) {
