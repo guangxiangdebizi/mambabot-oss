@@ -33,7 +33,7 @@ import { guardUnsaved } from './unsaved.js';
 import { installPanelHistory } from './panel-history.js';
 import { temporaryLayers } from './layers.js';
 import './viewport.js'; // starts itself: puts the page back after the on-screen keyboard closes
-import { LatestRequest, failedConversation, loadFailure, mergeWindow } from './conversation-load.js';
+import { LatestRequest, failedConversation, loadFailure, mergeWindow, messageIndex } from './conversation-load.js';
 import { createApi } from './request.js';
 import { initLive, isConnectionError, openLive, reportLost, whenOnline } from './live.js';
 import { offlineText, openOffline, rememberConversation, showCached } from './offline-cache.js';
@@ -460,12 +460,12 @@ async function removeConversation(id, title) {
 
 /* ================= conversation & tree ================= */
 
-const byId = () => new Map((state.conv?.messages || []).map((m) => [m.id, m]));
+const byId = () => messageIndex(state.conv?.messages);
 function pathTo(leafId) {
   const map = byId();
   const out = [];
-  for (let m = map.get(leafId); m; m = map.get(m.parentId)) out.unshift(m);
-  return out;
+  for (let m = map.get(leafId); m; m = map.get(m.parentId)) out.push(m);
+  return out.reverse();
 }
 const childrenOf = (parentId) => (state.conv?.messages || [])
   .filter((m) => (m.parentId ?? null) === (parentId ?? null))
@@ -479,6 +479,7 @@ function deepestLeaf(id) {
   }
 }
 const visiblePath = () => (state.conv ? pathTo(state.conv.leafId) : []);
+const hasMessages = () => Boolean(state.conv && byId().get(state.conv.leafId));
 const runMessage = () => (state.run ? byId().get(state.run.messageId) : null);
 function isLive() {
   const m = runMessage();
@@ -820,7 +821,7 @@ function updateChrome() {
   const lc = getLifecycle();
   const stage = lc?.effectiveStage || 'onboarding';
   const project = currentProject();
-  const hasChat = Boolean(state.conv && visiblePath().length > 0);
+  const hasChat = hasMessages();
   const liveSteer = Boolean((runtimeInfo(joins) || rt)?.features?.liveSteer);
   if (!live) {
     if (outside) {
@@ -2119,8 +2120,8 @@ initPalette({
   openConversation: (id, opts) => { if (narrow.matches) setDrawer(false); openConversation(id, opts); },
   jumpToMessage: (mid) => chatActions.jumpToMessage(mid),
 });
-initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt, isLive, hasConversation: () => Boolean(state.conv && visiblePath().length > 0) });
-const rerenderEmpty = () => { updateChrome(); if (authed) renderList(); if (!state.conv || visiblePath().length === 0) renderMessages(); };
+initBehavior({ api, toast, isAuthed: () => authed, askAi: askAiPrompt, isLive, hasConversation: hasMessages });
+const rerenderEmpty = () => { updateChrome(); if (authed) renderList(); if (!hasMessages()) renderMessages(); };
 onUiConfigChange(rerenderEmpty);
 onLifecycleChange(rerenderEmpty);
 onBehaviorInsightsChange(rerenderEmpty);
@@ -2146,7 +2147,7 @@ initExtras({
 initDownloads();
 initHandoffDoc({
   api, toast, isAuthed: () => authed, currentProject, openPath, openSettings, isLive, isSending: () => state.sending,
-  currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: visiblePath().length > 0 && can('session') } : null),
+  currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: hasMessages() && can('session') } : null),
   sendInCurrent: (prompt) => send({ overrideText: prompt }),
   startWithHandoff: (_relPath, prompt) => { newChat(currentProject()?.id || null); setComposer(prompt); ui.input.focus(); },
 });
