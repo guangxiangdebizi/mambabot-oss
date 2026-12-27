@@ -13,7 +13,7 @@ import { ownParts } from './translate-meta.js';
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const DEFAULT_WINDOW_DAYS = 14;
 const MAX_CONVS = 60;
-const MAX_QUESTIONS = 18;
+const MAX_QUESTIONS = 14;
 const MAX_PREFS = 10;
 
 const SECRET_PATTERNS = [
@@ -22,8 +22,9 @@ const SECRET_PATTERNS = [
   /((?:password|passwd|secret|api[_-]?key|access[_-]?token|bearer)\s*[:=]\s*)['"]?[^\s'"]{6,}['"]?/gi,
 ];
 
-const PREF_RE = /(?:以后记住|请记住|帮我记住|我偏好|我喜欢|我习惯|不要再|千万别|原则上|默认都|prefer|remember that|always use|never use)/i;
-const QUESTION_RE = /[?？]|(?:怎么|如何|为啥|为什么|能否|能不能|可不可以|有没有|帮我|请问|what|how|why|can you|could you)/i;
+// Exclude only the 不要再 inside 要不要再. Another clause may still state a preference.
+const PREF_RE = /(?:以后记住|请记住|帮我记住|我偏好|我喜欢|我习惯|(?<!要 ?)不要再|千万别|原则上|默认都|prefer|remember that|always use|never use)/i;
+const QUESTION_RE = /[?？]|(?:怎么|如何|为啥|为什么|能否|能不能|可不可以|有没有|要 ?不要再|帮我|请问|what|how|why|can you|could you)/i;
 const META_PROMPT_RE = /^(?:请读取我最近的本机使用习惯洞察|请调用 get_behavior_insights|我想自定义一下 MambaBot|请结合当前平台)/;
 
 export function redactSecrets(text) {
@@ -63,6 +64,7 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
     .slice(0, MAX_CONVS);
 
   const questions = [];
+  const seenQuestions = new Set();
   const preferences = [];
   const providers = {};
   const projectCounts = new Map();
@@ -81,15 +83,19 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
       projectCounts.set(pName, (projectCounts.get(pName) || 0) + 1);
     }
 
+    totalUserTurns += userMsgs.length;
     for (const m of userMsgs) {
-      totalUserTurns += 1;
+      if (preferences.length >= MAX_PREFS && questions.length >= MAX_QUESTIONS) break;
       const clean = cleanUserText(extractTextOfMessage(m), texts);
       if (!clean || clean.length < 6 || META_PROMPT_RE.test(clean)) continue;
       const ts = m.createdAt || conv.updatedAt || '';
-      if (PREF_RE.test(clean) && preferences.length < MAX_PREFS) {
+      if (preferences.length < MAX_PREFS && PREF_RE.test(clean)) {
         preferences.push({ convId: conv.id, title: conv.title || texts.untitled, text: clean.slice(0, 180), at: ts });
       }
-      if ((QUESTION_RE.test(clean) || clean.length >= 16) && questions.length < MAX_QUESTIONS) {
+      if (questions.length < MAX_QUESTIONS && (clean.length >= 16 || QUESTION_RE.test(clean))) {
+        const key = clean.slice(0, 36).toLowerCase();
+        if (seenQuestions.has(key)) continue;
+        seenQuestions.add(key);
         questions.push({
           convId: conv.id,
           title: (conv.title || clean.slice(0, 28)).trim(),
@@ -99,16 +105,6 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
         });
       }
     }
-  }
-
-  // Deduplicate very similar user questions while keeping newest first
-  const seen = new Set();
-  const uniqueQuestions = [];
-  for (const q of questions) {
-    const key = q.text.slice(0, 36).toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    uniqueQuestions.push(q);
   }
 
   const topProjects = [...projectCounts.entries()]
@@ -124,7 +120,7 @@ export function analyzeConversations(conversations, { sinceMs = 0, nowMs = Date.
     providers,
     topProjects,
     preferences,
-    questions: uniqueQuestions.slice(0, 14),
+    questions,
     evidence: evidence.slice(0, 12),
   };
 }
