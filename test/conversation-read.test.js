@@ -3,6 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { conversationPage, conversationToolCall, linkNote, linkedIds } from '../src/conversation-read.js';
+import { pathTo, resumePlan } from '../src/store.js';
 import { RunTools } from '../src/run-tools.js';
 import { isSafeTaskTool } from '../src/task-tool-policy.js';
 import { client, makeDirs, request, startApp } from './helpers.js';
@@ -63,6 +64,46 @@ test('a long chat: every message once, in order, whatever its length', () => {
   assert.ok(!pages.some((p) => p.messages.some((m) => /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(m.text))), 'no character is cut in two');
   // No page but the last is mostly empty: a short last question does not hide the long reply before it.
   for (const p of pages.slice(0, -1)) assert.ok(Buffer.byteLength(JSON.stringify(p.messages, null, 2)) > 8 * 1024 * 0.9);
+});
+
+test('branch walks still resolve out-of-order parents and ignore siblings', () => {
+  const start = user('root', null, 'first');
+  const middle = reply('mid', 'root', 'second', { sessionId: 's', tailUuid: 'tip' });
+  const end = user('leaf', 'mid', 'third');
+  const sibling = reply('other', 'root', 'other');
+  const conv = chat([start, end, sibling, middle], { leafId: end.id });
+  assert.deepEqual(pathTo(conv, end.id), [start, middle, end]);
+  assert.deepEqual(resumePlan(conv, end.id).resume, { sessionId: 's', at: 'tip', fork: true });
+  assert.deepEqual(readAll(conv).texts, ['first', 'second', 'third']);
+});
+
+test('a window of recent entries does not inspect every old attachment', () => {
+  const history = [];
+  for (let i = 0; i < 1000; i++) {
+    history.push(user('u' + i, history.at(-1)?.id || null, '常规问题'.repeat(20), {
+      attachments: [{ id: 'file' + i, name: 'file.txt' }],
+    }));
+  }
+  const conv = chat([...history, reply('empty', 'u999', [{ type: 'tool', name: 'Read' }])]);
+  const marked = [];
+  const first = conversationPage(conv, null, 1024, id => { marked.push(id); return null; });
+  assert.ok(first.before && first.messages.length > 0);
+  assert.equal(first.messages.at(-1).text, history.at(-1).parts[0].text);
+  assert.ok(marked.length <= first.messages.length + 1, 'only the page and one look-ahead');
+  assert.equal(readAll(conv).texts.length, history.length);
+});
+
+test('a split includes the longest JSON suffix that fits, even with escapes and lone surrogates', () => {
+  const chars = [...'a"\\\n\t\r\b\f\x00\x1f é界😀\ud800!\udfff/'];
+  const size = v => Buffer.byteLength(JSON.stringify(v, null, 2));
+  for (const c of chars) {
+    const text = 'x'.repeat(1000) + c + 'end';
+    const part = { from: text.length, to: text.length, of: text.length };
+    const bytes = size({ role: 'user', at, text: '', part }) + size(c + 'end') - 2;
+    const conv = chat([user('u', null, text)]);
+    assert.equal(conversationPage(conv, null, bytes).messages[0].text, c + 'end');
+    assert.equal(conversationPage(conv, null, bytes - 1).messages[0].text, 'end');
+  }
 });
 
 test('what is in an entry: words only, additions as the owner\'s, how a reply ended', () => {

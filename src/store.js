@@ -321,12 +321,30 @@ export function migrate(conv) {
   return true;
 }
 
+/**
+ * Walk from the leaf towards the root. Messages are appended after their parents, so
+ * a reader that stops at the last few entries need not index the entire conversation.
+ */
+export function* ancestors(conv, id) {
+  const { messages } = conv;
+  let remaining = messages.length;
+  for (let i = messages.length - 1; id != null && i >= 0; i--) {
+    const m = messages[i];
+    if (m.id !== id) continue;
+    yield m;
+    id = m.parentId;
+    remaining--;
+  }
+  // Preserve the old lookup for out-of-order histories. Bound even a malformed chain.
+  if (id == null || !remaining) return;
+  const byId = new Map();
+  for (const m of messages) byId.set(m.id, m);
+  for (let m = byId.get(id); m && remaining-- > 0; m = byId.get(m.parentId)) yield m;
+}
+
 /** Messages from the root to `leafId`, in order. */
 export function pathTo(conv, leafId) {
-  const byId = new Map(conv.messages.map((m) => [m.id, m]));
-  const path = [];
-  for (let m = byId.get(leafId); m; m = byId.get(m.parentId)) path.unshift(m);
-  return path;
+  return Array.from(ancestors(conv, leafId)).reverse();
 }
 
 /**
@@ -334,9 +352,10 @@ export function pathTo(conv, leafId) {
  * reply, or null for the first turn). Walks up to the nearest reply that has a Claude session.
  */
 export function resumePlan(conv, parentId) {
-  const byId = new Map(conv.messages.map((m) => [m.id, m]));
-  let m = byId.get(parentId);
-  while (m && !(m.role === 'assistant' && m.sessionId)) m = byId.get(m.parentId);
+  let m;
+  for (const prior of ancestors(conv, parentId)) {
+    if (prior.role === 'assistant' && prior.sessionId) { m = prior; break; }
+  }
   if (!m) return { ok: true, resume: null };
   if (m.tipKey && conv.tips[m.sessionId] === m.tipKey) return { ok: true, resume: { sessionId: m.sessionId } };
   if (m.tailUuid) return { ok: true, resume: { sessionId: m.sessionId, at: m.tailUuid, fork: true } };
