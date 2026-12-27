@@ -1,4 +1,4 @@
-import { installCodeCopyHandler, renderMarkdown } from './markdown.js';
+import { installCodeCopyHandler, renderMarkdown, renderMarkdownTail } from './markdown.js';
 import { hydrateIcons, icon } from './icons.js';
 import { showWaiting } from './waiting.js';
 import { compactAdvice, recordBoundary } from './compact-advice.js';
@@ -1250,20 +1250,25 @@ const resetLive = (msg) => Object.assign(liveText, { msgId: msg.id, media: msg.m
 
 /** One text part of a reply as Markdown (reused while a reply streams and the text is the same). */
 function textNode(msg, i, text, mdOpts, live) {
-  const build = () => {
-    const div = el('div', 'md');
-    div.append(renderMarkdown(text, document, mdOpts));
-    linkPaths(div);
-    return div;
-  };
   if (!live) {
-    if (liveText.msgId === msg.id) liveText.msgId = null;
-    return build();
+    if (liveText.msgId === msg.id) { liveText.msgId = null; liveText.parts = []; }
+    const node = el('div', 'md');
+    node.append(renderMarkdown(text, document, mdOpts));
+    linkPaths(node);
+    return node;
   }
   const hit = liveText.parts[i];
-  if (hit?.text === text) return hit.node;
-  const node = build();
-  liveText.parts[i] = { text, node };
+  const growing = i === msg.parts.length - 1;
+  if (hit?.text === text) {
+    if (!growing) hit.keys = undefined; // only the active tail needs block keys
+    return hit.node;
+  }
+  const node = hit?.node || el('div', 'md');
+  const { keep, keys, tail } = renderMarkdownTail(text, document, mdOpts, hit?.keys);
+  linkPaths(tail);
+  while (node.childNodes.length > keep) node.lastChild.remove();
+  node.append(tail);
+  liveText.parts[i] = { text, node, keys: growing ? keys : undefined };
   return node;
 }
 
