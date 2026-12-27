@@ -162,6 +162,76 @@ test('what the owner does in the meantime comes first; the history says why it d
   assert.equal(w.notes.length, 1, 'nothing more to tell');
 }));
 
+test('a task changed before its run hits a limit does not schedule that old run', () => each([
+  [{ enabled: false }], [{ prompt: '改成周报' }], [{ rerun: null }],
+], async (dirs, changes) => {
+  const at = local(20, 30);
+  const w = await world(dirs, at, { tasks: [daily({ updatedAt: at.toISOString() })] });
+  await w.s.tick();
+  const { updatedAt } = w.s.get('a');
+  await w.s.update('a', { ...changes, ifUpdatedAt: updatedAt });
+  await w.hitLimit();
+  assert.equal(w.s.get('a').reruns, undefined);
+  assert.deepEqual(w.notes, [['task_failed', 'high', REFUSAL]]);
+  assert.equal(w.reads, 0);
+  await w.at(21, 2);
+  assert.deepEqual(w.again, []);
+}));
+
+test('a new run after an edit, and an automatically disabled one-off task, keep their retry', () => each([
+  [daily()], [daily({ scheduleKind: 'once', runAt: local(20, 30).toISOString(), cron: '' })],
+], async (dirs, task) => {
+  const w = await world(dirs, local(20, 29), { tasks: [task] });
+  await w.s.update('a', { name: '新任务' });
+  await w.at(20, 30);
+  if (task.scheduleKind === 'once') assert.equal(w.s.get('a').enabled, false);
+  await w.hitLimit();
+  await w.at(21, 2);
+  assert.equal(w.again.length, 1);
+}));
+
+test('regular runs and chat changes win even while a remote service refresh is pending', () => each([
+  ['已到下一次执行的时间', (w) => { w.clock.t = local(21, 3).getTime(); }],
+  ['对话里已经继续了', (w, rec) => { w.chats.get(rec.conversationId).leafId = 'next'; }],
+  ['对话已删除', (w, rec) => { w.chats.delete(rec.conversationId); }],
+], async (dirs, why, change) => {
+  const w = await world(dirs, local(20, 30), { tasks: [daily({ cron: '30 20 * * *' })] });
+  await w.s.tick();
+  const rec = await w.hitLimit();
+  w.s.get('a').nextRunAt = local(21, 3).toISOString();
+  w.s.reruns.limitOver = async () => { change(w, rec); };
+  await w.at(21, 2);
+  assert.equal(w.again.length, 0, why);
+  assert.deepEqual(w.history(), [['cron', 'error', '额度 21:00 重置，没有再跑：' + why]]);
+  assert.equal(w.s.get('a').reruns, undefined);
+  assert.equal(w.notes.length, 1);
+}));
+
+test('a newer manual or regular run supersedes a late failure, but a handover has its own input', () => each([
+  ['manual', false], ['cron', false], ['after', true],
+], async (dirs, trigger, retry) => {
+  const w = await world(dirs, local(20, 30), { tasks: [daily()] });
+  await w.s.tick();
+  const first = w.s.runLog.runs[0];
+  await w.s.execute(w.s.get('a'), { trigger });
+  await w.end({ status: 'done' }); // newer run settles first
+  await w.hitLimit();
+  await w.at(21, 2);
+  assert.deepEqual(w.again.map(x => x.conv), retry ? [first.conversationId] : [], trigger);
+}));
+
+test('an edit made during a run still cancels its retry across a restart', () => each([[]], async (dirs) => {
+  const w = await world(dirs, local(20, 30), { tasks: [daily()] });
+  await w.s.tick();
+  await w.s.update('a', { prompt: '新日报' });
+  await w.s.runLog.writeChain;
+  const next = await world(dirs, local(20, 40), { chats: w.chats });
+  await next.hitLimit();
+  await next.at(21, 2);
+  assert.deepEqual(next.again, []);
+  assert.deepEqual(next.notes, [['task_failed', 'high', REFUSAL]]);
+}));
+
 test('a task that was edited while the usage was being read still tells its failure; a deleted one does not', () => each([
   [(w) => w.s.update('a', { prompt: 'y' }), [['task_failed', 'high', REFUSAL]]], [(w) => w.s.remove('a'), []],
 ], async (dirs, act, told) => {

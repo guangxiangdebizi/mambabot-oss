@@ -72,6 +72,7 @@ export function workflowSnapshot(scheduler, task, { upstream, requestKey }) {
     projectId: task.projectId,
     ...(upstream ? { parentRunId: upstream.runId, parentTaskId: upstream.id } : {}),
     ...(requestKey ? { requestKey } : {}),
+    taskUpdatedAt: task.updatedAt ?? null,
     nextIds: children(scheduler.tasks, task.id).filter(t => t.enabled).map(t => t.id),
     hookVersion: scheduler.hooks[task.id]?.version || null,
   };

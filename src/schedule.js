@@ -368,7 +368,11 @@ export class TaskScheduler {
     if (this.hooks[id]?.hash && change.scheduleKind && change.scheduleKind !== 'webhook') {
       throw new Error('请先在任务详情撤销外部触发密钥');
     }
-    Object.assign(task, change, { updatedAt: this.now().toISOString(), updatedBy: by });
+    // updatedAt is also a revision. Two edits in the same millisecond must not share it.
+    const previous = Date.parse(task.updatedAt);
+    const now = this.now().getTime();
+    const updatedAt = new Date(now <= previous ? previous + 1 : now).toISOString();
+    Object.assign(task, change, { updatedAt, updatedBy: by });
     this.reruns?.drop(task, input.rerun === null ? '已取消' : change.enabled === false ? '任务已停用' : '任务已修改');
     task.nextRunAt = !task.enabled || eventKind(task.scheduleKind) ? null : (task.scheduleKind === 'once' ? task.runAt : nextRun(task.cron, this.now()).toISOString());
     await this.save();
