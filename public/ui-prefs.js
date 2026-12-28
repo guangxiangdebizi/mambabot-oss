@@ -16,7 +16,7 @@ export const MODULE_CATALOG = [
   { id: 'files', title: '文件与阅读器', group: 'workspace', desc: '浏览项目与远程目录，在线阅读 PDF/Word/Excel/代码' },
   { id: 'terminal', title: '终端面板', group: 'workspace', desc: '交互式终端并实时查看 AI 执行过的命令与输出' },
   { id: 'browser', title: '云端浏览器', group: 'workspace', requires: 'browser', desc: '实时观看与接管服务器浏览器（扫码/验证）' },
-  { id: 'side', title: '旁路提问', group: 'workspace', desc: '回复进行中随时右侧插话提问（/btw），不打断主线' },
+  { id: 'side', title: '旁路提问', group: 'workspace', desc: '空闲或回复中都能单独提问（/btw），不写入主对话' },
   { id: 'daily', title: '每日任务', group: 'center', requires: 'planner', desc: '今日时间块计划、逐项打卡与备注' },
   { id: 'todos', title: '待办清单', group: 'center', desc: '永不过期的长期 Todo List，AI 也能帮你记' },
   { id: 'memory', title: '共享记忆与蒸馏', group: 'center', desc: '跨电脑与多 AI 厂商共享协作记忆，定期自动蒸馏' },

@@ -54,7 +54,7 @@ import { el, iconButton } from './dom.js';
 import { initMonitor, openMonitor } from './monitor.js';
 import { initCenter, openCenter, refreshCenter } from './center.js';
 import {
-  buildEmptyStarters, getLifecycle, getUiConfig, initUiPrefs, onLifecycleChange, onUiConfigChange,
+  buildEmptyStarters, getLifecycle, getUiConfig, initUiPrefs, isModuleEnabled, onLifecycleChange, onUiConfigChange,
   startAppEvents, stopAppEvents,
 } from './ui-prefs.js';
 import { buildBehaviorNudge, initBehavior, noteWorkspacePick, onBehaviorAuthed, onBehaviorInsightsChange, onBehaviorLoggedOut, setBehaviorInsights, syncBehaviorDock } from './behavior.js';
@@ -164,7 +164,7 @@ const state = {
   openProjects: new Set(), // expanded in the sidebar
   draftProject: null, // project of a chat that does not exist yet
   defaultDir: '',
-  askMode: 'add', // while a reply runs: 'add' joins the running turn, 'ask' is a side question (/btw)
+  askMode: 'add', // 'add' goes to the main chat (补充 during a reply), 'ask' is a side question (/btw)
 };
 const MSG_PAGE = 30;
 // Each chat has its own composer: unsent text, uploaded attachments and 补充/提问 mode stay with it.
@@ -812,22 +812,30 @@ function updateChrome() {
   const outside = isAgentId(currentRuntime()); // an agent on another platform
   const gone = outside && !rt && state.runtimes.length > 0;
   if (gone !== (ui.composerError.textContent === GONE)) setError(ui.composerError, gone ? GONE : '');
-  const canBtw = rt?.features?.btw !== false;
+  const canBtw = rt?.features?.btw !== false && isModuleEnabled('side');
   if (!canBtw && state.askMode === 'ask') state.askMode = 'add';
-  const asking = live && canBtw && state.askMode === 'ask';
+  const asking = state.askMode === 'ask';
   const queuedCount = (runMessage()?.queued || []).filter((q) => !q.sending).length;
   const steerMode = live && !waits && !asking && (queuedCount > 0 || hasContent);
   const showStop = live && (!hasContent || !asking);
   ui.stop.hidden = !showStop;
   ui.send.hidden = live && !hasContent;
-  ui.askMode.hidden = !live || !canBtw;
+  ui.askMode.hidden = !canBtw;
+  const mainMode = ui.askMode.querySelector('[data-mode="add"]');
+  const mainLabel = live ? '补充' : '对话';
+  if (mainMode.textContent !== mainLabel) {
+    mainMode.textContent = mainLabel;
+    mainMode.title = live ? '补充要求：AI 完成当前步骤后看到，进入主任务' : '发送到主对话';
+  }
   for (const b of ui.askMode.querySelectorAll('button')) b.setAttribute('aria-checked', String(b.dataset.mode === state.askMode));
   const lc = getLifecycle();
   const stage = lc?.effectiveStage || 'onboarding';
   const project = currentProject();
   const hasChat = hasMessages();
   const liveSteer = Boolean((runtimeInfo(joins) || rt)?.features?.liveSteer);
-  if (!live) {
+  if (asking) {
+    ui.input.placeholder = '旁路提问，不写入主对话…';
+  } else if (!live) {
     if (outside) {
       ui.input.placeholder = gone ? '先换一个服务' : `发给「${who}」，只发这段文字`;
     } else if (stage === 'onboarding') {
@@ -840,9 +848,9 @@ function updateChrome() {
   } else if (waits) {
     ui.input.placeholder = '等它回应后再发下一条';
   } else if (stage === 'onboarding') {
-    ui.input.placeholder = asking ? '旁路提问，不打断当前任务' : (liveSteer ? `发送后将追加到 ${who} 的下一步` : `排队补充给 ${who}（快进键立即打断）`);
+    ui.input.placeholder = liveSteer ? `发送后将追加到 ${who} 的下一步` : `排队补充给 ${who}（快进键立即打断）`;
   } else {
-    ui.input.placeholder = asking ? '旁路提问…' : (liveSteer ? '追加到下一步…' : '继续补充…');
+    ui.input.placeholder = liveSteer ? '追加到下一步…' : '继续补充…';
   }
   if (ui.composerHint) {
     const steerHint = live && !waits && !asking && hasContent && lc?.effective?.showSteerHint;
@@ -1239,9 +1247,7 @@ function compactNote(part) {
 function sendCommand(text) {
   if (!state.conv?.id) { toast('当前对话还没有内容'); return; }
   if (isLive() || state.sending) { toast('请等这条回复结束'); return; }
-  ui.input.value = text;
-  autosize();
-  send();
+  send({ overrideText: text });
 }
 
 // The streaming reply's parts as built last time: only the one still growing is rebuilt.
@@ -1567,7 +1573,6 @@ async function ensureConversation() {
 }
 
 function afterStart(res) {
-  state.askMode = 'add';
   state.conv.leafId = res.leafId;
   state.run = { id: res.run.id, messageId: res.run.messageId };
   const req = res.assistantMessage.requested;
@@ -1591,7 +1596,7 @@ function restoreComposer(text, attachments = []) {
 /**
  * Sends the composer. The message shows at once (marked 发送中) and the composer clears; if the
  * request fails both come back with the reason. A new chat is created by the same request.
- * While a reply runs the text joins it (补充) or goes to a side question (提问, or /btw …).
+ * Side questions stay separate even if the main reply ends while the question is being typed.
  */
 async function send(extra = {}) {
   if (state.conv?.waitingSend) { toast('这条对话有排队消息，请先撤回或等它开始'); return; }
@@ -1612,7 +1617,7 @@ async function send(extra = {}) {
     return;
   }
   const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/);
-  if (btw || (isLive() && state.askMode === 'ask')) {
+  if (btw || (fromComposer && state.askMode === 'ask')) {
     const question = btw ? (btw[1] || '').trim() : text;
     if (!question) { setError(ui.composerError, '用法：/btw 你的问题'); return; }
     if (ready.length) { setError(ui.composerError, '旁路提问不能带附件'); return; }
@@ -1811,6 +1816,7 @@ function appendToComposer(block) {
 
 /** A side answer, pasted into the composer as background for the next message. */
 function bringBtw(b) {
+  state.askMode = 'add';
   appendToComposer(`（以下是刚才的一条旁路问答，供参考）\n${quoteLines(`问：${b.question}`)}\n>\n${quoteLines(`答：${b.answer}`)}`);
 }
 
@@ -1979,6 +1985,7 @@ const doLogout = async () => {
 };
 const askAiPrompt = (text) => {
   if (state.conv?.id || isLive()) newChat(null);
+  state.askMode = 'add';
   setComposer(text);
   send();
 };
@@ -2040,7 +2047,12 @@ initCenter({
   open: { memory: openMemory, tasks: openTasks, monitor: openMonitor },
   prefs: () => state.prefs || {},
   openConversation: (cid) => openConversation(cid),
-  runTodoWithAi: (todo) => { newChat(todo.projectId || null); setComposer(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`); send(); },
+  runTodoWithAi: (todo) => {
+    newChat(todo.projectId || null);
+    state.askMode = 'add';
+    setComposer(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`);
+    send();
+  },
   currentProject, projects: () => state.projects,
 });
 initProjectSettings({ api, toast, refreshList, findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
@@ -2297,7 +2309,7 @@ initQuote({
   messages: ui.messages, scroller: ui.scroller, composer: ui.composer, jump: ui.jump,
   append: appendToComposer, askSide, canSide: () => can('btw'),
 });
-// 补充 / 提问 while a reply runs.
+// 对话 (补充 while a reply runs) / 提问.
 ui.askMode.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-mode]');
   if (!b) return;

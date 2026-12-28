@@ -6,7 +6,7 @@
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { login, makeDirs, startApp } from '../test/helpers.js';
+import { login, makeDirs, startApp, until } from '../test/helpers.js';
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
 const args = process.argv.slice(2);
@@ -28,7 +28,10 @@ async function newChat(text = 'echo 你好') {
   }
   throw new Error('no run became free');
 }
-await post('/api/prefs', { maxRuns: 6, translate: { lang: 'en', runtime: 'claude', model: 'haiku', effort: 'low' } }, 'PUT');
+// The translation preference is validated against the asynchronously loaded model list.
+await until(() => ctx.app.catalog.modelsFor('claude').length, 'Claude models');
+const setup = await post('/api/prefs', { maxRuns: 6, translate: { lang: 'en', runtime: 'claude', model: 'haiku', effort: 'low' } }, 'PUT');
+if (setup.error) throw new Error(setup.error);
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined, args: process.getuid?.() === 0 ? ['--no-sandbox'] : [] });
 const PHONE = { width: 360, height: 780, touch: true };
@@ -106,6 +109,48 @@ function inspectBar() {
 
 const WIDTHS = [320, 340, 360, 375, 390, 393, 412, 430, 431, 768, 1280];
 const parts = {
+  /** A question can be the first thing typed, or outlive the reply it was about. */
+  async ask(check) {
+    for (const size of [PHONE, DESKTOP]) {
+      const c = await context(size);
+      const page = await open(c);
+      const label = sizeName(size);
+      const main = page.locator('#ask-mode [data-mode=add]');
+      const ask = page.locator('#ask-mode [data-mode=ask]');
+      const bring = '#sd-feed [data-action=bring]';
+      const submit = () => size.touch ? page.tap('#send') : page.press('#input', 'Enter');
+      await page.waitForSelector('#messages .empty');
+      check(`${label}: new chat defaults to 对话`, await main.isVisible() && await main.innerText() === '对话' && await main.getAttribute('aria-checked') === 'true');
+      await page.tapOn('#ask-mode [data-mode=ask]');
+      await page.fill('#input', '还没开始，可以先问吗？');
+      await submit();
+      await page.waitForSelector(bring);
+      check(`${label}: first question answered only in side panel`, await page.locator('#messages .msg').count() === 0 && (await page.innerText('#sd-feed')).includes('还没开始'));
+      await page.tapOn(bring);
+      check(`${label}: 带入对话 switches back to main`, await main.getAttribute('aria-checked') === 'true' && (await page.inputValue('#input')).includes('还没开始'));
+      if (!size.touch) await page.click('#sd-close');
+      await page.fill('#input', 'steps');
+      await submit();
+      await live(page);
+      check(`${label}: 补充 while running`, await main.innerText() === '补充');
+      await page.tapOn('#ask-mode [data-mode=ask]');
+      await page.fill('#input', '结束后再问');
+      await page.waitForSelector('#ask-mode [data-mode=add]:text-is("对话")');
+      check(`${label}: idle keeps 提问 selected`, await ask.getAttribute('aria-checked') === 'true' && await page.getAttribute('#send', 'aria-label') === '旁路提问');
+      await page.shot(`ask-idle-${size.width}`);
+      await submit();
+      await page.locator(bring).nth(1).waitFor();
+      check(`${label}: idle question stays out of chat`, await page.locator('#messages .msg').count() === 2 && (await page.innerText('#sd-feed')).includes('结束后再问'));
+      await page.evaluate(async () => {
+        const { getUiConfig, setUiConfig } = await import('/ui-prefs.js');
+        const cfg = getUiConfig();
+        setUiConfig({ ...cfg, modules: { ...cfg.modules, side: false } });
+      });
+      check(`${label}: turning off 提问 restores main sending`, await ask.isHidden() && await page.getAttribute('#send', 'aria-label') === '发送');
+      await c.close();
+    }
+  },
+
   /** Every width, with and without the translate switch, in every state the row can be in. */
   async bar(check) {
     const plain = await newChat();

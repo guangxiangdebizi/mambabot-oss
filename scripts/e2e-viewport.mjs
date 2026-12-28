@@ -159,7 +159,7 @@ if (ENGINE === 'chromium') { // 6 双指缩放后的平移（手势只能经 Chr
   await ctx.addCookies([{ name, value, url: app.origin }]);
   const page = await ctx.newPage();
   await page.goto(`${app.origin}/#${id}`);
-  await page.waitForSelector('#ask-mode:not([hidden])');
+  await page.waitForSelector('#stop:not([hidden])');
   const state = () => page.evaluate(() => {
     const e = document.documentElement;
     const box = document.getElementById('composer').getBoundingClientRect();
