@@ -124,3 +124,39 @@ test('Rust declines live, legacy and corrupt files, including JSON with lone sur
   await writeFile(file, JSON.stringify(conv));
   assert.equal((await read(conv.id)).id, conv.id, 'still serving valid files');
 });
+
+test('a rename during a second cold read affects resident matches in both directions', async () => {
+  const cold = { id: 'slow', title: '' };
+  for (const title of ['needle', 'other']) {
+    const hot = { id: 'open', title };
+    const store = {
+      resident: (id) => id === hot.id ? hot : undefined,
+      async peek(id) {
+        if (id === hot.id) return hot;
+        await new Promise((resolve) => setImmediate(resolve));
+        hot.title = title === 'needle' ? 'other' : 'needle';
+        return null;
+      },
+    };
+    const hits = await searchConversations(store, [hot, cold], 'needle');
+    assert.equal(hits.has(hot.id), hot.title === 'needle');
+  }
+});
+
+test('a native response cannot override a later edit or deletion in its batch', async () => {
+  const first = { id: 'first', title: 'needle' };
+  for (const current of [null, { ...first, title: 'changed' }]) {
+    let live;
+    const store = {
+      resident: (id) => id === first.id ? live : undefined,
+      async reader(id) {
+        if (id === first.id) return { titleMatched: true, matchCount: 1, matchedMessageId: null, snippet: null };
+        await new Promise((resolve) => setImmediate(resolve));
+        live = current;
+        return null;
+      },
+      async peek() { return live; },
+    };
+    assert.equal((await searchConversations(store, [first, { id: 'slow' }], 'needle')).size, 0);
+  }
+});

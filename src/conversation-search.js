@@ -45,22 +45,26 @@ export async function searchConversations(store, convs, query, { want = Infinity
   // The default title isn't stored. It may supply only some words of an AND query.
   const rest = terms.filter((term) => !titleMatches({}, term));
   const untitled = rest.length === terms.length ? test : fileTest(rest);
-  async function match(conv) {
-    // A live or recently released object can have unsaved edits. Never
-    // substitute its on-disk version, even if it was opened during a read.
+  async function read(conv) {
     if (store.reader && store.resident(conv.id) === undefined) {
       const hit = await store.reader(conv.id, terms);
-      if (hit !== undefined && store.resident(conv.id) === undefined) return hit;
+      if (hit !== undefined) return { hit };
     }
     const wanted = conv.title ? test : untitled;
     const whole = await store.peek(conv.id, titleMatches(conv, query) ? null : wanted);
-    return whole?.id === conv.id ? matchConversation(whole, query) : null;
+    return { whole };
   }
   for (let at = 0; at < convs.length && hits.size < want && !cancelled(); at += AT_ONCE) {
     const batch = convs.slice(at, at + AT_ONCE);
-    const found = await Promise.all(batch.map(match));
+    const found = await Promise.all(batch.map(read));
     for (let i = 0; i < found.length && hits.size < want; i += 1) {
-      if (found[i]) hits.set(batch[i].id, found[i]);
+      // Another read in this batch may have outlasted an edit or deletion.
+      // Only undefined means the disk result is still authoritative.
+      const { id } = batch[i];
+      const live = store.resident?.(id);
+      const whole = live === undefined ? found[i].whole : live;
+      const hit = whole === undefined ? found[i].hit : whole?.id === id && matchConversation(whole, query);
+      if (hit) hits.set(id, hit);
     }
   }
   return hits;
