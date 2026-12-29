@@ -154,7 +154,8 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   kept once by SHA-256 (`src/blob-store.js`), and the daily job removes those no index names. Git repositories keep
   `refs/mambabot/turn-<reply id>`. `scripts/e2e-storage.mjs`.
 - **Cleaning up uploads** (`src/upload-cleanup.js`, `/api/storage/uploads`): an upload is needed if its id occurs in any
-  text kept here (`src/upload-refs.js`, on a thread). A cleaned file keeps its entry, marked `cleaned`, and
+  text kept here. `src/upload-refs.js` scans on a worker thread or uses the [optional Rust scanner](../native/upload-refs/README.md)
+  when `AW_UPLOAD_REFS` points to its executable. A cleaned file keeps its entry, marked `cleaned`, and
   `src/cleaned-files.js` adds the mark wherever a message goes out; `GET /api/uploads/<id>` answers 410. The index is
   written before files are deleted, and after a crash the file decides. The space becomes free when the daily snapshots
   that hold the file expire, and until then it can be brought back.
