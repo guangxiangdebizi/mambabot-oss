@@ -43,6 +43,7 @@ async function setup(t) {
     await dirs.cleanup();
   });
   const c = await client(ctx);
+  await ctx.app.catalog.probing; // Creating a task requires the initial Claude model list.
   await until(async () => {
     const { runtimes } = await c.api('GET', '/api/models');
     return ['codex', 'gemini'].every((id) => runtimes.find((r) => r.id === id)?.models.length);
