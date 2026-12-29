@@ -2,6 +2,7 @@
 // reply's own thread, several at once, so every event is told apart by its thread id: only the
 // main thread writes the reply and decides whether its turn is over. A sub-agent gets one entry in
 // the activity list, holding its messages whole, however the pieces of several of them interleave.
+import { appendToolText } from './retained-text.js';
 import { clip } from './codex-protocol.js';
 
 const SHOW_EVERY = 400; // characters between two updates of a message still being written
@@ -47,7 +48,7 @@ function write(run, threadId, itemId, text, { whole = false } = {}) {
   const agent = entryOf(run, threadId);
   let row = agent.texts.find(([id]) => id === itemId);
   if (!row) { row = [itemId, '']; agent.texts.push(row); }
-  row[1] = (whole ? text || row[1] : row[1] + text).slice(0, 16000);
+  row[1] = whole ? clip(text || row[1]) : appendToolText(row[1], text);
   if (whole || lengthOf(agent) - agent.shown >= SHOW_EVERY) show(run, agent);
 }
 
@@ -55,7 +56,7 @@ function describe(run, threadId, { summary = '', detail = '' }) {
   if (!threadId) return;
   const agent = entryOf(run, threadId);
   const part = run.msg.parts[agent.index];
-  const name = String(summary || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const name = clip(String(summary || '').replace(/\s+/g, ' ').trim(), 180);
   if ((!name || part.summary) && (!detail || part.detail)) return;
   part.summary ||= name;
   part.detail ||= clip(detail);

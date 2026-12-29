@@ -1,3 +1,4 @@
+import { appendToolText } from './retained-text.js';
 import { connectedTimeout } from './connected-timeout.js';
 import { spawn } from 'node:child_process';
 import { isSafeTaskTool } from './task-tool-policy.js';
@@ -537,7 +538,7 @@ export class CodexRunner {
       } else if (['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'dynamicToolCall'].includes(item.type)) {
         let index = run.toolIndex.get(item.id);
         if (index === undefined) {
-          index = run.translator.pushPart({ type: 'tool', id: item.id, name: item.type, summary: clip(item.command || (item.server ? `${item.server} · ${item.tool}` : item.type)).slice(0, 180), state: 'running', at: new Date().toISOString() });
+          index = run.translator.pushPart({ type: 'tool', id: item.id, name: item.type, summary: clip(item.command || (item.server ? `${item.server} · ${item.tool}` : item.type), 180), state: 'running', at: new Date().toISOString() });
           run.toolIndex.set(item.id, index);
         }
         const part = run.msg.parts[index];
@@ -560,7 +561,7 @@ export class CodexRunner {
       const index = run.toolIndex.get(params.itemId);
       if (index !== undefined) {
         const part = run.msg.parts[index];
-        part.output = clip((part.output || '') + params.delta);
+        part.output = appendToolText(part.output || '', params.delta);
         this.showOutput(run, index);
       }
     }
@@ -591,7 +592,7 @@ export class CodexRunner {
       const id = randomUUID();
       const item = run.items.get(params.itemId);
       const index = run.translator.pushPart({ type: 'approval', id, tool: command ? 'Codex command' : file ? 'Codex file change' : mcpApproval ? `${params.serverName} · ${params._meta.tool_name}` : 'Codex permission',
-        summary: clip(params.command || params.reason || params.message || questions.map((q) => q.question).join(' ')).slice(0, 240),
+        summary: clip(params.command || params.reason || params.message || questions.map((q) => q.question).join(' '), 240),
         detail: clip(safeJson({ ...params, ...(item ? { item } : {}) })), state: 'pending', canAllowForRun: false });
       this.hold(run, id, { index, requestId, method, params }, (answer) => resolve(run.held.after(requestId, filesOfItem(item), answer)));
     });

@@ -1,5 +1,6 @@
 import { lstat, mkdir, readlink, rm, symlink } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
+import { clipText as clipStr } from './retained-text.js';
 import { pathTo } from './store.js';
 import { sanitizeChildEnv } from './proc.js';
 import { discoverAcpServiceTiers } from './vendor-caps.js';
@@ -22,7 +23,7 @@ export const isGeminiModel = (id) => String(id || '').startsWith('gemini-');
 const VENDORS = [[/^claude-/, 'Anthropic'], [/^(gpt-|o\d)/, 'OpenAI']];
 const stripEffortLabel = (name) => String(name || '').replace(/\s*\((?:Low|Medium|High|XHigh|Extra|Max)\)\s*$/i, '').trim();
 
-export const clipStr = (s, n = 16000) => String(s ?? '').slice(0, n);
+export { clipStr };
 export const safeAcpJson = (value) => JSON.stringify(value, (key, item) => (
   /password|api.?key|access.?token|refresh.?token|authorization|secret/i.test(key) ? '[redacted]' : item
 ), 2);
@@ -341,12 +342,14 @@ export function normalizeAcpTool(u = {}) {
   const cmd = String(input.command || input.CommandLine || '').trim();
   const filePath = loc || String(input.file_path || input.Path || input.path || '').trim();
   let summary = '';
-  if (name === 'Bash') summary = (title && title !== 'Bash' && title !== cmd ? title : cmd.split('\n')[0]).slice(0, 180);
-  else if (name === 'Read' || name === 'Edit') summary = (filePath || title).slice(0, 180);
-  else if (name === 'Grep') summary = String(input.pattern || input.Query || input.query || title).slice(0, 180);
-  else if (name === 'WebFetch') summary = String(input.url || input.Url || title).slice(0, 180);
-  else summary = (String(input.reason || input.url || title).trim()).slice(0, 180);
+  if (name === 'Bash') summary = title && title !== 'Bash' && title !== cmd ? title : cmd.split('\n', 1)[0];
+  else if (name === 'Read' || name === 'Edit') summary = filePath || title;
+  else if (name === 'Grep') summary = String(input.pattern || input.Query || input.query || title);
+  else if (name === 'WebFetch') summary = String(input.url || input.Url || title);
+  else summary = String(input.reason || input.url || title).trim();
+  summary = clipStr(summary, 180);
   if (summary === name) summary = '';
+  else if (name === 'Bash' && cmd.length > summary.length) summary = structuredClone(summary);
   const detail = name === 'Bash' && cmd
     ? clipStr(cmd, 4000)
     : Object.keys(input).length
