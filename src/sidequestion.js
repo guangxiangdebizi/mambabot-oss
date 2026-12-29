@@ -144,7 +144,7 @@ export class SideQuestions {
   ask(conv, {
     question, anchorId, resume, cwd, model, effort, progress, provider = 'claude',
     claudeDir = this.claudeDir(), geminiDir = this.cfg.geminiDir, codexHome = this.cfg.codexHome, codex = null, gemini = null,
-    history = '', sideHistory = '', allowTools = false,
+    getHistory = () => '', sideHistory = '', allowTools = false,
   }) {
     if (this.runningFor(conv.id)) throw Object.assign(new Error('上一个旁路提问还没有回答完，可点停止或稍等'), { status: 409 });
     if (this.activeCount >= MAX_ACTIVE) throw Object.assign(new Error('同时进行的旁路提问太多，请稍后再试'), { status: 429 });
@@ -161,12 +161,13 @@ export class SideQuestions {
       ...(progress ? ['', '主任务当前这一轮还在进行，已经完成的进度如下：', progress] : []),
       ...(sideHistory ? ['', '同一旁路面板里前序的问答记录（供连续追问参考）：', sideHistory] : []),
     ].join('\n');
-    if (provider === 'codex') return this.askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, history, system, allowTools });
-    if (provider === 'gemini') return this.askGemini(conv, entry, { question, cwd, model, effort, gemini, geminiDir, history, system, allowTools });
+    if (provider === 'codex') return this.askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, getHistory, system, allowTools });
+    if (provider === 'gemini') return this.askGemini(conv, entry, { question, cwd, model, effort, gemini, geminiDir, getHistory, system, allowTools });
 
     // A session that goes on keeps the system prompt it began with and ignores a new one (live-rules.js),
     // the main task's: there, all a side question must know goes with the question.
     const goesOn = Boolean(resume?.sessionId);
+    const history = goesOn ? '' : getHistory();
     const args = [
       ...this.cfg.claudePrefixArgs,
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -273,7 +274,7 @@ export class SideQuestions {
   }
 
   /** Codex side question: OS-enforced `read-only` sandbox allows safe inspection commands without writes. */
-  askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, history, system }) {
+  askCodex(conv, entry, { question, cwd, model, effort, codex, codexHome, getHistory, system }) {
     let streamed = '';
     let lastPush = 0;
     const client = new CodexClient(this.cfg, { cwd, codexHome, onNotification: (method, p) => {
@@ -294,12 +295,15 @@ export class SideQuestions {
     (async () => {
       await client.open();
       let forked = false;
-      if (codex?.threadId) {
+      // The main turn can advance during initialize. Without a turn id only the same tip is safe.
+      if (codex?.threadId && (codex.lastTurnId || conv.tips?.[`codex:${codex.threadId}`] === codex.historyId)) {
         forked = await client.forkThread({ ...params, threadId: codex.threadId, ...(codex.lastTurnId ? { lastTurnId: codex.lastTurnId } : {}) })
           .then(() => true, () => false);
       }
       if (!forked) await client.startThread(params);
-      const text = !forked && history ? `以下是当前对话的可见历史：\n${history}\n\n问题：${question}` : question;
+      if (!client.threadId || client.threadId === codex?.threadId) throw new Error('未能建立独立的提问线程');
+      const history = forked ? '' : getHistory();
+      const text = history ? `以下是当前对话的可见历史：\n${history}\n\n问题：${question}` : question;
       await client.turn([{ type: 'text', text }], effort ? { effort } : {});
       this.end(conv, entry, 'done');
     })().catch((err) => {
@@ -317,7 +321,7 @@ export class SideQuestions {
   }
 
   /** Antigravity / Gemini CLI side question: forked session with read-only or allowlisted inspection commands. */
-  askGemini(conv, entry, { question, cwd, model, effort, gemini, geminiDir, history, system, allowTools }) {
+  askGemini(conv, entry, { question, cwd, model, effort, gemini, geminiDir, getHistory, system, allowTools }) {
     let streamed = '';
     let lastPush = 0;
     const client = new AcpClient(this.cfg, {
@@ -354,7 +358,10 @@ export class SideQuestions {
     this.active.set(entry.id, slot);
     slot.timer = setTimeout(() => { this.end(conv, entry, 'error', '旁路提问超时（3 分钟）'); client.close(); }, TIMEOUT_MS);
     (async () => {
-      const session = await client.open({ forkSessionId: gemini?.sessionId || null, systemAppend: system });
+      await client.initialize();
+      const sameTip = gemini && conv.tips?.[`gemini:${gemini.sessionId}`] === gemini.historyId;
+      const session = await client.open({ forkSessionId: sameTip ? gemini.sessionId : null, systemAppend: system });
+      if (!session.sessionId || session.sessionId === gemini?.sessionId) throw new Error('未能建立独立的提问会话');
       slot.sessionId = session.sessionId;
       if (!allowTools && (session.modes?.availableModes || []).some((m) => m.id === 'plan')) {
         await client.request('session/set_mode', { sessionId: session.sessionId, modeId: 'plan' }).catch(() => {});
@@ -365,7 +372,8 @@ export class SideQuestions {
       }
       const prefix = [];
       if (!client.systemAppended || client.forked) prefix.push(system); // a fork keeps the main task's, as above
-      if (!client.forked && history) prefix.push(`以下是当前对话的可见历史：\n${history}`);
+      const history = client.forked ? '' : getHistory();
+      if (history) prefix.push(`以下是当前对话的可见历史：\n${history}`);
       const text = prefix.length ? `${prefix.join('\n\n')}\n\n问题：${question}` : question;
       await client.request('session/prompt', { sessionId: session.sessionId, prompt: [{ type: 'text', text }] }, TIMEOUT_MS);
       this.end(conv, entry, 'done');

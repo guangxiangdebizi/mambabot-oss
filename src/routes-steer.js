@@ -1,6 +1,7 @@
 import { resumePlan } from './store.js';
 import { conversationSummary as summary } from './conversation-view.js';
-import { historyText } from './gemini.js';
+import { codexThreadPlan } from './codex-protocol.js';
+import { geminiSessionPlan, historyText } from './gemini.js';
 import { catalogKey, idOfRuntime, isAgent, machineField, parseRuntime } from './runtimes.js';
 import { progressText, sideHistoryText } from './sidequestion.js';
 import { HttpError, readBody, sendJson } from './http.js';
@@ -247,26 +248,23 @@ export function createSteerRoutes({
     try { sel = selection({}, conv); } catch { sel = { model: conv.settings?.model || prefs.model || 'default', effort: '' }; }
     const info = catalog.find(sel.model, catalogKey(rt));
     const effort = info?.efforts?.includes('low') ? 'low' : '';
-    const codexFrom = rt.provider === 'codex' && finished?.provider === 'codex' && !finished.machine && finished.codexPersistent && finished.codexThreadId
-      && (finished.account || null) === (rt.account || null)
-      ? { threadId: finished.codexThreadId, lastTurnId: finished.codexTurnId || null } : null;
-    const geminiFrom = !live && rt.provider === 'gemini' && finished?.provider === 'gemini' && finished.geminiPersistent
-      && finished.geminiSessionId && (finished.account || null) === (rt.account || null)
-      && conv.tips?.[`gemini:${finished.geminiSessionId}`] === finished.id
-      ? { sessionId: finished.geminiSessionId } : null;
-    const needHistory = finished && (
-      (rt.provider === 'claude' && !plan.resume?.sessionId)
-      || (rt.provider === 'codex' && !codexFrom)
-      || rt.provider === 'gemini'
-    );
+    const cwd = cwdOf(conv);
+    // Pin the visible branch now, but only format it if a native fork is unavailable.
+    const historyId = finished?.id;
+    const getHistory = () => historyId ? historyText(conv, historyId) : '';
+    const codex = rt.provider === 'codex' && historyId
+      ? codexThreadPlan(conv, historyId, null, rt.account) : null;
+    const gemini = !live && rt.provider === 'gemini' && historyId
+      ? geminiSessionPlan(conv, historyId, cwd, rt.account) : null;
     let entry;
     try {
       entry = side.ask(conv, {
-        question, anchorId: anchor?.id || null, resume: plan.resume, cwd: cwdOf(conv),
+        question, anchorId: anchor?.id || null, resume: plan.resume, cwd,
         model: sel.model, effort, progress, provider: rt.provider,
         claudeDir: dirOf(rt.account), geminiDir: geminiDirOf(rt.account), codexHome: rt.provider === 'codex' ? codexHomeOf(rt.account) : undefined,
-        codex: codexFrom, gemini: geminiFrom,
-        history: needHistory ? historyText(conv, finished.id) : '',
+        // Even a resumable tip must fork, never continue the main session in place.
+        codex: codex?.threadId ? { threadId: codex.threadId, lastTurnId: finished.codexTurnId, historyId } : null,
+        gemini: gemini?.sessionId ? { sessionId: gemini.sessionId, historyId } : null, getHistory,
         sideHistory: sideHistoryText(conv),
         allowTools,
       });
