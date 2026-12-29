@@ -1,9 +1,10 @@
 // Which uploads the texts kept here still mention. An upload's id is a UUID, so finding it anywhere in
 // a text settles that the text is about it, whatever that text is and whatever it looks like. There
-// may be hundreds of megabytes to go through, so it is done on a thread of its own.
+// may be hundreds of megabytes to go through, so it runs off the main thread.
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { nativeMentions } from './upload-refs-native.js';
 
 const LENGTH = 36;
 const DASHES = new Set([8, 13, 18, 23]);
@@ -139,5 +140,5 @@ function onThread(job, what) {
   });
 }
 
-export const findMentions = (what) => onThread('mentionsIn', what);
+export const findMentions = async (what) => (await nativeMentions(what)) ?? onThread('mentionsIn', what);
 export const findOrigins = (files) => (files.length ? onThread('originsIn', files) : Promise.resolve([]));

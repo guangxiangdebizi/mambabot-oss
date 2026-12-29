@@ -449,6 +449,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | `agy` 或 `gemini-cli`；认证 `oauth`、`env` 或 `vertex` |
 | `AW_ACCOUNT_LINKS` | — | 你的其他 MambaBot 站点，显示在“设置 › 切换站点”，格式 `名称\|https://域名` |
 | `AW_DATA_DIR` / `AW_CONFIG_DIR` | `~/.local/share/assistant-web` / `~/.config/assistant-web` | 对话数据 / 登录凭据 |
+| `AW_UPLOAD_REFS` | 未设置 | [Rust 附件引用扫描器](native/upload-refs/README.md)的可信可执行文件绝对路径，未启用或扫描失败时使用 JavaScript 工作线程 |
 | `AW_DURABLE_RUNS` | `1` | 回复独立于网页服务和 SSH 连接运行，断线、重启后接着跑；`0` 关闭 |
 | `AW_BROWSER_BIN` / `AW_BROWSER_PROFILE` | — | 开启实时浏览器面板（需要 BrowserOS、Xvfb、x11vnc、noVNC 和 `sudo -n iptables`） |
 | `AW_BROWSER_LANG` / `AW_BROWSER_TZ` | `zh-CN` / 跟随宿主机 | 内置浏览器的语言和时区 |

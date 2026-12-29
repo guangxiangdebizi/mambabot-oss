@@ -447,6 +447,7 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_GEMINI_FLAVOR` / `AW_GEMINI_AUTH` | `auto` / `auto` | `agy` or `gemini-cli`; auth `oauth`, `env` or `vertex` |
 | `AW_ACCOUNT_LINKS` | — | Your other MambaBot sites, listed under Settings › switch site, `name\|https://host` |
 | `AW_DATA_DIR` / `AW_CONFIG_DIR` | `~/.local/share/assistant-web` / `~/.config/assistant-web` | Chat data / login credentials |
+| `AW_UPLOAD_REFS` | Unset | Absolute path to a trusted [Rust upload reference scanner](native/upload-refs/README.md). Uses a JavaScript worker when unset or on failure |
 | `AW_DURABLE_RUNS` | `1` | Replies run apart from the web server and SSH connections and continue after breaks and restarts; `0` turns it off |
 | `AW_BROWSER_BIN` / `AW_BROWSER_PROFILE` | — | Turns on the live browser panel (needs BrowserOS, Xvfb, x11vnc, noVNC and `sudo -n iptables`) |
 | `AW_BROWSER_LANG` / `AW_BROWSER_TZ` | `zh-CN` / host | Language and time zone of the built-in browser |
