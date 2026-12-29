@@ -103,9 +103,10 @@ export class CheckpointStore {
   }
 
   /** Adds an entry, in place of one of the same id. Inside `exclusive`, with the contents it refers to. */
-  async append(convId, entry) {
-    await this.saveList(convId, [...(await this.list(convId)).filter((x) => x.msgId !== entry.msgId), entry]);
-    this.onChange(convId);
+  async append(convId, entry, { previous, notify = true } = {}) {
+    const items = previous ?? await this.list(convId);
+    await this.saveList(convId, [...items.filter((x) => x.msgId !== entry.msgId), entry]);
+    if (notify) this.onChange(convId);
   }
 
   async find(convId, msgId) {
@@ -319,6 +320,7 @@ export class CheckpointStore {
       } catch (err) { failed.push({ path, why: restoreProblem(err) }); }
     }
     let undo = null;
+    let previous;
     if (plan.length) {
       undo = {
         msgId: `undo-${Date.now().toString(36)}-${cp.msgId.slice(0, 8)}`, convId: cp.convId, cwd: cp.cwd, kind: 'undo',
@@ -329,14 +331,24 @@ export class CheckpointStore {
         if (now) Object.assign(now, await this.blobs.add(file, { hint: now }));
         undo.files[path] = { before: now, after: want, ...(makes ? { dirs: makes } : {}) };
       }
-      await this.append(cp.convId, undo);
+      // Persist the recovery copy before changing anything. Only announce what was applied.
+      previous = await this.list(cp.convId);
+      await this.append(cp.convId, undo, { previous, notify: false });
     }
     const done = { restoredFiles: 0, trashed: 0 };
-    for (const { path, file, want, dirs } of plan) {
+    for (const { path, file, now, want, dirs } of plan) {
       try {
-        await putBack({ path: file, want, dirs }, { root, blobs: this.blobs });
+        await putBack({ path: file, expected: now, want, dirs }, { root, blobs: this.blobs });
         done[want ? 'restoredFiles' : 'trashed'] += 1;
-      } catch (err) { failed.push({ path, why: restoreProblem(err) }); }
+      } catch (err) {
+        failed.push({ path, why: restoreProblem(err) });
+        if (!err.keepUndo) delete undo.files[path];
+      }
+    }
+    const kept = undo ? Object.keys(undo.files).length : 0;
+    if (kept < plan.length) {
+      if (!kept) undo = null;
+      await this.saveList(cp.convId, undo ? [...previous, undo] : previous);
     }
     if (undo) this.onChange(cp.convId); // now the files are as the entry says
     return { ok: true, restored: cp.msgId, kind: cp.kind, ...done, failed, undoId: undo?.msgId || null, partial: Boolean(cp.partial) };

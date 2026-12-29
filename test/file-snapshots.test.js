@@ -256,6 +256,72 @@ test('entries beyond the number kept per chat go, and the number can be set', as
   } finally { await dirs.cleanup(); }
 });
 
+test('edits, creations and deletions after undo capture are skipped and never replayed', async (t) => {
+  const dirs = await makeDirs();
+  t.after(() => dirs.cleanup());
+  const cps = new CheckpointStore(dirs.dataDir);
+  const cwd = join(dirs.root, 'work');
+  mkdirSync(cwd);
+  const file = (name) => join(cwd, name);
+  const write = (name, text) => writeFileSync(file(name), text);
+  const before = await cps.blobs.put(Buffer.from('old'));
+  const after = { hash: sha('new'), size: 3 };
+  const files = {
+    edited: { before, after }, created: { before, after: null }, removed: { before, after },
+    trash: { before: null, after }, stable: { before, after },
+  };
+  for (const [name, f] of Object.entries(files)) if (f.after) write(name, 'new');
+  const stamp = new Date(1e12);
+  utimesSync(file('edited'), stamp, stamp);
+  await cps.append('c', { msgId: 'm', convId: 'c', kind: 'turn', cwd, files });
+  const append = cps.append.bind(cps);
+  cps.append = async (...args) => {
+    await append(...args);
+    write('edited', 'xyz');
+    utimesSync(file('edited'), stamp, stamp); // neither timestamp nor size distinguishes it
+    write('created', 'outside');
+    rmSync(file('removed'));
+    write('trash', 'keep');
+  };
+  const result = await cps.revert('c', 'm');
+  assert.deepEqual([result.restoredFiles, result.trashed], [1, 0]);
+  assert.deepEqual(result.failed.map((f) => f.path), ['edited', 'created', 'removed', 'trash']);
+  assert.ok(result.failed.every((f) => f.why.includes('已变化')));
+  assert.deepEqual(Object.keys((await cps.find('c', result.undoId)).files), ['stable']);
+  const check = (stable) => {
+    assert.equal(existsSync(file('removed')), false);
+    assert.deepEqual(['edited', 'created', 'trash', 'stable'].map((f) => readFileSync(file(f), 'utf8')), ['xyz', 'outside', 'keep', stable]);
+  };
+  check('old');
+  cps.append = append;
+  await cps.revert('c', result.undoId);
+  check('new');
+});
+
+test('when every path changed, no undo is offered and no earlier checkpoint is evicted', async (t) => {
+  const dirs = await makeDirs();
+  t.after(() => dirs.cleanup());
+  const cps = new CheckpointStore(dirs.dataDir, { keepEntries: 1 });
+  const cwd = join(dirs.root, 'work');
+  mkdirSync(cwd);
+  const path = join(cwd, 'a');
+  const before = await cps.blobs.put(Buffer.from('original'));
+  await cps.append('c', { msgId: 'm', convId: 'c', kind: 'fs', cwd, files: { a: before.hash } });
+  const append = cps.append.bind(cps);
+  cps.append = async (...args) => {
+    await append(...args);
+    writeFileSync(path, 'outside');
+  };
+  const result = await cps.revert('c', 'm');
+  assert.deepEqual([result.undoId, result.restoredFiles, result.trashed, result.failed.length], [null, 0, 0, 1]);
+  assert.equal(readFileSync(path, 'utf8'), 'outside');
+  assert.deepEqual((await cps.list('c')).map((entry) => entry.msgId), ['m']);
+  cps.append = append;
+  renameSync(path, join(cwd, 'outside'));
+  assert.equal((await cps.revert('c', 'm')).restoredFiles, 1);
+  assert.equal(readFileSync(path, 'utf8'), 'original');
+});
+
 test('a damaged copy is not put back, and the file stays as it is', async () => {
   const dirs = await makeDirs();
   try {
