@@ -137,7 +137,10 @@ async function files(root) {
   const file = join(cwd, 'note');
   await mkdir(cwd);
   await writeFile(file, 'old');
-  await cp.capture({ convId: 'c', msgId: 'm', cwd });
+  // Always take a file snapshot. A TMPDIR inside a checkout must never
+  // cause the benchmark to create a reference in the enclosing repository.
+  await cp.init();
+  await cp.append('c', await cp.captureFs({ convId: 'c', msgId: 'm', cwd }));
   await truncate(file, 32 * MiB);
   const diff = await measure('grown file diff', () => cp.diff('c', 'm'));
   assert.equal(diff.diff, 'M note');
