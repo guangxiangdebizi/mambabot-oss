@@ -1,6 +1,6 @@
 import { sshFailure, connectionMessage, operationError } from './ssh-diagnostics.js';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, rm } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { copyTimeout } from './lanes.js';
 import { displayPath, hasHiddenSegment, hiddenName, parseLsLine, quote, remotePath } from './remote-paths.js';
@@ -26,7 +26,7 @@ export function remoteFilePath(raw, cwd) {
 
 /**
  * The file at `raw` on the computer of `remote` (a run's: host, name, cwd), copied into a new
- * directory under `dir`. Resolves to { path, size, cleanup, from }; throws with the reason to tell the AI.
+ * directory under `dir`. Resolves to { path, size, cleanup, host, staged, from }; throws with the reason to tell the AI.
  */
 export async function fetchRemoteFile(hosts, remote, raw, dir) {
   const p = remoteFilePath(raw, remote.cwd);
@@ -55,12 +55,12 @@ export async function fetchRemoteFile(hosts, remote, raw, dir) {
   const cleanup = () => rm(box, { recursive: true, force: true });
   const local = join(box, entry.name);
   const res = await hosts.sftp(remote.host, [`get ${quote(p)} ${quote(local)}`], copyTimeout(entry.size), entry.size, 'get');
-  const size = res.code === 0 ? (await stat(local).catch(() => null))?.size : null;
-  if (!size) {
+  const downloaded = res.code === 0 ? await lstat(local).catch(() => null) : null;
+  if (!downloaded?.isFile() || !downloaded.size) {
     await cleanup();
     throw new Error(why(res, `从「${remote.name || remote.host}」取回 ${shown} 失败`));
   }
-  return { path: local, size, cleanup, from: { path: shown, machine: remote.name || remote.host } };
+  return { path: local, size: downloaded.size, cleanup, host: remote.host, staged: downloaded.nlink === 1, from: { path: shown, machine: remote.name || remote.host } };
 }
 
 /** For MediaMcp: a run's file when it runs on another computer, null when it runs here. */

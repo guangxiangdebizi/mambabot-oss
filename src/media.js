@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { open } from 'node:fs/promises';
-import { extname } from 'node:path';
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdtemp, open } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
 import { HostFiles } from './hostfiles.js';
 import { IMAGE_TYPES } from './preview.js';
-import { MAX_UPLOAD } from './uploads.js';
+import { MAX_UPLOAD, safeName } from './uploads.js';
 import { APP_VERSION } from './version.js';
 import { imageRefs } from '../public/markdown.js';
 
@@ -34,8 +35,8 @@ export class MediaMcp {
   /**
    * @param show (runId, file) => Promise<boolean>  adds the copied upload to that run's reply;
    *   false when the run is gone
-   * @param conversationOf  (runId) => the owning chat, for reuse of identical local snapshots
-   * @param fetchRemote (runId, path) => Promise<{ path, size, cleanup } | null>  for a run on
+   * @param conversationOf  (runId) => the owning chat, for reuse of identical snapshots
+   * @param fetchRemote (runId, path) => Promise<{ path, size, cleanup, host, staged, from } | null>  for a run on
    *   another computer, its file copied here (remote-show-file.js); null for a run on this server
    */
   constructor({ cfg, uploads, show, cwdOf = null, conversationOf = null, hostFiles = new HostFiles(cfg), fetchRemote = null }) {
@@ -74,13 +75,13 @@ export class MediaMcp {
     if (!raw) throw new Error('缺少 path');
     let path;
     let size;
-    let from;
+    let fetched;
     let cleanup = null;
     const n = (this.counts.get(runId) || 0) + 1;
     if (n > MAX_PER_RUN) throw new Error(`每条回复最多展示 ${MAX_PER_RUN} 个文件`);
     try {
-      const fetched = await this.fetchRemote?.(runId, raw);
-      if (fetched) ({ path, size, cleanup, from } = fetched);
+      fetched = await this.fetchRemote?.(runId, raw);
+      if (fetched) ({ path, size, cleanup } = fetched);
       else ({ real: path, size } = await this.hostFiles.file(raw, this.cwdOf?.(runId) || this.cfg.claudeCwd));
     } catch (err) {
       if (err.status === 400) throw new Error(err.message === '这不是文件' ? '只能展示文件，不能展示目录' : err.message);
@@ -90,9 +91,9 @@ export class MediaMcp {
     try {
       if (!size) throw new Error('文件是空的');
       if (size > MAX_UPLOAD) throw new Error(`文件超过 ${MAX_UPLOAD / 1024 / 1024} MB 上限`);
-      const conv = !from && this.conversationOf?.(runId);
-      item = conv ? await saveLocal(path, size, previousFiles(conv, this.uploads), this.uploads)
-        : await this.uploads.importFile(path, { from });
+      const conv = this.conversationOf?.(runId);
+      const previous = conv && previousFiles(conv, this.uploads, fetched);
+      item = await saveSnapshot(path, size, previous, this.uploads, fetched);
     } finally {
       await cleanup?.();
     }
@@ -131,16 +132,18 @@ export class MediaMcp {
 
 const MAX_SNAPSHOTS = 30;
 
-// Reuse a saved file only within this chat and only for the same local source.
+// Reuse a saved file only within this chat and only for the same source.
 // The live source can change in place. Never link to it or trust size/mtime alone.
-function previousFiles(conv, uploads) {
+function previousFiles(conv, uploads, remote = null) {
+  // The display name alone does not identify a remote computer.
+  if (remote && (!remote.host || !remote.from?.machine)) return null;
   const previous = new Map();
   const remember = (a) => {
     const u = a?.id && uploads.get(a.id);
-    if (u?.source === 'claude' && u.from?.path && !u.from.machine) previous.set(u.from.path, u);
+    if (u?.source === 'claude' && u.from?.path && (u.from.machine || null) === (remote?.from?.machine || null)) previous.set(u.from.path, u);
   };
   for (const msg of conv.messages) {
-    if (msg.role !== 'assistant') continue;
+    if (msg.role !== 'assistant' || (remote && msg.machine !== remote.host)) continue;
     if (msg.media) for (const a of Object.values(msg.media)) remember(a);
     for (const p of msg.parts || []) if (p.type === 'file') remember(p.attachment);
   }
@@ -169,11 +172,31 @@ async function sameBytes(path, copy, size) {
   finally { await Promise.all([a?.close(), b?.close()]); }
 }
 
-async function saveLocal(real, size, previous, uploads) {
-  const prior = previous.get(real);
+// A remote delivery keeps its own id, dates and independent file, even if a
+// script writes into an earlier attachment. Where supported, clone the last
+// copy on write, then compare that exact clone with the fresh download. The
+// private download directory owns both candidates until one is moved out.
+async function remoteCopy(remote, prior) {
+  if (!remote.staged || !prior || prior.size !== remote.size || prior.name !== safeName(basename(remote.path))) return remote.path;
+  try {
+    const dir = await mkdtemp(join(dirname(remote.path), 'copy-'));
+    const copy = join(dir, basename(remote.path));
+    if (!(await lstat(prior.path)).isFile()) return remote.path;
+    await copyFile(prior.path, copy, constants.COPYFILE_FICLONE_FORCE | constants.COPYFILE_EXCL);
+    if ((await lstat(copy)).isFile() && await sameBytes(remote.path, copy, remote.size)) return copy;
+  } catch { /* missing or no copy-on-write support: keep the fresh download */ }
+  return remote.path;
+}
+
+async function saveSnapshot(real, size, previous, uploads, remote = null) {
+  if (remote) {
+    const copy = await remoteCopy(remote, previous?.get(remote.from?.path));
+    return uploads.importFile(copy, { from: remote.from, staged: remote.staged });
+  }
+  const prior = previous?.get(real);
   if (prior?.size === size && await sameBytes(real, prior.path, size) && await uploads.reuse(prior)) return prior;
   const item = await uploads.importFile(real);
-  previous.set(real, item);
+  previous?.set(real, item);
   return item;
 }
 
@@ -190,7 +213,7 @@ export async function snapshotReplyImages(run, { hostFiles, uploads, runs }) {
       const { real, size } = await hostFiles.file(ref, run.cwd);
       if (!IMAGE_TYPES[extname(real).toLowerCase()] || !size || size > MAX_UPLOAD) continue;
       previous ||= previousFiles(run.conv, uploads);
-      media[ref] = uploads.publicView(await saveLocal(real, size, previous, uploads));
+      media[ref] = uploads.publicView(await saveSnapshot(real, size, previous, uploads));
       added += 1;
     } catch { /* missing or refused */ }
   }

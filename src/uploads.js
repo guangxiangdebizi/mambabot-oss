@@ -328,14 +328,17 @@ export class UploadStore {
    * Copies a file from this host into the store (for files Claude shows the owner). `from`: where it
    * really came from, { path, machine? }: all that is left to go by once the copy has been cleaned away.
    */
-  async importFile(src, { from = { path: src } } = {}) {
+  async importFile(src, { from = { path: src }, staged = false } = {}) {
     const id = randomUUID();
     const dir = join(this.root, id);
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const name = safeName(basename(src));
     const file = join(dir, name);
     try {
-      await copyFile(src, file, constants.COPYFILE_FICLONE); // shares the space where the disk can
+      // Only a completed, private SFTP download is ours to move. A local source
+      // must remain independent of the saved copy even after an in-place edit.
+      const moved = staged && await rename(src, file).then(() => true, () => false);
+      if (!moved) await copyFile(src, file, constants.COPYFILE_FICLONE);
     } catch (err) {
       await rm(dir, { recursive: true, force: true });
       throw err;
