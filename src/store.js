@@ -226,8 +226,20 @@ export class ConversationStore {
   async flushAll() {
     const due = [...new Set([...this.timers.keys(), ...this.unsaved.keys()])]
       .map((id) => (isLight(this.items.get(id)) ? this.#takeBack(id) : this.items.get(id))).filter(Boolean);
-    await Promise.all(due.map((c) => this.saveNow(c)));
-    await Promise.all([...this.writes.values()].map((p) => p.catch(() => {})));
+    for (const conv of due) this.saveNow(conv);
+    // Wait for the entire batch, including writes already in flight. A newer save
+    // can cover a failed one; follow it once, never chase an ongoing stream.
+    const batch = [...this.writes];
+    const results = await Promise.allSettled(batch.map(([id, write]) => write.catch((err) => {
+      const newer = this.writes.get(id);
+      if (newer) return newer;
+      throw err;
+    })));
+    for (const [i, result] of results.entries()) {
+      if (result.status !== 'rejected') continue;
+      const [id] = batch[i];
+      if (this.items.has(id) && (this.unsaved.has(id) || this.writes.has(id))) throw result.reason;
+    }
   }
 
   /* ---------- which ones are whole ---------- */

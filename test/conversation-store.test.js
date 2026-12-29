@@ -273,18 +273,63 @@ test('all callers see a failed snapshot and retry persists the newest whole conv
   t.after(() => dirs.cleanup());
   const c = await store.create();
   const notices = [];
+  const acks = [];
+  c.live = { mark: () => c.title, saved: (mark) => acks.push(mark) };
   store.onSaving = (err) => notices.push(Boolean(err));
   await rename(dir, dir + '-held');
   await writeFile(dir, 'unwritable directory');
   c.title = 'failed';
-  const failed = await Promise.allSettled([store.saveNow(c), store.saveNow(c)]);
+  const failed = await Promise.allSettled([store.saveNow(c), store.saveNow(c), store.flushAll()]);
   assert.ok(failed.every((r) => r.status === 'rejected'));
+  assert.equal(failed[2].reason, failed[0].reason);
+  assert.deepEqual(acks, []);
   assert.equal(store.unsaved.get(c.id), c);
   await rename(dir, dir + '-file');
   await rename(dir + '-held', dir);
   c.title = 'newer';
   await store.flushAll();
   assert.equal((await onDisk(c.id)).title, 'newer');
+  assert.deepEqual(acks, ['newer']);
   assert.deepEqual(notices, [true, false]);
   assert.equal(store.unsaved.size, 0);
+});
+
+test('flush waits for other writes even when a scheduled save fails immediately', async (t) => {
+  const { dirs, store, onDisk } = await storeWith([]);
+  t.after(() => dirs.cleanup());
+  const bad = await store.create();
+  const good = await store.create();
+  const fault = new Error('failed to serialize');
+  bad.live = { mark() { throw fault; } };
+  store.scheduleSave(bad);
+  good.title = 'other change';
+  store.scheduleSave(good);
+  await assert.rejects(store.flushAll(), (err) => err === fault);
+  assert.equal(store.writes.size, 0);
+  assert.equal((await onDisk(good.id)).title, good.title);
+  delete bad.live;
+  await store.flushAll();
+});
+
+test('flush accepts a failed write replaced by a durable save or a deletion', async (t) => {
+  const { dirs, store, onDisk } = await storeWith([]);
+  t.after(() => dirs.cleanup());
+  for (const remove of [false, true]) {
+    const c = await store.create();
+    let replacement;
+    c.live = { mark() {
+      delete c.live;
+      c.title = 'replacement';
+      replacement = remove ? store.delete(c.id) : store.saveNow(c);
+      throw new Error('superseded');
+    } };
+    const [save, flush] = await Promise.allSettled([store.saveNow(c), store.flushAll()]);
+    assert.equal(save.status, 'rejected');
+    assert.equal(flush.status, 'fulfilled');
+    assert.equal(store.writes.size, 0);
+    assert.equal(store.unsaved.size, 0);
+    await replacement;
+    if (remove) assert.equal(store.get(c.id), null);
+    else assert.equal((await onDisk(c.id)).title, 'replacement');
+  }
 });
