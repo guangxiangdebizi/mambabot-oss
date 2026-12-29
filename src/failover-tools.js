@@ -1,6 +1,5 @@
 // The `assistant-tasks` MCP tools for 额度用完时自动换用 (failover.js), so the owner can say
-// 「额度用完就换 Codex」 in any chat. Keep runtime dependencies out of the tool policy.
-import { MAX_CHAIN } from '../public/failover-limits.js';
+// 「额度用完就换 Codex」 in any chat. Kept free of imports: ui-mcp.js lists them as safe tools.
 
 export const FAILOVER_TOOLS = [
   {
@@ -18,8 +17,7 @@ export const FAILOVER_TOOLS = [
         scope: { type: 'string', enum: ['all', 'scheduledOnly', 'codexChat'], description: 'all=全部回复（默认），scheduledOnly=仅定时任务，codexChat=仅列表内本机 Codex 对话额度耗尽时在列表内的本机空间之间切换，不含定时任务' },
         chain: {
           type: 'array',
-          maxItems: MAX_CHAIN,
-          description: '换用顺序，从前往后依次尝试',
+          description: '换用顺序，按所选服务依次尝试，重复的服务只保留第一项',
           items: {
             type: 'object',
             properties: {

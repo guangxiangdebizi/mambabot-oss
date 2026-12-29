@@ -2,7 +2,6 @@
 // the ordered chain (add, remove, reorder; model and effort per service), and the card a reply
 // that moved to another service opens with.
 import { el } from './dom.js';
-import { MAX_CHAIN } from './failover-limits.js';
 import { icon } from './icons.js';
 import { drillGroup, drillRow } from './drilldown.js';
 import { segControl, toggleRow } from './settings-sections.js';
@@ -144,8 +143,9 @@ export function failoverPage(section, h) {
   }
 
   function adder(rts) {
-    const left = rts.filter((r) => !cfg.chain.some((e) => e.runtime === r.id));
-    if (!left.length || cfg.chain.length >= MAX_CHAIN) return null;
+    const selected = new Set(cfg.chain.map((e) => e.runtime));
+    const left = rts.filter((r) => !selected.has(r.id));
+    if (!left.length) return null;
     const add = el('select', 'fo-select fo-add');
     add.setAttribute('aria-label', '添加服务');
     add.append(option('', '＋ 添加服务'));

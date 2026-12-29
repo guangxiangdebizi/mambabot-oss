@@ -83,21 +83,20 @@ test('the chain setting: off by default, checked when saved', () => {
   assert.deepEqual(cleanFailover({ scope: 'scheduledOnly' }, next, opts).chain, next.chain, 'a partial change keeps the rest');
 });
 
-test('the failover chain keeps 20 accounts in order and rejects a 21st', () => {
-  const ids = Array.from({ length: 20 }, (_, i) => `codex:team-${i + 1}`);
+test('the whole configured pool survives save and reload, with one attempt per runtime', async () => {
+  const ids = Array.from({ length: 23 }, (_, i) => `codex:team-${i + 1}`);
   const chain = ids.map((runtime) => ({ runtime }));
-  const opts = { resolveRuntime: parseRuntime };
-  const saved = cleanFailover({ enabled: true, scope: 'codexChat', chain }, failoverSettings({}), opts);
-  const f = new Failover({ rt: opts, getPrefs: () => ({ failover: saved }) });
+  let prefs = {};
+  const f = new Failover({ rt: { resolveRuntime: parseRuntime }, log: { info() {} },
+    getPrefs: () => prefs, setPrefs: (next) => { prefs = structuredClone(next); } });
+  await f.toolCall('set_failover_chain', { enabled: true, scope: 'codexChat', chain: [...chain, chain[0]] });
   assert.deepEqual(f.settings().chain.map((e) => e.runtime), ids);
-  assert.deepEqual(f.candidates(ids.slice(0, 19)).map((c) => c.id), [ids[19]]);
+  assert.deepEqual(f.candidates(ids.slice(0, -1)).map((c) => c.id), [ids.at(-1)]);
   assert.deepEqual(f.candidates(ids), []);
-
-  const tooMany = [...chain, { runtime: 'codex:team-21' }];
-  assert.throws(() => cleanFailover({ chain: tooMany }, saved, opts), { status: 400, message: /最多 20/ });
-  assert.deepEqual(failoverSettings({ failover: { chain: tooMany } }).chain, saved.chain);
+  await assert.rejects(f.update({ chain: [...chain, { runtime: 'webhook:agent' }] }), { status: 400 });
+  assert.deepEqual(f.settings().chain.map((e) => e.runtime), ids);
   const tool = FAILOVER_TOOLS.find((t) => t.name === 'set_failover_chain');
-  assert.equal(tool.inputSchema.properties.chain.maxItems, 20);
+  assert.equal(tool.inputSchema.properties.chain.maxItems, undefined);
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

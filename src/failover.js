@@ -19,9 +19,7 @@ import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
 import { AGENT_PROVIDER, catalogKey, idOfRuntime, isAgent } from './runtimes.js';
 import { continueReply } from './continue-reply.js';
 import { continuedTask } from './task-fallback.js';
-import { MAX_CHAIN } from '../public/failover-limits.js';
 
-export { MAX_CHAIN };
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly', 'codexChat'];
 const localCodex = (rt) => rt?.provider === 'codex' && !rt.machine;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
@@ -43,7 +41,7 @@ export function failoverSettings(prefs) {
     enabled: f.enabled === true,
     scope: FAILOVER_SCOPES.includes(f.scope) ? f.scope : 'all',
     chain: (Array.isArray(f.chain) ? f.chain : []).filter((e) => e && typeof e.runtime === 'string' && e.runtime)
-      .slice(0, MAX_CHAIN).map((e) => ({ runtime: e.runtime, model: e.model || null, effort: e.model && e.effort ? e.effort : null })),
+      .map((e) => ({ runtime: e.runtime, model: e.model || null, effort: e.model && e.effort ? e.effort : null })),
   };
 }
 
@@ -62,14 +60,15 @@ export function cleanFailover(patch, current, { resolveRuntime, catalog }) {
   }
   if (patch.chain !== undefined) {
     if (!Array.isArray(patch.chain)) throw bad('换用顺序格式错误');
-    if (patch.chain.length > MAX_CHAIN) throw bad(`换用顺序最多 ${MAX_CHAIN} 个服务`);
+    const seen = new Set();
     next.chain = [];
     for (const raw of patch.chain) {
       const id = String(raw?.runtime || '');
+      if (seen.has(id)) continue;
       const rt = resolveRuntime(id);
       if (!rt) throw bad(`没有这个 AI 服务或账号：${id || '（空）'}`);
       if (isAgent(rt)) throw bad('外部智能体不能加入换用顺序：内容只发给你选定的那一个');
-      if (next.chain.some((e) => e.runtime === id)) continue;
+      seen.add(id);
       let model = raw.model ? String(raw.model) : null;
       let effort = model && raw.effort ? String(raw.effort) : null;
       const key = catalogKey(rt);
@@ -168,13 +167,15 @@ export class Failover {
   /** The chain's runtimes this reply has not used yet, in order. @param agents  see the top of this file */
   candidates(tried, s = this.settings(), { agents = false } = {}) {
     const out = [];
+    const seen = new Set(tried);
     const { chain, scope } = s;
     for (const e of chain) {
       const rt = this.rt.resolveRuntime(e.runtime);
       if (scope === 'codexChat' && !localCodex(rt)) continue;
       if (isAgent(rt) && !agents) continue;
       const id = rt && idOfRuntime(rt);
-      if (!id || tried.includes(id) || out.some((c) => c.id === id)) continue;
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
       out.push({ ...e, id, rt });
     }
     return out;
