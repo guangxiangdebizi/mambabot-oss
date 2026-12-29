@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hashFile } from '../src/blob-store.js';
 import { changedFiles, walkChanged } from '../src/changed-files.js';
 import { CheckpointStore } from '../src/checkpoints.js';
 import { pathsIn } from '../src/command-paths.js';
@@ -282,6 +283,68 @@ test('a copy never shares its file with the original: writing into the original 
     const { hash } = await cps.blobs.add(file);
     writeFileSync(file, 'two');
     assert.equal((await cps.blobs.read(hash)).toString(), 'one');
+  } finally { await dirs.cleanup(); }
+});
+
+test('manual diff compares the current file even when it grew or the old blob is missing or truncated', async () => {
+  const dirs = await makeDirs();
+  try {
+    const cps = new CheckpointStore(dirs.dataDir);
+    const cwd = join(dirs.root, 'work');
+    mkdirSync(cwd);
+    const path = join(cwd, 'data.bin');
+    const data = Buffer.alloc(768 * 1024 + 3, 0xa5);
+    data.write('end', data.length - 3);
+    writeFileSync(path, data);
+    writeFileSync(join(cwd, 'empty.txt'), '');
+    const { files } = await cps.capture({ convId: 'c', msgId: 'm', cwd });
+    const diff = async () => (await cps.diff('c', 'm')).diff;
+    assert.deepEqual(await hashFile(path), { size: data.length, hash: sha(data) });
+    assert.equal(files['empty.txt'], sha(''));
+    assert.match(await diff(), /一致/);
+    writeFileSync(path, Buffer.alloc(3 * 1024 * 1024));
+    assert.equal(await diff(), 'M data.bin');
+    writeFileSync(path, data);
+    const blob = cps.blobs.path(files['data.bin']);
+    writeFileSync(blob, 'cut short');
+    assert.match(await diff(), /一致/);
+    rmSync(blob);
+    assert.match(await diff(), /一致/);
+    data[data.length - 1] ^= 1;
+    writeFileSync(path, data);
+    assert.equal(await diff(), 'M data.bin');
+    rmSync(path);
+    assert.equal(await diff(), 'D data.bin');
+  } finally { await dirs.cleanup(); }
+});
+
+test('an undo reuses only a verified copy of the present file, even after a later edit or same-size damage', async () => {
+  const dirs = await makeDirs();
+  try {
+    const cps = new CheckpointStore(dirs.dataDir);
+    const cwd = join(dirs.root, 'work');
+    mkdirSync(cwd);
+    const path = join(cwd, 'a.txt');
+    writeFileSync(path, 'old');
+    await cps.capture({ convId: 'c', msgId: 'm', cwd });
+    writeFileSync(path, 'new');
+    const hint = await cps.blobs.add(path);
+    const blob = cps.blobs.path(hint.hash);
+    const original = statSync(blob).ino;
+    const undone = await cps.revert('c', 'm');
+    assert.equal(readFileSync(path, 'utf8'), 'old');
+    assert.equal(statSync(blob).ino, original);
+    await cps.revert('c', undone.undoId);
+    assert.equal(readFileSync(path, 'utf8'), 'new');
+    writeFileSync(blob, 'bad');
+    assert.deepEqual(await cps.blobs.add(path, { hint }), hint);
+    assert.equal(readFileSync(blob, 'utf8'), 'new');
+    writeFileSync(path, 'now');
+    writeFileSync(cps.blobs.path(sha('now')), 'bad'); // the later edit's blob can be damaged too
+    const saved = await cps.blobs.add(path, { hint });
+    assert.equal(saved.hash, sha('now'));
+    assert.equal(readFileSync(blob, 'utf8'), 'new');
+    assert.equal((await cps.blobs.read(saved.hash)).toString(), 'now');
   } finally { await dirs.cleanup(); }
 });
 
