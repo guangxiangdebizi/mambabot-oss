@@ -465,6 +465,7 @@ Every setting is an environment variable. `scripts/serve.sh` reads `~/.config/as
 | `AW_CLAUDE_WEB_LOGIN` | `0` | `1`: go through `claude auth login` on the page (open the address, paste the code back). Only for a MambaBot you run for yourself, see [Accounts and Anthropic's terms](#accounts-and-anthropics-terms) |
 | `AW_CHECKPOINTS` | `30` | File snapshot entries kept per chat; older ones can no longer be undone |
 | `AW_CONV_CACHE_MB` | 1% of memory | Whole conversations kept in memory, by size on disk; the others are read when opened |
+| `AW_CONVERSATION_READER` | off | Absolute path to the optional [Rust reader](native/reader/README.md) for startup and conversation search |
 | `AW_CASEBOOK` | `~/.claude/casebook/cases.jsonl` | Your past corrections, one JSON object per line; the closest few go along with each message, whichever AI answers. Nothing is added without the file; empty turns it off |
 
 </details>

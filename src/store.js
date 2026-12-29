@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { readFile, readdir, unlink } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
+import { conversationReader } from './conversation-reader.js';
 import { isLight, lighten } from './conversation-light.js';
 import { ensurePrivateDir, readState, sweepTemp, writeJsonAtomic } from './fsutil.js';
 
@@ -23,10 +24,11 @@ const CACHE_SHARE = 0.01;
  * while a request still works on it is the one `get` gives back, never a second copy.
  */
 export class ConversationStore {
-  constructor(dir, { cacheBytes = Math.round(totalmem() * CACHE_SHARE), log = console } = {}) {
+  constructor(dir, { cacheBytes = Math.round(totalmem() * CACHE_SHARE), log = console, reader = process.env.AW_CONVERSATION_READER } = {}) {
     this.dir = dir;
     this.log = log;
     this.cacheBytes = cacheBytes;
+    this.reader = conversationReader(dir, reader, log);
     this.items = new Map(); // id -> conversation, whole or light
     this.whole = new Map(); // id -> size on disk, of the whole ones that are saved, least recently used first
     this.wholeBytes = 0;
@@ -68,6 +70,16 @@ export class ConversationStore {
   }
 
   async #loadFile(name, keepLive) {
+    if (this.reader) {
+      const id = name.slice(0, -5);
+      const light = ID_RE.test(id) && await this.reader(id);
+      if (light) {
+        // No whole object was allocated in V8. Restore the usual read-only
+        // marker and use the normal get() path when somebody opens it.
+        this.items.set(id, lighten(light));
+        return;
+      }
+    }
     const { value: conv, bytes } = await readState(join(this.dir, name)) || {};
     if (conv === undefined) { this.broken.push(name); return; } // set aside, and in no snapshot
     if (!conv || !ID_RE.test(conv.id || '')) return;
@@ -112,15 +124,20 @@ export class ConversationStore {
     return held;
   }
 
+  /** The current whole object, null if deleted, undefined if only on disk. */
+  resident(id) {
+    const held = this.items.get(id);
+    if (!held) return null;
+    return isLight(held) ? this.released.get(id)?.ref.deref() : held;
+  }
+
   /**
    * The whole conversation without making it one of those kept ready, for work that goes through
    * many. `wanted(bytes)` sees the file first and may turn it down before it is parsed (null).
    */
   async peek(id, wanted = null) {
-    const held = this.items.get(id);
-    if (!held) return null;
-    const ready = isLight(held) ? this.released.get(id)?.ref.deref() : held;
-    if (ready) return ready;
+    const ready = this.resident(id);
+    if (ready !== undefined) return ready;
     const raw = await readFile(this.file(id)).catch((err) => { if (err.code === 'ENOENT') return null; throw err; });
     if (!raw || (wanted && !wanted(raw))) return null;
     const conv = JSON.parse(raw.toString('utf8'));

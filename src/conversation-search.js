@@ -1,7 +1,6 @@
 // Search through everything said in every conversation, tool output included. That text is on disk
-// (store.js keeps the light form in memory), so a file is first searched as plain bytes, which is
-// fast, and only one that has every word is parsed. The latest come first and the search ends once
-// it has as many as asked for. It gives way to other requests between files.
+// (store.js keeps the light form in memory). On disk, use the optional reader or check the raw
+// bytes before parsing in Node. Process recent conversations first and stop once the page is full.
 import { matchConversation, titleMatches, tokenizeQuery } from './search.js';
 
 const AT_ONCE = 8;
@@ -46,15 +45,22 @@ export async function searchConversations(store, convs, query, { want = Infinity
   // The default title isn't stored. It may supply only some words of an AND query.
   const rest = terms.filter((term) => !titleMatches({}, term));
   const untitled = rest.length === terms.length ? test : fileTest(rest);
+  async function match(conv) {
+    // A live or recently released object can have unsaved edits. Never
+    // substitute its on-disk version, even if it was opened during a read.
+    if (store.reader && store.resident(conv.id) === undefined) {
+      const hit = await store.reader(conv.id, terms);
+      if (hit !== undefined && store.resident(conv.id) === undefined) return hit;
+    }
+    const wanted = conv.title ? test : untitled;
+    const whole = await store.peek(conv.id, titleMatches(conv, query) ? null : wanted);
+    return whole?.id === conv.id ? matchConversation(whole, query) : null;
+  }
   for (let at = 0; at < convs.length && hits.size < want && !cancelled(); at += AT_ONCE) {
-    const found = await Promise.all(convs.slice(at, at + AT_ONCE).map(async (conv) => {
-      const wanted = conv.title ? test : untitled;
-      return store.peek(conv.id, titleMatches(conv, query) ? null : wanted);
-    }));
-    for (const conv of found) {
-      if (hits.size >= want) break;
-      const hit = conv && matchConversation(conv, query);
-      if (hit) hits.set(conv.id, hit);
+    const batch = convs.slice(at, at + AT_ONCE);
+    const found = await Promise.all(batch.map(match));
+    for (let i = 0; i < found.length && hits.size < want; i += 1) {
+      if (found[i]) hits.set(batch[i].id, found[i]);
     }
   }
   return hits;
