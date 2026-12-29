@@ -64,7 +64,7 @@ async function open(c, hash = '', expected = null) {
   await page.waitForFunction(() => !document.getElementById('app-view').hidden && document.querySelector('#composer-slot button'));
   page.tapOn = (sel) => (page.viewportSize().width < 768 ? page.tap(sel) : page.click(sel));
   page.go = async (id) => { await page.evaluate((h) => { location.hash = h; }, id); await page.waitForFunction((h) => document.querySelector('#messages .msg') && !document.querySelector('#messages .empty') && location.hash === `#${h}`, id); await page.waitForTimeout(150); };
-  page.shot = async (n) => { if (shots) { await page.waitForTimeout(250); await page.screenshot({ path: join(shots, `${n}.png`) }); } };
+  page.shot = async (n) => { if (shots) { await page.waitForTimeout(250); await page.screenshot({ path: join(shots, `${n}.png`), scale: 'css' }); } };
   return page;
 }
 const live = (page) => page.waitForFunction(() => { const b = document.getElementById('stop'); return !b.hidden && !b.disabled; });
@@ -116,15 +116,24 @@ const parts = {
       const page = await open(c);
       const label = sizeName(size);
       const main = page.locator('#ask-mode [data-mode=add]');
+      const pointer = await page.evaluate(() => matchMedia('(pointer:coarse) and (hover:none)').matches ? 'touch'
+        : matchMedia('(pointer:fine) and (hover:hover)').matches ? 'mouse' : 'other');
+      check(`${label}: pointer and hover`, pointer === (size.touch ? 'touch' : 'mouse'), pointer);
       const ask = page.locator('#ask-mode [data-mode=ask]');
       const bring = '#sd-feed [data-action=bring]';
       const submit = () => size.touch ? page.tap('#send') : page.press('#input', 'Enter');
       await page.waitForSelector('#messages .empty');
       check(`${label}: new chat defaults to 对话`, await main.isVisible() && await main.innerText() === '对话' && await main.getAttribute('aria-checked') === 'true');
-      await page.tapOn('#ask-mode [data-mode=ask]');
       await page.fill('#input', '还没开始，可以先问吗？');
+      if (size.touch) await page.tapOn('#ask-mode [data-mode=ask]');
+      else await main.press('ArrowRight');
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector('#input').value.includes('还没开始'));
+      check(`${label}: restored draft is still a question`, await ask.getAttribute('aria-checked') === 'true');
+      await page.shot(`ask-restored-${size.width}`);
       await submit();
       await page.waitForSelector(bring);
+      await page.shot(`ask-answer-${size.width}`);
       check(`${label}: first question answered only in side panel`, await page.locator('#messages .msg').count() === 0 && (await page.innerText('#sd-feed')).includes('还没开始'));
       await page.tapOn(bring);
       check(`${label}: 带入对话 switches back to main`, await main.getAttribute('aria-checked') === 'true' && (await page.inputValue('#input')).includes('还没开始'));
@@ -141,12 +150,19 @@ const parts = {
       await submit();
       await page.locator(bring).nth(1).waitFor();
       check(`${label}: idle question stays out of chat`, await page.locator('#messages .msg').count() === 2 && (await page.innerText('#sd-feed')).includes('结束后再问'));
+      if (size.touch) await page.tap('#sd-back');
+      else await page.click('#sd-close');
+      await page.fill('#input', '不应自动发到主对话');
       await page.evaluate(async () => {
         const { getUiConfig, setUiConfig } = await import('/ui-prefs.js');
         const cfg = getUiConfig();
         setUiConfig({ ...cfg, modules: { ...cfg.modules, side: false } });
       });
-      check(`${label}: turning off 提问 restores main sending`, await ask.isHidden() && await page.getAttribute('#send', 'aria-label') === '发送');
+      check(`${label}: disabling a nonempty question never reroutes it`, await ask.isHidden() && await page.isDisabled('#send') && await page.isVisible('#ask-unavailable'));
+      await page.shot(`ask-unavailable-${size.width}`);
+      await page.tapOn('#ask-unavailable button');
+      check(`${label}: explicit conversion keeps the draft and does not submit`, await page.getAttribute('#send', 'aria-label') === '发送'
+        && await page.inputValue('#input') === '不应自动发到主对话' && await page.locator('#messages .msg').count() === 2);
       await c.close();
     }
   },

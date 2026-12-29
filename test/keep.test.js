@@ -71,6 +71,29 @@ test('drafts: another tab says which drafts it changed, and an upload under way 
   assert.deepEqual(d.attachments.map((a) => a.name), ['x.txt', 'big.zip']);
 }));
 
+test('a saved question keeps its destination across reloads and mode-only changes', () => tab(() => {
+  const drafts = new Drafts('d');
+  const read = () => new Drafts('d').get('new:');
+  drafts.set('new:', 'why?');
+  drafts.set('new:', 'why?', { askMode: 'ask' });
+  assert.equal(read().askMode, 'ask');
+  drafts.set('new:', 'why?');
+  assert.deepEqual(read(), { text: 'why?' });
+  drafts.set('new:', '', { askMode: 'ask' });
+  assert.equal(read(), null);
+}));
+
+test('another tab changes the destination with the draft, keeping local uploads', () => tab((other) => {
+  const drafts = new Drafts('d');
+  const busy = { status: 'uploading' };
+  drafts.set('c:a', 'draft', { attachments: [busy], askMode: 'add' });
+  other('c:a', { text: 'why?', askMode: 'ask' });
+  assert.equal(drafts.get('c:a').askMode, 'ask');
+  assert.equal(drafts.get('c:a').attachments[0], busy);
+  other('c:a', { text: 'main chat' });
+  assert.equal(drafts.get('c:a').askMode, 'add');
+}));
+
 test('a text that comes back is put in front of what was typed since', () => {
   assert.equal(joinTexts('first', 'second'), 'first\n\nsecond');
   assert.equal(joinTexts('first', '  '), 'first');

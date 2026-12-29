@@ -63,7 +63,9 @@ export class Drafts {
     const extra = this.extras.get(key);
     if (!extra) return;
     const busy = (extra.attachments || []).filter((a) => a.status !== 'ready');
-    this.extras.set(key, { ...extra, attachments: [...hydrateAttachments(this.saved[key]?.attachments), ...busy] });
+    const rec = this.saved[key];
+    this.extras.set(key, { ...extra, askMode: rec?.askMode === 'ask' ? 'ask' : 'add',
+      attachments: [...hydrateAttachments(rec?.attachments), ...busy] });
   }
 
   /** What is saved under `key`, by whichever tab was last, without what only this page knows. */
@@ -79,7 +81,8 @@ export class Drafts {
     const extra = this.extras.get(key);
     if (extra) return text || extra ? { text, ...extra } : null;
     const savedAtts = hydrateAttachments(rec?.attachments);
-    return text || savedAtts.length ? { text, ...(savedAtts.length ? { attachments: savedAtts } : {}) } : null;
+    if (!text && !savedAtts.length) return null;
+    return { text, ...(rec?.askMode === 'ask' ? { askMode: 'ask' } : {}), ...(savedAtts.length ? { attachments: savedAtts } : {}) };
   }
 
   /** Stores (or, when everything is empty, drops) the draft under `key`. */
@@ -89,8 +92,10 @@ export class Drafts {
     const readyAtts = serializeReady(extra?.attachments);
     const prev = this.saved[key];
     const has = Boolean(String(text || '').trim() || readyAtts.length);
-    const next = has ? { text: String(text || ''), ...(readyAtts.length ? { attachments: readyAtts } : {}), at: Date.now() } : null;
+    const next = has ? { text: String(text || ''), ...(extra?.askMode === 'ask' ? { askMode: 'ask' } : {}),
+      ...(readyAtts.length ? { attachments: readyAtts } : {}), at: Date.now() } : null;
     const same = Boolean(prev) === Boolean(next)
+      && prev?.askMode === next?.askMode
       && (prev?.text || '') === (next?.text || '')
       && JSON.stringify(prev?.attachments || []) === JSON.stringify(next?.attachments || []);
     if (same) return;
