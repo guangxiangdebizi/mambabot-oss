@@ -4,12 +4,12 @@
 
 # MambaBot
 
-**An open-source, self-hosted, always-on AI agent**
+**An open-source, self-hosted AI workspace**
 
-One cloud server plus your own Claude Code / Codex / Gemini subscription, and you have an assistant that is yours alone.<br>
-Hand it work from a phone or a desktop browser: it runs commands, reads and writes files, draws charts, writes reports and works on a schedule on your server, and asks you before anything that needs approval.
+Manage memory, tools, projects and scheduled tasks in one place.<br>
+From your phone or desktop, choose a runtime on the server or a connected computer for each chat or task, or send work to an external agent.
 
-[![version](https://img.shields.io/badge/version-0.16.0-d97757)](CHANGELOG.md)
+[![version](https://img.shields.io/github/v/release/guangxiangdebizi/mambabot-oss)](https://github.com/guangxiangdebizi/mambabot-oss/releases/latest)
 [![license](https://img.shields.io/badge/license-GPL--3.0-2b7489)](LICENSE)
 [![node](https://img.shields.io/badge/node-%E2%89%A5%2022-3c873a)](https://nodejs.org)
 [![deps](https://img.shields.io/badge/npm%20dependencies-0-555)](package.json)
@@ -29,10 +29,10 @@ Hand it work from a phone or a desktop browser: it runs commands, reads and writ
 
 - **Official CLIs**: Claude Code and Antigravity support account login or API keys. Codex defaults to ChatGPT; a local Codex runtime can explicitly select a Responses provider.
 - **Zero dependencies**: one Node.js process, no npm packages, no build step. A 2 vCPU / 4 GB server is plenty.
-- **Always on**: replies are held by a separate run host, so a dropped connection, a phone going to sleep or a server restart does not stop them. Come back and pick up where it is.
+- **Reconnect across devices**: a run host can keep working through short disconnects. After a server restart, checkpointed replies can reattach to their original processes. Scheduling and platform tools still need the central service.
 - **Everything in view**: the commands it ran and their output, the files it changed and the browser it is using are all in the right-hand panels. Anything that needs permission becomes a card, and you press Allow.
 - **Built for phones**: fits a phone screen and can be added to the home screen; system notifications when a reply finishes or needs approval, even with the page closed and the phone locked; the chats you opened recently stay readable offline; on a poor connection the first screen takes one round of requests, pictures are compressed first and uploads and downloads resume where they broke off.
-- **Your data stays with you**: chats, files and memory live on your server. GPL-3.0, change whatever you like.
+- **Separate workspaces and accounts**: the server stores conversations and platform memory. Remote CLIs use the connected computer's own login and quota, and project files can stay there. Sharing a project does not share your AI accounts. Model requests and external agent messages go to the selected service.
 
 <details>
 <summary><b>Compared with ChatGPT dots, Grok Bot and Meta Muse</b></summary>
@@ -98,7 +98,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 - **Branches**: editing any message or regenerating any reply forks a new branch from that point (`‹ 1/2 ›`); switch back any time.
 - **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break. Old ones can be cleaned up under Settings › 额度与用量 › 上传的文件.
 - **Instant sending**: your message shows at once and is retried by itself when the network drops; every message carries its own id, so nothing is sent twice. Each chat has its own composer, so unsent text and attachments stay with their chat, even across reloads.
-- **Chat / Add / Ask (对话 / 补充 / 提问)**: the composer defaults to Chat. While a reply runs, Chat becomes Add so you can send more instructions to the running task. Choose Ask or type `/btw question` in a new, idle or active chat for a separate read-only answer that stays out of the main conversation and leaves any running task uninterrupted.
+- **Chat / Add / Ask (对话 / 补充 / 提问)**: the composer defaults to Chat. While a reply runs, Chat becomes Add. On supported runtimes, choose Ask or type `/btw question` in a new, idle or active chat. Answers stay in the side panel unless you copy them into the composer. Remote computer runtimes do not support side questions yet.
 - **Quoting**: select text in a reply and press 引用 to add it to the composer as a quote; code stays a code block.
 - **Illustrated replies**: Markdown images in replies render inline, from server files or the web (fetched by the server, so a phone in mainland China still sees images hosted abroad), with a swipeable full-screen viewer.
 - **Delivered files**: reports, spreadsheets and archives come as attachment cards via `show_file`; open them in place or download (with progress, resumable).
@@ -133,7 +133,7 @@ File links and back-quoted paths in replies, your attachments, delivered file ca
 
 <br>
 
-- **Projects**: each project is a directory on the server. Its chats run there and share its files, its project `CLAUDE.md` and its memory, so you do not repeat the background every time.
+- **Projects**: choose a working directory on the server or a connected computer. Chats in that project can reuse its files, instructions and memory.
 - **File panel**: the project's tree; tap a file to open it in the reader. It refreshes after the AI changes files. Text files can be edited in place; saving touches only the lines you changed and keeps encoding and permissions. `.env`, private keys, `.ssh` and `.git` are hidden.
 - **Undo what a reply did**: a file is copied right before the AI changes it. Git 与文件快照 lists what each reply made, changed and deleted, and undoes all of it at once; the undo can be undone too. Files changed by commands are listed as not covered.
 - **Terminal panel**: run your own commands in the project directory with live output; `cd` sticks, Ctrl+C stops. Every command the AI ran in the chat is listed too, with its full output.
