@@ -4,6 +4,7 @@ import { writeFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Failover, cleanFailover, failoverCause, failoverSettings, unavailableCause } from '../src/failover.js';
+import { FAILOVER_TOOLS } from '../src/failover-tools.js';
 import { parseRuntime } from '../src/runtimes.js';
 import { QUOTA_THRESHOLDS, QuotaWatch, sameWindow } from '../src/quota-watch.js';
 import { isSafeUiMcpTool } from '../src/ui-mcp.js';
@@ -79,8 +80,24 @@ test('the chain setting: off by default, checked when saved', () => {
   assert.throws(() => cleanFailover({ chain: [{ runtime: 'codex', model: 'gone' }] }, cur, opts), /不可用/);
   assert.throws(() => cleanFailover({ chain: [{ runtime: 'codex', model: 'codex-test', effort: 'max' }] }, cur, opts), /推理强度/);
   assert.throws(() => cleanFailover({ scope: 'sometimes' }, cur, opts), /适用范围/);
-  assert.throws(() => cleanFailover({ chain: Array.from({ length: 7 }, () => ({ runtime: 'codex' })) }, cur, opts), /最多 6/);
   assert.deepEqual(cleanFailover({ scope: 'scheduledOnly' }, next, opts).chain, next.chain, 'a partial change keeps the rest');
+});
+
+test('the failover chain keeps 20 accounts in order and rejects a 21st', () => {
+  const ids = Array.from({ length: 20 }, (_, i) => `codex:team-${i + 1}`);
+  const chain = ids.map((runtime) => ({ runtime }));
+  const opts = { resolveRuntime: parseRuntime };
+  const saved = cleanFailover({ enabled: true, scope: 'codexChat', chain }, failoverSettings({}), opts);
+  const f = new Failover({ rt: opts, getPrefs: () => ({ failover: saved }) });
+  assert.deepEqual(f.settings().chain.map((e) => e.runtime), ids);
+  assert.deepEqual(f.candidates(ids.slice(0, 19)).map((c) => c.id), [ids[19]]);
+  assert.deepEqual(f.candidates(ids), []);
+
+  const tooMany = [...chain, { runtime: 'codex:team-21' }];
+  assert.throws(() => cleanFailover({ chain: tooMany }, saved, opts), { status: 400, message: /最多 20/ });
+  assert.deepEqual(failoverSettings({ failover: { chain: tooMany } }).chain, saved.chain);
+  const tool = FAILOVER_TOOLS.find((t) => t.name === 'set_failover_chain');
+  assert.equal(tool.inputSchema.properties.chain.maxItems, 20);
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

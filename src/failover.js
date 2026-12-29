@@ -19,10 +19,11 @@ import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
 import { AGENT_PROVIDER, catalogKey, idOfRuntime, isAgent } from './runtimes.js';
 import { continueReply } from './continue-reply.js';
 import { continuedTask } from './task-fallback.js';
+import { MAX_CHAIN } from '../public/failover-limits.js';
 
+export { MAX_CHAIN };
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly', 'codexChat'];
 const localCodex = (rt) => rt?.provider === 'codex' && !rt.machine;
-export const MAX_CHAIN = 6;
 const COMPACT_RE = /^\/compact(?:\s|$)/;
 export const REASON_TEXT = {
   limit: '额度已用完', balance: '余额不足', login: '登录已失效', verify: '账号验证未通过', offline: '电脑连不上',

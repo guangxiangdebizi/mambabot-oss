@@ -2,12 +2,12 @@
 // the ordered chain (add, remove, reorder; model and effort per service), and the card a reply
 // that moved to another service opens with.
 import { el } from './dom.js';
+import { MAX_CHAIN } from './failover-limits.js';
 import { icon } from './icons.js';
 import { drillGroup, drillRow } from './drilldown.js';
 import { segControl, toggleRow } from './settings-sections.js';
 import { EFFORT_LABEL } from './model-picker.js';
 
-const MAX_CHAIN = 6;
 const SCOPES = [['all', '全部回复'], ['scheduledOnly', '仅定时任务'], ['codexChat', '仅 Codex 对话']];
 
 function current(h) {
