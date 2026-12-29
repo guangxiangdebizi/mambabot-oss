@@ -9,7 +9,6 @@
 //   outside Git started with one.
 // Contents are kept once, by hash (blob-store.js); `collect` clears out what nothing refers to.
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, realpath, rm, stat, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -258,9 +257,9 @@ export class CheckpointStore {
     if (tracked(cp)) return this.fileDiff(cp, path);
     const changed = [];
     for (const [rel, hash] of Object.entries(cp.files || {})) {
-      const cur = await readFile(join(cp.cwd, rel)).catch(() => null);
-      if (!cur) changed.push(`D ${rel}`);
-      else if (createHash('sha256').update(cur).digest('hex') !== hash) changed.push(`M ${rel}`);
+      const same = await this.blobs.matches(join(cp.cwd, rel), hash).catch(() => null);
+      if (same === null) changed.push(`D ${rel}`);
+      else if (!same) changed.push(`M ${rel}`);
     }
     return { checkpoint: cp, diff: changed.join('\n') || '（工作区文件与该快照一致）', truncated: false };
   }
@@ -327,7 +326,7 @@ export class CheckpointStore {
         ...(cp.kind === 'undo' && !cp.redo ? { redo: true } : {}), // taking back an undo does the changes again
       };
       for (const { path, file, now, want, makes } of plan) {
-        if (now) Object.assign(now, await this.blobs.add(file)); // what is really kept, had it changed just now
+        if (now) Object.assign(now, await this.blobs.add(file, { hint: now }));
         undo.files[path] = { before: now, after: want, ...(makes ? { dirs: makes } : {}) };
       }
       await this.append(cp.convId, undo);

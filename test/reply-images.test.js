@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MediaMcp, snapshotReplyImages } from '../src/media.js';
@@ -67,4 +67,58 @@ test('re-showing an unchanged local file keeps its own caption but shares the by
   assert.equal(a.attachment.id, b.attachment.id);
   assert.notEqual(a.attachment.id, c.attachment.id);
   assert.equal(await readFile(uploads.get(a.attachment.id).path, 'utf8'), prefix + 'one');
+});
+
+test('remote snapshots keep independent contents, captions and cleanup across repeated deliveries', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'remote-reply-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cfg = { dataDir: join(root, 'data'), claudeCwd: root };
+  const uploads = new UploadStore(cfg);
+  const conv = { messages: [] };
+  let msg, chat, text;
+  let downloads = 0, cleaned = 0;
+  const media = new MediaMcp({
+    cfg, uploads, conversationOf: () => chat,
+    fetchRemote: async (host, path) => {
+      downloads++;
+      const box = await mkdtemp(join(root, 'staging-'));
+      const staged = join(box, 'report.txt');
+      await writeFile(staged, text);
+      return {
+        host, path: staged, size: Buffer.byteLength(text), staged: true, from: { path, machine: 'laptop' },
+        cleanup: async () => { cleaned++; await rm(box, { recursive: true, force: true }); },
+      };
+    },
+    show: async (_, file) => msg.parts.push({ type: 'file', ...file }),
+  });
+  async function show(body, machine = 'pc1', path = '/a/report.txt', target = conv) {
+    chat = target;
+    msg = { role: 'assistant', machine, parts: [] };
+    chat.messages.push(msg);
+    text = body;
+    await media.showFile(machine, { path, caption: 'caption ' + downloads });
+    assert.equal(msg.parts[0].caption, 'caption ' + (downloads - 1));
+    return msg.parts[0].attachment.id;
+  }
+  const first = await show('old');
+  const again = await show('old');
+  assert.notEqual(again, first, 'independent attachment ids');
+  const inode = async (id) => (await stat(uploads.get(id).path)).ino;
+  const original = await inode(first);
+  if (process.platform !== 'win32') assert.notEqual(await inode(again), original);
+  await writeFile(uploads.get(again).path, 'new');
+  assert.equal(await readFile(uploads.get(first).path, 'utf8'), 'old', 'an in-place edit cannot change a different attachment');
+  const elsewhere = [await show('old', 'pc2'), await show('old', 'pc1', '/b/report.txt'),
+    await show('old', 'pc1', '/a/report.txt', { messages: [] })];
+  for (const id of elsewhere) assert.equal(await readFile(uploads.get(id).path, 'utf8'), 'old');
+  await uploads.clean([again]);
+  assert.equal(uploads.get(again), null);
+  assert.equal(await readFile(uploads.get(first).path, 'utf8'), 'old');
+  const changed = await show('new');
+  assert.notEqual(changed, first);
+  assert.equal(await readFile(uploads.get(changed).path, 'utf8'), 'new');
+  await writeFile(uploads.get(changed).path, 'bad');
+  const fresh = await show('new');
+  assert.equal(await readFile(uploads.get(fresh).path, 'utf8'), 'new');
+  assert.deepEqual([downloads, cleaned], [7, 7]);
 });

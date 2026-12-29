@@ -211,7 +211,10 @@ test('a reply on another computer survives a lost connection and a restart', asy
     }
     ctx.app.linkWatch.patience = patience;
 
-    // The computer is off from the start: a plain reason, not a hang.
+    // Clear the previous case's explicitly failed check. This case exercises a
+    // new connection failing, which requires that the picker still offers it.
+    await c.api('POST', '/api/remote-hosts/pc1/check');
+    await until(async () => (await c.api('GET', '/api/models')).runtimes.some((r) => r.id === 'claude@pc1' && r.available), 'online before the next drop');
     process.env.FAKE_REMOTE_OFFLINE = 'pc1';
     const off = await c.start('hello', { runtime: 'claude@pc1' });
     const failed = await until(async () => { const m = await c.reply(off.id); return m.status === 'error' && m; }, 'the failure');

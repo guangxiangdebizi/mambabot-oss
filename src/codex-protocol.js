@@ -4,7 +4,7 @@ import { extractCodexLastTokens } from './context-meter.js';
 import { pathTo } from './store.js';
 import { normalizeServiceTiers, normalizeVendorCommands } from './vendor-caps.js';
 
-export const clip = (value) => String(value ?? '').slice(0, 16000);
+export { clipText as clip } from './retained-text.js';
 
 export const safeJson = (value) => JSON.stringify(value, function redact(key, item) {
   if (/password|api.?key|access.?token|refresh.?token|authorization|secret/i.test(key)) return '[redacted]';

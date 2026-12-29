@@ -34,6 +34,7 @@ export class ConversationStore {
     this.broken = []; // files that could not be read, left as they are
     this.timers = new Map();
     this.writes = new Map();
+    this.queued = new WeakMap(); // whole conversation -> write that has not captured its state yet
     this.unsaved = new Map(); // id -> conversation whose last write failed
     this.onSaving = null; // (err) when conversations cannot be saved, (null) once all are again
     this._sorted = null;
@@ -166,8 +167,14 @@ export class ConversationStore {
     if (isLight(conv)) throw new Error(`对话 ${conv.id} 只有概要，不能保存`);
     clearTimeout(this.timers.get(conv.id));
     this.timers.delete(conv.id);
+    // A save snapshots the mutable conversation only when the previous write has
+    // settled. Until then every request for this object would write the same state.
+    // Once serialization starts, later changes must get their own durability barrier.
+    const queued = this.queued.get(conv);
+    if (queued) return queued;
     const prev = this.writes.get(conv.id) || Promise.resolve();
     const next = prev.catch(() => {}).then(async () => {
+      this.queued.delete(conv);
       if (this.items.get(conv.id) !== conv && this.#takeBack(conv.id) !== conv) return;
       // A running reply's checkpoint (run-recovery.js) counts once the file that holds it is there.
       const { live } = conv;
@@ -176,11 +183,12 @@ export class ConversationStore {
       live?.saved?.(mark);
       if (this.items.get(conv.id) === conv) this.#saved(conv, bytes);
     });
+    this.queued.set(conv, next);
     this.writes.set(conv.id, next);
     const settled = (err = null) => {
       if (this.writes.get(conv.id) !== next) return;
       this.writes.delete(conv.id);
-      if (err) this.#tryAgain(conv, err);
+      if (err && this.items.has(conv.id)) this.#tryAgain(conv, err);
       else {
         if (this.unsaved.delete(conv.id) && !this.unsaved.size) this.onSaving?.(null);
         this.#trim();
@@ -274,7 +282,7 @@ export class ConversationStore {
   }
 
   #trim(newest = null) {
-    for (const id of [...this.whole.keys()]) {
+    for (const id of this.whole.keys()) {
       if (this.wholeBytes <= this.cacheBytes) return;
       const conv = this.items.get(id);
       if (id !== newest && !this.#busy(conv)) this.#release(conv);

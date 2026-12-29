@@ -59,6 +59,7 @@ test('no number of tasks is too many; open pages hear of a change in few words, 
   const ctx = await startApp(dirs, { durableRuns: false });
   t.after(async () => { await ctx.app.close(); await dirs.cleanup(); });
   const c = await client(ctx);
+  await ctx.app.catalog.probing; // Creating a task requires the initial Claude model list.
   const { scheduler: s } = ctx.app;
   s.tasks = Array.from({ length: 120 }, (_, i) => make(i));
   const { task } = await c.api('POST', '/api/tasks', { name: '第 121 个', prompt: LONG, cron: '0 9 * * *' });

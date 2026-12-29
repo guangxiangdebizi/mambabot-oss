@@ -12,6 +12,7 @@ before(async () => {
   dirs = await makeDirs();
   ctx = await startApp(dirs);
   cookie = await login(ctx.port, ctx.password);
+  await ctx.app.catalog.probing; // Creating a task requires the initial Claude model list.
 });
 after(async () => {
   await ctx.app.close();

@@ -218,7 +218,8 @@ test('Antigravity on another computer: picker, account, replies there, and Mamba
 
 test('an Antigravity reply on another computer survives a lost connection and a restart, and its tools work after both', async () => {
   const cut = join(tmpdir(), `aw-cut-${randomUUID()}`);
-  const rig = await remoteRig({ env: { FAKE_REMOTE_CUT: cut } });
+  const ready = cut + '-reconnected';
+  const rig = await remoteRig({ env: { FAKE_REMOTE_CUT: cut, FAKE_AGY_FINISH_AFTER: ready } });
   try {
     let c = await client(rig.ctx);
     await c.api('POST', '/api/remote-hosts', { host: 'pc1', name: '测试电脑' });
@@ -234,6 +235,10 @@ test('an Antigravity reply on another computer survives a lost connection and a 
     await until(async () => !(await c.reply(id)).link, 'the connection');
     await rig.restart();
     c = await client(rig.ctx, c.cookie);
+    // The queued tool call must run *after* reattachment. On a busy machine,
+    // counting to 60 can otherwise end while the tunnel is deliberately down.
+    await until(() => rig.ctx.app.runs.active.get(id)?.child?.state === 'up', 'reattached');
+    await writeFile(ready, '');
     const msg = await until(async () => { const m = await c.reply(id); return m.status !== 'running' && m; }, 'the end', 25000);
     assert.equal(msg.status, 'done', msg.error);
     const at = msg.parts.findIndex((p) => p.type === 'followup');
@@ -243,6 +248,7 @@ test('an Antigravity reply on another computer survives a lost connection and a 
     assert.ok((await c.api('GET', '/api/todos')).todos.some((t) => t.text === '断线和重启之后'));
   } finally {
     await rm(cut, { force: true });
+    await rm(ready, { force: true });
     await rig.end();
   }
 });

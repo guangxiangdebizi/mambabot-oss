@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ZipError, entryData, readZip } from '../src/zip.js';
+import { ZipError, entryData, openZip, readZip } from '../src/zip.js';
 import { parseXml, sax, STOP, textOf } from '../src/xml.js';
 import { OfficeError, officePart, officePreview } from '../src/office.js';
-import { buildPreview, decodeText, kindOf, parseDelimited, parseRange } from '../src/preview.js';
+import { MAX_OFFICE, buildPreview, decodeText, kindOf, parseDelimited, parseRange, previewPart } from '../src/preview.js';
 import { HostFiles } from '../src/hostfiles.js';
 import { RemoteImages, isPublicAddress } from '../src/remote.js';
 import { imageRefs, parseInline, looksLikeFileRef } from '../public/markdown.js';
@@ -21,6 +22,74 @@ test('zip: stored and deflated entries, inflate cap, damaged archives', () => {
   assert.equal(entryData(buf, entries.get('dir/b.xml')).length, 5000);
   assert.throws(() => entryData(buf, entries.get('dir/b.xml'), 100), ZipError);
   assert.throws(() => readZip(Buffer.from('not a zip at all, definitely not')), ZipError);
+});
+
+// A file handle that can return short reads and records bytes actually requested.
+function countedFile(bytes) {
+  let total = 0;
+  const file = {
+    async read(buffer, offset, length, at) {
+      const bytesRead = bytes.copy(buffer, offset, at, at + Math.min(length, 4093));
+      total += bytesRead;
+      return { bytesRead };
+    },
+  };
+  return { file, size: bytes.length, bytesRead: () => total };
+}
+
+test('Office images: fetch just the directory and requested image, including a ZIP with a maximum comment', async () => {
+  const name = 'ppt/media/图.png';
+  const archive = makeZip({ [name]: PNG, 'ppt/media/small.jpg': 'abc', 'other.bin': randomBytes(256 * 1024) });
+  assert.ok(archive.length > 250 * 1024);
+  for (const comment of [0, 0xffff]) {
+    const bytes = Buffer.concat([archive, Buffer.alloc(comment)]);
+    bytes.writeUInt16LE(comment, archive.length - 2);
+    for (const image of [name, 'ppt/media/small.jpg']) {
+      const input = countedFile(bytes);
+      assert.deepEqual(await officePart(input, image), await officePart(bytes, image));
+      assert.ok(input.bytesRead() < 70 * 1024, 'unrelated file should not be loaded');
+    }
+  }
+});
+
+test('Office images: short files, corrupt offsets, missing entries and inflate limits', async () => {
+  const bytes = makeZip({ 'a.png': PNG, 'b.png': 'xyz' });
+  const input = countedFile(bytes);
+  await assert.rejects(officePart({ ...input, size: bytes.length + 1 }, 'a.png'), OfficeError);
+  await assert.rejects(officePart(input, 'missing.png'), OfficeError);
+  await assert.rejects(officePart(input, 'a.xml'), OfficeError);
+  const { entries, data } = await openZip(input);
+  const a = entries.get('a.png');
+  await assert.rejects(data({ ...a, offset: bytes.length }), ZipError);
+  await assert.rejects(data({ ...a, compSize: 0xffffffff }), ZipError);
+  await assert.rejects(data({ ...a, flags: 1 }), ZipError);
+  await assert.rejects(data({ ...a, method: 99 }), ZipError);
+  await assert.rejects(data(a, 5), ZipError);
+  await assert.rejects(data(entries.get('b.png'), 2), ZipError);
+  await assert.rejects(openZip(input, { maxEntries: 1 }), ZipError);
+  for (const badOffset of [0xffffffff, bytes.length]) {
+    const corrupt = Buffer.from(bytes);
+    corrupt.writeUInt32LE(badOffset, bytes.length - 6);
+    assert.throws(() => readZip(corrupt), ZipError);
+    await assert.rejects(openZip(countedFile(corrupt)), ZipError);
+  }
+});
+
+test('Office images: a replacement at the same path is read afresh and file limits still apply', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aw-part-'));
+  const path = join(dir, 'r.docx');
+  try {
+    for (const content of ['first', 'other']) {
+      await writeFile(path, makeZip({ 'a.png': content }));
+      assert.deepEqual(await previewPart(path, 'a.png'), { data: Buffer.from(content), type: 'image/png' });
+    }
+    await assert.rejects(previewPart(dir, 'a.png'), { status: 400 });
+    await assert.rejects(previewPart(path, 'no.png'), { status: 422 });
+    await truncate(path, MAX_OFFICE + 1);
+    await assert.rejects(previewPart(path, 'a.png'), { status: 400 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('xml: entities, CDATA, comments, no DTD expansion, early stop', () => {

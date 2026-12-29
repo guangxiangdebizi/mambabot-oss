@@ -2,16 +2,23 @@
 // assistant message. Only user-facing content is kept: text, a one-line note per tool
 // call, and its outcome. Thinking, raw tool output and protocol noise are dropped.
 
+import { textSlice } from './retained-text.js';
 import { buildContextMeter, createMeterEmitter, extractClaudeStepTokens } from './context-meter.js';
 
 const clip = (s, n) => {
   const str = String(s ?? '').replace(/\s+/g, ' ').trim();
-  return str.length > n ? `${str.slice(0, n - 1)}…` : str;
+  return str.length > n ? `${textSlice(str, 0, n - 1)}…` : str;
 };
 
 export function summarizeTool(name, input = {}) {
   switch (name) {
-    case 'Bash': return clip(input.description || String(input.command || '').split('\n')[0], 140);
+    case 'Bash': {
+      if (input.description) return clip(input.description, 140);
+      const cmd = String(input.command || '');
+      const line = cmd.split('\n', 1)[0];
+      const summary = clip(line, 140);
+      return line.length < cmd.length ? structuredClone(summary) : summary;
+    }
     case 'Read': case 'Write': case 'Edit': case 'MultiEdit': return clip(input.file_path, 140);
     case 'NotebookEdit': return clip(input.notebook_path, 140);
     case 'Glob': case 'Grep': return clip(input.pattern, 140);
@@ -27,7 +34,7 @@ export function summarizeTool(name, input = {}) {
 }
 
 const DETAIL_LIMIT = 4000;
-const cut = (s) => (s.length > DETAIL_LIMIT ? `${s.slice(0, DETAIL_LIMIT)}\n…（已截断）` : s);
+const cut = (s) => (s.length > DETAIL_LIMIT ? `${textSlice(s, 0, DETAIL_LIMIT)}\n…（已截断）` : s);
 
 /** Full enough for an honest allow/deny decision. */
 export function approvalDetail(name, input = {}) {
@@ -44,7 +51,7 @@ const OUTPUT_LIMIT = 16000;
 function clipOutput(text) {
   if (text.length <= OUTPUT_LIMIT) return text;
   const half = OUTPUT_LIMIT / 2;
-  return `${text.slice(0, half)}\n…（中间省略 ${text.length - OUTPUT_LIMIT} 个字符）…\n${text.slice(-half)}`;
+  return `${textSlice(text, 0, half)}\n…（中间省略 ${text.length - OUTPUT_LIMIT} 个字符）…\n${textSlice(text, -half)}`;
 }
 
 function resultText(content) {
@@ -56,12 +63,12 @@ function resultText(content) {
 /** Shorter input view for the collapsible activity list. */
 export function toolDetail(name, input = {}) {
   const full = approvalDetail(name, input);
-  return full.length > 1500 ? `${full.slice(0, 1500)}\n…（已截断）` : full;
+  return full.length > 1500 ? `${textSlice(full, 0, 1500)}\n…（已截断）` : full;
 }
 
 /** Structured diff metadata for Edit/Write/MultiEdit tools so the UI renders line-level diffs. */
 export function toolDiff(name, input = {}) {
-  const cap = (s) => (typeof s === 'string' ? s.slice(0, 8000) : '');
+  const cap = (s) => (typeof s === 'string' ? textSlice(s, 0, 8000) : '');
   if (name === 'Edit' && (input.old_string !== undefined || input.new_string !== undefined)) {
     return { filePath: String(input.file_path || ''), oldText: cap(input.old_string || ''), newText: cap(input.new_string || '') };
   }

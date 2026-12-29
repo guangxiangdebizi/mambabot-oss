@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { extractConvFacts } from '../src/analytics-extract.js';
@@ -235,4 +236,55 @@ test('over HTTP: list, pages of search results, opening, renaming, pin order and
     assert.equal(saved.title, 'renamed');
     assert.deepEqual(saved.messages, convs[0].messages, 'everything the tools said is still in the file');
   } finally { await ctx.app.close(); await dirs.cleanup(); }
+});
+
+test('concurrent saves share only a snapshot that has not yet been taken', async (t) => {
+  const { dirs, store, onDisk } = await storeWith([]);
+  t.after(() => dirs.cleanup());
+  const c = await store.create();
+  const acks = [];
+  let offset = 1;
+  let captured;
+  const started = new Promise((resolve) => { captured = resolve; });
+  c.live = {
+    mark() { captured(); return offset; },
+    toJSON() { return { offset }; },
+    saved(value) {
+      const disk = JSON.parse(readFileSync(store.file(c.id), 'utf8'));
+      acks.push([value, disk.live.offset, disk.title]);
+    },
+  };
+  const first = store.saveNow(c);
+  await started;
+  const rest = [];
+  for (let i = 2; i <= 33; i++) {
+    offset = i;
+    c.title = 'title ' + i;
+    rest.push(store.saveNow(c));
+  }
+  await Promise.all([first, ...rest]);
+  assert.deepEqual(acks, [[1, 1, ''], [33, 33, 'title 33']]);
+  assert.deepEqual(await onDisk(c.id), JSON.parse(JSON.stringify(c)));
+  assert.equal(store.writes.size, 0);
+});
+
+test('all callers see a failed snapshot and retry persists the newest whole conversation', async (t) => {
+  const { dirs, dir, store, onDisk } = await storeWith([]);
+  t.after(() => dirs.cleanup());
+  const c = await store.create();
+  const notices = [];
+  store.onSaving = (err) => notices.push(Boolean(err));
+  await rename(dir, dir + '-held');
+  await writeFile(dir, 'unwritable directory');
+  c.title = 'failed';
+  const failed = await Promise.allSettled([store.saveNow(c), store.saveNow(c)]);
+  assert.ok(failed.every((r) => r.status === 'rejected'));
+  assert.equal(store.unsaved.get(c.id), c);
+  await rename(dir, dir + '-file');
+  await rename(dir + '-held', dir);
+  c.title = 'newer';
+  await store.flushAll();
+  assert.equal((await onDisk(c.id)).title, 'newer');
+  assert.deepEqual(notices, [true, false]);
+  assert.equal(store.unsaved.size, 0);
 });

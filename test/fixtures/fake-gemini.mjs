@@ -401,7 +401,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         answer(m.id, '⚠ Verification Required');
       } else if (/^count(?:\n\n|$)/.test(text)) { // also from a scheduled task, which adds a note
         let n = 0;
+        const gate = process.env.FAKE_AGY_FINISH_AFTER;
         const timer = setInterval(() => {
+          if (n === 59 && gate && !existsSync(gate)) return;
           update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `第${++n}行\n` } });
           if (n < 60) return;
           clearInterval(timer);

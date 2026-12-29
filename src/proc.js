@@ -5,6 +5,7 @@
 
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 
 const POSIX = process.platform !== 'win32';
 
@@ -133,15 +134,34 @@ export async function reapTree(child, { graceMs = 1000, spawnImpl = spawn } = {}
  * A line that grows past `max` calls onTooLong() instead.
  */
 export function eachLine(stream, onLine, { max = Infinity, onTooLong = () => {} } = {}) {
-  let rest = Buffer.alloc(0);
+  // Search only new bytes. A long, fragmented tool response used to copy and
+  // rescan the whole partial line on each read. Count wire bytes, not characters.
+  const decoder = new StringDecoder('utf8');
+  let text = '';
+  let bytes = 0;
   stream.on('data', (chunk) => {
-    rest = rest.length ? Buffer.concat([rest, chunk]) : chunk;
     let start = 0;
-    for (let nl = rest.indexOf(10); nl >= 0; nl = rest.indexOf(10, start)) {
-      onLine(rest.toString('utf8', start, nl), nl + 1 - start);
+    for (let nl = chunk.indexOf(10); nl >= 0; nl = chunk.indexOf(10, start)) {
+      if (bytes) {
+        const line = text + decoder.end(chunk.subarray(start, nl));
+        const size = bytes + nl - start + 1;
+        text = '';
+        bytes = 0;
+        onLine(line, size);
+      } else {
+        onLine(chunk.toString('utf8', start, nl), nl - start + 1);
+      }
       start = nl + 1;
     }
-    rest = rest.subarray(start);
-    if (rest.length > max) { rest = Buffer.alloc(0); onTooLong(); }
+    if (start === chunk.length) return;
+    bytes += chunk.length - start;
+    if (bytes > max) {
+      decoder.end();
+      text = '';
+      bytes = 0;
+      onTooLong();
+    } else {
+      text += decoder.write(start ? chunk.subarray(start) : chunk);
+    }
   });
 }

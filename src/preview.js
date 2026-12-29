@@ -1,5 +1,5 @@
-import { createReadStream, statSync } from 'node:fs';
-import { open, readFile, stat } from 'node:fs/promises';
+import { constants, createReadStream, statSync } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { pipeline } from 'node:stream';
 import { OFFICE_KINDS, OfficeError, officePart } from './office.js';
@@ -231,8 +231,18 @@ function notebookView(nb) {
 export async function previewPart(path, entry) {
   const st = await stat(path);
   if (!st.isFile() || st.size > MAX_OFFICE) throw new PreviewError(400, '无法读取这个文件');
-  const buf = await readFile(path);
-  return friendly(() => officePart(buf, entry));
+  // Recheck the opened file in case the path changed while opening it.
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const current = await file.stat();
+    if (current.dev !== st.dev || current.ino !== st.ino || current.size !== st.size) throw new PreviewError(400, '无法读取这个文件');
+    const image = await friendly(() => officePart({ file, size: current.size }, entry));
+    const end = await file.stat();
+    if (end.size !== current.size || end.mtimeMs !== current.mtimeMs) throw new PreviewError(400, '无法读取这个文件');
+    return image;
+  } finally {
+    await file.close();
+  }
 }
 
 /** Parses a single "bytes=a-b" range against `size`; null for none/unsupported, false if unsatisfiable. */
