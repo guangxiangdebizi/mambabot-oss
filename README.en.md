@@ -98,7 +98,7 @@ On a wide screen MambaBot is a three-column workbench: projects and chats on the
 - **Branches**: editing any message or regenerating any reply forks a new branch from that point (`‹ 1/2 ›`); switch back any time.
 - **Attachments**: drag or paste pictures and files (≤ 50 MB). Pictures are compressed in the page before upload (tap 已压缩 to send the original), with progress, resuming after a break. Old ones can be cleaned up under Settings › 额度与用量 › 上传的文件.
 - **Instant sending**: your message shows at once and is retried by itself when the network drops; every message carries its own id, so nothing is sent twice. Each chat has its own composer, so unsent text and attachments stay with their chat, even across reloads.
-- **Add / Ask (补充 / 提问)**: while a reply runs, "add" goes into the running task and says which step the AI will see it after; "ask" or `/btw question` starts a separate read-only AI that answers right away with the current progress, without interrupting the task or entering its context.
+- **Chat / Add / Ask (对话 / 补充 / 提问)**: the composer defaults to Chat. While a reply runs, Chat becomes Add so you can send more instructions to the running task. Choose Ask or type `/btw question` in a new, idle or active chat for a separate read-only answer that stays out of the main conversation and leaves any running task uninterrupted.
 - **Quoting**: select text in a reply and press 引用 to add it to the composer as a quote; code stays a code block.
 - **Illustrated replies**: Markdown images in replies render inline, from server files or the web (fetched by the server, so a phone in mainland China still sees images hosted abroad), with a swipeable full-screen viewer.
 - **Delivered files**: reports, spreadsheets and archives come as attachment cards via `show_file`; open them in place or download (with progress, resumable).
@@ -234,7 +234,7 @@ Choose 全部任务 for all schedules or 仅全局 for tasks without a project. 
 - **Hand off the task and lock the screen**: replies run on the server whether or not the page is connected. Turn on 这台设备接收系统通知 under Settings › 连接与通知 › 服务端主动推送 and you hear when a reply finishes, fails or needs approval even with the page closed (Web Push; on iPhone, add the page to the home screen first and open it from there); a tap opens that chat, and unlock and the page catches up by itself.
 - **Readable offline**: the chats you opened recently are kept on the device, readable without a network and refreshed when you are back online.
 - **Approval cards** show the full command or file content with three buttons: Allow, Allow for this reply, Deny. To tap less, switch to the "auto" or "accept edits" permission mode in Settings.
-- **Add / Ask next to the composer**: while a task runs, extra instructions queue up; switch to Ask to get the progress right away without interrupting it.
+- **Ask next to the composer**: ask a separate question while idle or check progress while a task runs. Switch back to Add to give the task more instructions.
 - **Sidebar**: open it at the top left; projects fold, chats can be dragged to Pinned; running replies have a green dot.
 - **Poor connections**: pictures are compressed on the phone first (a 4K screenshot goes from about 6 MB to 250 KB), uploads and downloads show progress and resume; sending retries by itself and never duplicates.
 - **Select text and press 引用 (quote)**: the button sits above the composer, clear of the system copy menu.
@@ -388,7 +388,7 @@ After signing in, just say what you want. A few to start with:
 | Every morning at 8, summarize yesterday's industry news into `news/` | Create a scheduled task that runs daily; pause it or change the time under Scheduled tasks |
 | How much disk and memory is left? Any odd processes? | Run `df`, `free` and `ps` and sum it up in a table; commands and output are in the terminal panel |
 | Export the report as a PDF into `~/exports` | Show an approval card with the full command, and run it only after you press Allow |
-| (while a task runs) `/btw how far along are you?` | A separate read-only AI answers right away; the task carries on |
+| `/btw What does this term mean?` | Get a separate answer in the side panel, even when the chat is idle |
 | Remember: lead with the conclusion | Save a shared memory card that Claude, Codex and Gemini all follow from now on |
 | Switch the interface to simple mode and hide the terminal | Change the interface settings; every open tab updates at once |
 | Show me the draft in `D:\Thesis` on my home PC | First add its SSH alias under 远程机器 (with Tailscale or a reverse tunnel on the home PC); then browse and preview it in the file panel |

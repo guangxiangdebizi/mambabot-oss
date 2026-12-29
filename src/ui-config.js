@@ -31,7 +31,7 @@ export const MODULE_DEFS = [
   { id: 'files', title: '文件与阅读器', category: 'workspace', description: '浏览项目与远程目录，在线阅读 PDF、Office、代码与音视频' },
   { id: 'terminal', title: '终端面板', category: 'workspace', description: '交互式终端并实时查看 AI 执行过的命令与输出' },
   { id: 'browser', title: '云端浏览器', category: 'workspace', requires: 'browser', description: '实时观看并接管服务器真实浏览器完成扫码或验证' },
-  { id: 'side', title: '旁路提问 (/btw)', category: 'workspace', description: '回复进行中随时右侧插话提问，不打断主线任务' },
+  { id: 'side', title: '旁路提问 (/btw)', category: 'workspace', description: '空闲或回复中都能单独提问，不写入主对话' },
   { id: 'daily', title: '每日任务', category: 'center', requires: 'planner', description: '按时间块规划今日任务、逐项打卡与记录备注' },
   { id: 'todos', title: '待办清单', category: 'center', description: '永不过期的长期 Todo List，支持拖拽排序与 AI 联动' },
   { id: 'memory', title: '共享记忆与蒸馏', category: 'center', description: '跨电脑与多 AI 厂商共享协作记忆并定时自动蒸馏' },
