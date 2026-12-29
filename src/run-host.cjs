@@ -52,28 +52,49 @@ function frame(header, payload) {
 class FrameReader {
   constructor(onFrame) {
     this.onFrame = onFrame;
-    this.buf = Buffer.alloc(0);
+    this.parts = [];
+    this.bytes = 0;
     this.header = null;
   }
 
+  // A header or a payload can span many SSH reads. Keep the fragments until
+  // the boundary, and never allocate from a size advertised by the peer alone.
+  collect(part, complete) {
+    if (!this.bytes && complete) return part;
+    if (part.length) {
+      this.parts.push(part);
+      this.bytes += part.length;
+    }
+    if (!complete) return null;
+    const data = Buffer.concat(this.parts, this.bytes);
+    this.parts = [];
+    this.bytes = 0;
+    return data;
+  }
+
   push(chunk) {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
-    for (;;) {
+    let at = 0;
+    while (at < chunk.length) {
       if (!this.header) {
-        const nl = this.buf.indexOf(10);
-        if (nl < 0) {
-          if (this.buf.length > HEADER_MAX) throw new Error('frame header too long');
-          return;
-        }
-        this.header = JSON.parse(this.buf.subarray(0, nl).toString('utf8'));
-        this.buf = this.buf.subarray(nl + 1);
+        const nl = chunk.indexOf(10, at);
+        const end = nl < 0 ? chunk.length : nl;
+        if (this.bytes + end - at > HEADER_MAX) throw new Error('frame header too long');
+        const line = this.collect(chunk.subarray(at, end), nl >= 0);
+        if (!line) return;
+        this.header = JSON.parse(line.toString('utf8'));
+        at = nl + 1;
       }
-      const n = this.header.n || 0;
-      if (this.buf.length < n) return;
       const { header } = this;
-      const payload = n ? this.buf.subarray(0, n) : null;
+      const n = header.n ?? 0;
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error('invalid frame size');
+      let payload = null;
+      if (n) {
+        const end = at + n - this.bytes;
+        payload = this.collect(chunk.subarray(at, end), end <= chunk.length);
+        if (!payload) return;
+        at = end;
+      }
       this.header = null;
-      this.buf = this.buf.subarray(n);
       this.onFrame(header, payload);
     }
   }
@@ -158,7 +179,9 @@ class Run {
     this.host = host;
     this.id = id;
     this.conn = null;
-    this.chunks = []; // unacknowledged output: { at, buf }
+    // Unacknowledged output is a queue. Sending and acknowledging advance
+    // independently. Only a reconnect goes back to an earlier position.
+    this.first = this.last = this.unsent = null;
     this.outEnd = 0;
     this.sentAt = 0;
     this.inAt = 0;
@@ -236,13 +259,17 @@ class Run {
   }
 
   output(buf) {
-    this.chunks.push({ at: this.outEnd, buf });
+    const chunk = { at: this.outEnd, buf, next: null };
+    if (this.last) this.last.next = chunk;
+    else this.first = chunk;
+    this.last = chunk;
+    this.unsent ||= chunk;
     this.outEnd += buf.length;
     if (this.outEnd - this.base() > BUFFER_MAX) this.child.stdout.pause();
     this.pump();
   }
 
-  base() { return this.chunks.length ? this.chunks[0].at : this.outEnd; }
+  base() { return this.first ? this.first.at : this.outEnd; }
 
   ended(code, signal) {
     if (this.exit) return;
@@ -257,13 +284,16 @@ class Run {
   pump() {
     const { conn } = this;
     if (!conn) return;
-    for (const c of this.chunks) {
+    while (this.unsent) {
+      const c = this.unsent;
       const end = c.at + c.buf.length;
-      if (end <= this.sentAt) continue;
-      if (conn.writableLength > SEND_WINDOW) return; // continued on 'drain'
-      const buf = c.buf.subarray(this.sentAt - c.at);
-      conn.write(frame({ op: 'out', at: this.sentAt }, buf));
-      this.sentAt = end;
+      if (end > this.sentAt) {
+        if (conn.writableLength > SEND_WINDOW) return; // continued on 'drain'
+        const buf = c.buf.subarray(this.sentAt - c.at);
+        conn.write(frame({ op: 'out', at: this.sentAt }, buf));
+        this.sentAt = end;
+      }
+      this.unsent = c.next;
     }
     if (this.exit && !this.exitSent) {
       this.exitSent = true;
@@ -279,6 +309,7 @@ class Run {
     this.conn = conn;
     this.awayMs = 0;
     this.sentAt = from;
+    this.unsent = this.first;
     this.exitSent = false;
     conn.write(frame({ op: 'open', pid: this.child ? this.child.pid : null, in: this.inAt, ...(this.tunnel ? { tunnel: this.tunnel.port } : {}) }));
     conn.on('drain', () => { if (this.conn === conn) this.pump(); });
@@ -287,7 +318,11 @@ class Run {
   }
 
   ack(at) {
-    while (this.chunks.length && this.chunks[0].at + this.chunks[0].buf.length <= at) this.chunks.shift();
+    while (this.first && this.first.at + this.first.buf.length <= at) {
+      if (this.unsent === this.first) this.unsent = this.first.next;
+      this.first = this.first.next;
+    }
+    if (!this.first) this.last = null;
     if (this.child && this.child.stdout.isPaused() && this.outEnd - this.base() < BUFFER_MAX / 2) this.child.stdout.resume();
   }
 
