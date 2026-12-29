@@ -371,7 +371,9 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   light, read-only form (`src/conversation-light.js`: no tool input or output, which is nine
   tenths of the size); those in use are whole, up to `AW_CONV_CACHE_MB`. `store.list()` is for
   reading; to change a conversation, `store.get(id)`. Full-text search reads the files
-  (`src/conversation-search.js`).
+  (`src/conversation-search.js`). An optional [Rust reader](../native/reader/README.md)
+  handles startup projections and on-disk search when `AW_CONVERSATION_READER` points
+  to its executable. Node retains live objects, recovery and all writes.
 - **When something fails** (`src/service-health.js`, `src/snapshots.js`, `src/fsutil.js`): what an
   AI starts is ended before the server when memory runs out; a crash, a damaged state file, a disk
   that fills up or a conversation that cannot be saved is told in the inbox. Daily snapshots link

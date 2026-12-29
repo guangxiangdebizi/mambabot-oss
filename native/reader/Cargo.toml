@@ -1,0 +1,12 @@
+[package]
+name = "mamba-reader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+memchr = "2"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+
+[profile.release]
+strip = true

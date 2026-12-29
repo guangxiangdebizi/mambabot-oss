@@ -466,6 +466,7 @@ sleep 3 && cat ~/.config/assistant-web/initial-login-secret     # 登录密钥�
 | `AW_CLAUDE_WEB_LOGIN` | `0` | 设成 `1` 后，可以在网页里走完 `claude auth login`（打开网址授权，再粘回授权码）。只给自己部署、自己用的人，原因见[账号与 Anthropic 条款](#账号与-anthropic-条款) |
 | `AW_CHECKPOINTS` | `30` | 每个对话保留最近多少条文件快照，更早的不能再撤销 |
 | `AW_CONV_CACHE_MB` | 内存的 1% | 常驻内存的完整对话总量（按磁盘大小计），其余打开时再读 |
+| `AW_CONVERSATION_READER` | 关闭 | 可选的 [Rust 对话读取器](native/reader/README.md) 的绝对路径，用于启动加载和历史对话搜索 |
 | `AW_CASEBOOK` | `~/.claude/casebook/cases.jsonl` | 你以前怎么纠正 AI 的记录，一行一条；发消息时附上最像的几条，每个 AI 都看得到。没有这个文件就不附，留空关闭 |
 
 </details>
