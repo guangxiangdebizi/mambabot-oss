@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { yieldMemory } from './proc.js';
+import { followRequests, helpInRun, helpOf, helpWay, isHandOff, openRequests } from './browser-help.js';
 import { detectSavedDisplay, parseDisplayNumber, reclaimDisplay as reclaimXvfbDisplay, startXvfbDisplay } from './browser-display.js';
 
 // One real BrowserOS browser for the agent, started lazily on a private Xvfb display.
@@ -19,8 +20,8 @@ import { detectSavedDisplay, parseDisplayNumber, reclaimDisplay as reclaimXvfbDi
 //  - The owner sees and drives the same display through x11vnc on a Unix socket in a
 //    private directory, bridged to an authenticated WebSocket. Keyboard/pointer input is
 //    only forwarded while the owner has taken control.
-//  - BrowserOS's own request_human_help / await_human_help tools are the hand-off
-//    protocol; handing control back resolves that exact MCP session.
+//  - The hand-off is BrowserOS's own: neo.requestHelp in a script, or its older tools. What waits
+//    is read from the browser (browser-help.js); handing control back resolves that exact MCP session.
 //
 // BrowserOS binds its MCP proxy (9010/9011) on all interfaces with no option to change
 // it, so starting is refused unless a firewall rule limits those ports to loopback.
@@ -33,7 +34,7 @@ const FW_COMMENT = 'assistant-web-browseros';
 const START_TIMEOUT_MS = 45000;
 const IDLE_STOP_MS = 30 * 60 * 1000;
 const VNC_LINGER_MS = 60 * 1000;
-const HUMAN_TOOLS = new Set(['request_human_help', 'await_human_help']);
+const INSPECT_MAX = 1024 * 1024; // of an answer that is looked at on its way to the agent
 
 export const MODES = ['idle', 'agent', 'waiting', 'human'];
 
@@ -62,7 +63,9 @@ export class BrowserManager extends EventEmitter {
     this.state = 'off'; // off | starting | ready | stopping | error
     this.error = null;
     this.mode = 'idle';
-    this.help = null; // { convId, sid, reason, kind, details, resumeHint, since }
+    this.help = null; // { id, convId, sid, requestId, reason, kind, details, resumeHint, since, url, tabId }
+    this.helpTurn = 0; // the newest reading of the open requests; older ones are not acted on
+    this.helpStream = null;
     this.controller = null; // convId the owner took control for
     this.activity = null; // { convId, tool, at }
     this.pids = {};
@@ -105,7 +108,16 @@ export class BrowserManager extends EventEmitter {
   setState(state, error = null) {
     this.state = state;
     this.error = error;
+    this.helpStream?.abort();
+    this.helpStream = state === 'ready' ? new AbortController() : null;
+    if (this.helpStream) followRequests(SERVER, this.helpStream.signal, () => this.syncHelp().catch((err) => this.log.warn('读取协助请求失败', err.message)));
     this.emit('change', this.snapshot());
+  }
+
+  /** The app ends; the browser itself keeps running. */
+  close() {
+    clearInterval(this.idleTimer);
+    this.helpStream?.abort();
   }
 
   setMode(mode) {
@@ -289,10 +301,57 @@ export class BrowserManager extends EventEmitter {
     else this.emit('change', this.snapshot());
   }
 
+  /** A request for the owner: on every open page, and as a notice. */
+  showHelp(local, help) {
+    this.help = { id: randomUUID(), convId: local.convId, sid: local.upstream, ...help };
+    if (this.mode !== 'human') this.setMode('waiting');
+    else this.emit('change', this.snapshot());
+  }
+
+  /** The request is over without a hand-back here. */
+  endHelp() {
+    this.help = null;
+    if (this.mode === 'waiting') this.setMode(this.tokens.size ? 'agent' : 'idle');
+    else this.emit('change', this.snapshot());
+  }
+
+  /** Shows what the browser says is waiting for the owner. @returns false when it cannot say */
+  async syncHelp() {
+    const turn = this.helpTurn += 1;
+    const open = await openRequests(SERVER);
+    if (!open || turn !== this.helpTurn) return Boolean(open);
+    const live = new Set([...this.tokens.values()].map((t) => t.convId));
+    const mine = [...this.sessions.values()].filter((s) => open.has(s.upstream) && live.has(s.convId));
+    const { help } = this;
+    if (help && !help.requestId) { // shown when the older tool was called, perhaps before the browser had it
+      help.requestId = open.get(help.sid)?.requestId || null;
+      return true;
+    }
+    if (help && open.get(help.sid)?.requestId === help.requestId) return true;
+    if (help) this.endHelp();
+    if (!mine.length) return true;
+    const next = open.get(mine[0].upstream);
+    if (this.mode !== 'human') this.activateTab(next.url, next.tabId).catch((err) => this.log.warn('切换到助理的标签页失败', err.message));
+    this.showHelp(mine[0], next);
+    return true;
+  }
+
+  /** After a `run` that asked for the owner. Its answer counts only when the browser itself cannot say. */
+  async afterRun(text, local, code) {
+    const told = helpInRun(parseRpc(text), code);
+    if (!told || await this.syncHelp()) return;
+    const shown = this.help?.sid === local.upstream;
+    if (told.status === 'waiting' && !shown) this.showHelp(local, helpOf(told));
+    else if (told.status !== 'waiting' && shown) this.endHelp();
+  }
+
+  helpWay() { return helpWay(this.cache?.tools?.tools); }
+
   async cancelHelp() {
     const h = this.help;
     if (!h) return;
     this.help = null;
+    this.helpTurn += 1;
     try {
       await fetch(`${SERVER}/api/v1/sessions/${encodeURIComponent(h.sid)}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(3000) });
     } catch { /* browser gone */ }
@@ -305,7 +364,7 @@ export class BrowserManager extends EventEmitter {
     if (this.state !== 'ready') throw new Error('浏览器没有运行');
     this.controller = convId || this.help?.convId || this.activity?.convId || null;
     this.setMode('human');
-    if (this.help?.url) this.activateTab(this.help.url).catch(() => {});
+    if (this.help?.url) this.activateTab(this.help.url, this.help.tabId).catch(() => {});
   }
 
   async handback() {
@@ -322,6 +381,7 @@ export class BrowserManager extends EventEmitter {
         this.log.warn('交还控制时通知浏览器失败', err.message);
       }
       this.help = null;
+      this.helpTurn += 1;
     }
     this.controller = null;
     this.setMode(this.tokens.size ? 'agent' : 'idle');
@@ -417,27 +477,23 @@ export class BrowserManager extends EventEmitter {
       const name = msg.params?.name;
       const page = msg.params?.arguments?.page;
       if (page !== undefined && page !== null) local.lastPage = page;
-      if (!HUMAN_TOOLS.has(name) && this.mode === 'human') await this.waitForRelease();
+      const handOff = isHandOff(name, msg.params?.arguments);
+      if (!handOff && this.mode === 'human') await this.waitForRelease();
       if (this.state !== 'ready') await this.start();
       this.lastUse = Date.now();
       await this.upstreamInit(local);
       if (name === 'request_human_help') {
         const a = msg.params.arguments || {};
         await this.showAgentTab(local).catch((err) => this.log.warn('切换到助理的标签页失败', err.message));
-        this.help = {
-          convId: local.convId, sid: local.upstream, reason: String(a.reason || '需要你在浏览器中操作'),
-          kind: String(a.kind || 'other'), details: a.details ? String(a.details) : '', resumeHint: a.resumeHint ? String(a.resumeHint) : '',
-          since: new Date().toISOString(), url: local.helpUrl || null,
-        };
         this.activity = { convId: local.convId, tool: name, at: Date.now() };
-        if (this.mode !== 'human') this.setMode('waiting');
-        else this.emit('change', this.snapshot());
-      } else if (!HUMAN_TOOLS.has(name)) {
+        this.showHelp(local, helpOf({ reason: a.reason, kind: a.kind, details: a.details, resumeHint: a.resumeHint, url: local.helpUrl }));
+      } else if (!handOff) {
         this.activity = { convId: local.convId, tool: name, at: Date.now() };
         if (this.mode === 'idle') this.setMode('agent');
         else this.emit('change', this.snapshot());
       }
-      return this.forward(res, local, msg, name === 'await_human_help' ? (text) => this.afterAwait(text, local) : null);
+      return this.forward(res, local, msg, name === 'await_human_help' ? (text) => this.afterAwait(text, local)
+        : name === 'run' ? (text) => this.afterRun(text, local, msg.params?.arguments?.code) : null);
     }
     await this.start();
     await this.upstreamInit(local);
@@ -466,19 +522,19 @@ export class BrowserManager extends EventEmitter {
   /**
    * CDP's Target.activateTarget is ignored for BrowserOS agent tabs, but the browser's own
    * extension can switch tabs: run chrome.tabs.update in its service worker. Picks the newest
-   * tab with that URL and expands its group.
+   * tab with that URL, unless the tab itself is known, and expands its group.
    */
-  async activateTab(url) {
+  async activateTab(url, tabId = null) {
     const targets = await (await fetch(`${CDP}/json/list`, { signal: AbortSignal.timeout(3000) })).json();
-    const expr = `(async (url) => {
+    const expr = `(async (url, tabId) => {
       if (!chrome.tabs) return false;
-      const tabs = (await chrome.tabs.query({})).filter((t) => t.url === url || (t.url || '').startsWith(url));
-      if (!tabs.length) return false;
-      const tab = tabs.sort((a, b) => b.id - a.id)[0];
+      const all = await chrome.tabs.query({});
+      const tab = all.find((t) => t.id === tabId) || all.filter((t) => url && (t.url || '').startsWith(url)).sort((a, b) => b.id - a.id)[0];
+      if (!tab) return false;
       if (tab.groupId > -1 && chrome.tabGroups) await chrome.tabGroups.update(tab.groupId, { collapsed: false }).catch(() => {});
       await chrome.tabs.update(tab.id, { active: true });
       return true;
-    })(${JSON.stringify(url)})`;
+    })(${JSON.stringify(url)}, ${JSON.stringify(tabId)})`;
     for (const t of targets.filter((x) => x.type === 'service_worker' && x.webSocketDebuggerUrl?.startsWith('ws://127.0.0.1:'))) {
       if (await cdpEvaluate(t.webSocketDebuggerUrl, expr).catch(() => false)) return true;
     }
@@ -493,11 +549,7 @@ export class BrowserManager extends EventEmitter {
   }
 
   afterAwait(text, local) {
-    if (/handed control back|resolved/i.test(text) && this.help?.sid === local.upstream) {
-      this.help = null;
-      if (this.mode === 'waiting') this.setMode('agent');
-      else this.emit('change', this.snapshot());
-    }
+    if (/handed control back|resolved/i.test(text) && this.help?.sid === local.upstream) this.endHelp();
   }
 
   async forward(res, local, msg, inspect = null) {
@@ -511,17 +563,17 @@ export class BrowserManager extends EventEmitter {
     } catch (err) {
       return jsonRes(res, 200, { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: `浏览器不可用：${err.message}` } });
     }
-    const type = up.headers.get('content-type') || 'application/json';
-    if (!inspect) {
-      res.writeHead(up.status, { 'content-type': type, 'cache-control': 'no-store' });
-      if (!up.body) return res.end();
-      for await (const chunk of up.body) res.write(chunk);
-      return res.end();
+    // Passed on as it comes, so that a long wait keeps its connection, and looked at when complete.
+    res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
+    const kept = [];
+    let size = 0;
+    for await (const chunk of up.body || []) {
+      res.write(chunk);
+      size += chunk.length;
+      if (inspect && size <= INSPECT_MAX) kept.push(chunk);
     }
-    const text = await up.text();
-    try { inspect(text); } catch { /* best effort */ }
-    res.writeHead(up.status, { 'content-type': type, 'cache-control': 'no-store' });
-    return res.end(text);
+    if (inspect && size <= INSPECT_MAX) Promise.resolve(Buffer.concat(kept).toString('utf8')).then(inspect).catch(() => { /* best effort */ });
+    return res.end();
   }
 
   /* ---------- live view (VNC over WebSocket) ---------- */

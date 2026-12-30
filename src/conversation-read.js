@@ -1,7 +1,7 @@
 // One of the owner's chats, read from another: the `read_conversation` tool of the assistant-tasks
 // server, and the line a message gets when it links to a chat. Only replies the owner started hold
 // a token for that server (run-tools.js); the members of a shared project have a server of their
-// own (team-mcp.js) without this tool, because chats are never part of what is shared.
+// own (team-mcp.js) without this tool: what its chats give is chosen by the owner and masked (team-chats.js).
 import { withMarks } from './cleaned-files.js';
 import { ancestors } from './store.js';
 

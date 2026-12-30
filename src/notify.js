@@ -16,6 +16,7 @@ const LEVEL_MIN_RANK = { all: 0, important: 2, urgent: 3 };
 const MAX_INBOX = 100;
 const MAX_CHANNELS = 12;
 const PUSH_TIMEOUT_MS = 6000;
+const MAX_TIMER_MS = 2 ** 31 - 1; // what setTimeout can hold; a later end is looked at again then
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export class NotifyError extends Error {
@@ -187,6 +188,7 @@ export class NotificationHub {
     }
     const savedInbox = await readJson(this.inboxPath, null);
     if (Array.isArray(savedInbox?.items)) this.inbox = savedInbox.items.slice(0, MAX_INBOX);
+    await this.expire();
     await this.webPush.load();
     return this;
   }
@@ -252,11 +254,37 @@ export class NotificationHub {
     return this.publicConfig();
   }
 
+  /** What these notices were about has been dealt with, or is over: kept, but no longer asking. */
+  async settle(matches) {
+    const hit = this.inbox.filter((item) => !item.resolved && matches(item));
+    if (!hit.length) return;
+    for (const item of hit) item.resolved = item.read = true;
+    this.events?.emit('notify', { unread: this.unreadCount() });
+    await this.saveInbox();
+  }
+
+  resolve(subject) { return this.settle((item) => item.subject === subject); }
+
+  /** Notices with an end (`until`) are over once it has passed; the page hears of it at that moment. */
+  expire() {
+    const ends = (item) => (item.resolved || !item.until ? NaN : Date.parse(item.until));
+    const now = this.now().getTime();
+    const settled = this.settle((item) => ends(item) <= now).catch((err) => this.log.warn('通知保存失败', err.message));
+    clearTimeout(this.expiry);
+    const next = Math.min(...this.inbox.map(ends).filter(Number.isFinite));
+    if (next !== Infinity) {
+      this.expiry = setTimeout(() => this.expire(), Math.min(MAX_TIMER_MS, next - now + 50));
+      this.expiry.unref?.();
+    }
+    return settled;
+  }
+
   unreadCount() {
     return this.inbox.reduce((n, x) => n + (x.read ? 0 : 1), 0);
   }
 
   list(limit = 50) {
+    this.expire();
     return { items: this.inbox.slice(0, Math.max(1, Math.min(MAX_INBOX, limit))), unread: this.unreadCount() };
   }
 
@@ -287,10 +315,11 @@ export class NotificationHub {
     return this.markMatching((item) => ids.includes(item.id));
   }
 
+  /** Takes away what has been read; what still waits to be seen stays. */
   async clear() {
-    this.inbox = [];
+    this.inbox = this.inbox.filter((item) => !item.read);
     await this.saveInbox();
-    this.events?.emit('notify', { unread: 0, cleared: true });
+    this.events?.emit('notify', { unread: this.unreadCount(), cleared: true });
     return this.list();
   }
 
@@ -341,7 +370,7 @@ export class NotificationHub {
    * Records an in-app notification, broadcasts live over SSE, and dispatches outbound channels.
    * `open`: where a click leads when that is no conversation (usagePlace).
    */
-  async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null, replyId = null, open = null } = {}) {
+  async dispatch({ kind = 'info', severity = 'normal', title = '', body = '', convId = null, taskId = null, replyId = null, open = null, subject = null, until = null } = {}) {
     const sev = SEVERITIES.includes(severity) ? severity : 'normal';
     const item = {
       id: randomUUID(),
@@ -354,9 +383,12 @@ export class NotificationHub {
       ...(replyId ? { replyId } : {}),
       ...(taskId ? { taskId } : {}),
       ...(open ? { open } : {}),
+      ...(subject ? { subject } : {}),
+      ...(until ? { until } : {}),
       read: false,
     };
     this.inbox.unshift(item);
+    if (until) this.expire();
     if (this.inbox.length > MAX_INBOX) this.inbox.length = MAX_INBOX;
     this.saveInbox().catch(() => {});
     this.events?.emit('notify', { item, unread: this.unreadCount() });

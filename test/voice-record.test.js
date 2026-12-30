@@ -288,3 +288,41 @@ test('a page that goes into the background writes down what was said until then'
   await answered('切出去之前说的');
   assert.equal(input.value, '切出去之前说的');
 });
+
+test('a recording the server has outlives the page: offered again in its chat, written down once', async () => {
+  open({ by: 'server' });
+  Object.assign(input, { value: '前后', selectionStart: 1, selectionEnd: 1 });
+  document.activeElement = input;
+  await tap();
+  await press('说完了');
+  await until(() => page.asked.length);
+  page.asked[0].reject(Object.assign(new Error('没有应答'), { status: 502 }));
+  await until(() => /重试/.test(strip.textContent));
+
+  open({ by: 'server', chat: 'c:2' }); // the page is loaded afresh, on another chat
+  await tick();
+  assert.ok(strip.hidden, 'not offered where it was not said');
+  show('c:1', '前后');
+  await tick();
+  assert.match(strip.textContent, /重试/);
+  await press('重试');
+  await answered('中间的话');
+  assert.equal(input.value, '前中间的话后', 'at the caret of that time');
+  assert.equal(sent.length, 1, 'not uploaded a second time');
+
+  open({ by: 'server' });
+  await tick();
+  assert.ok(strip.hidden, 'nothing is left over');
+});
+
+test('a recording the server no longer has is not offered for ever', async () => {
+  kept['aw.voice.jobs'] = JSON.stringify({ 'c:1': { id: 'up-gone', value: '', caret: 0 } });
+  open({ by: 'server' });
+  await tick();
+  await press('重试');
+  await until(() => page.asked.length);
+  page.asked[0].reject(Object.assign(new Error('没有这个文件'), { status: 404 }));
+  await until(() => strip.hidden);
+  assert.match(said(), /已经没有了/);
+  assert.equal(JSON.parse(kept['aw.voice.jobs'])['c:1'], undefined);
+});

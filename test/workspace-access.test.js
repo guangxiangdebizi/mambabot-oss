@@ -3,8 +3,24 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { client, makeDirs, request, startApp } from './helpers.js';
 import { TeamStore } from '../src/team-store.js';
+import { visitMessages } from '../src/visit-store.js';
+
+test('live attachments and follow-up links stay on the original message segment', () => {
+  const conv = { leafId: 'msg', messages: [{ id: 'msg', role: 'assistant', status: 'done', parts: [
+    { type: 'text', text: 'before' },
+    { type: 'followup', text: '', attachments: [{ id: 'user-file', name: 'input' }] },
+    { type: 'followup', text: 'pending', undelivered: true },
+    { type: 'text', text: 'after' },
+    { type: 'file', attachment: { id: 'result', name: 'output' } },
+  ] }] };
+  assert.deepEqual(visitMessages(conv, { references: true, media: true }).map(m => [m.ref, m.files?.[0]?.id]), [
+    ['msg:0', undefined], ['msg:1', 'user-file'], ['msg:2', 'result'],
+  ]);
+  assert.deepEqual(visitMessages(conv, { references: true }).map(m => m.ref), ['msg:0', 'msg:2']);
+});
 
 test('membership lifetime applies to the browser, mounts, unspent invites and AI independently of cookie renewal', async (t) => {
   const dirs = await makeDirs();
@@ -158,6 +174,149 @@ test('two instances: one project, separate local projects and project-scoped ide
   await B.api('DELETE', route);
   assert.equal((await B.api('GET', '/api/projects')).mounts.length, 0);
   assert.equal((await A.api('GET', team)).team.tasks[0].title, 'Beta');
+});
+
+test('mounted AI, direct AI and browser share the current policy, not the owner account', async (t) => {
+  const a = await makeDirs();
+  const b = await makeDirs();
+  const host = await startApp(a);
+  const guest = await startApp(b, { workspaceTransport: {
+    resolve: async () => [{ address: '1.1.1.1', family: 4 }],
+    post: (url, opts, cb) => http.request(host.origin + url.pathname + url.search, { ...opts, lookup: undefined }, cb),
+  } });
+  t.after(async () => {
+    await Promise.all([host.app.close(), guest.app.close()]);
+    await Promise.all([a.cleanup(), b.cleanup()]);
+  });
+  const A = await client(host);
+  const B = await client(guest);
+  const { project } = await A.api('POST', '/api/projects', { name: 'Shared' });
+  const root = '/api/projects/' + project.id + '/team';
+  const invite = await A.api('POST', root + '/members', { name: 'Partner', role: 'manager' });
+  const member = root + '/members/' + invite.personId;
+  const call = (name, args = {}) => guest.app.taskMcp.call(name, args);
+  const invitation = 'MB1.' + Buffer.from('https://team.example').toString('base64url') + '.' + invite.link;
+  const preview = await call('preview_workspace_invite', { invitation });
+  assert.equal(preview.name, 'Shared');
+  assert.equal(preview.replace, false);
+  assert.deepEqual((await call('list_workspaces')).mounts, []);
+  const { mount } = await call('add_workspace', { invitation });
+  assert.equal(JSON.stringify(mount).includes(invite.link), false);
+  assert.deepEqual((await call('list_projects')).mounts, [mount]);
+  await assert.rejects(call('add_workspace', { invitation }), /用过/);
+  const workspaceId = mount.id;
+  const read = (action, fields) => call('read_workspace', { workspaceId, action, ...fields });
+  const write = (action, fields) => call('update_workspace', { workspaceId, action, ...fields });
+  const route = '/api/mounts/' + mount.id;
+  const atB = path => request(guest.port, 'GET', route + path, { cookie: B.cookie });
+  const method = (path, body) => request(host.port, 'PUT', root + path, { cookie: A.cookie, body });
+  const settings = { mode: 'all', ai: 'read', include: [], exclude: [], revision: 0 };
+  const create = async (projectId, title, extra) => {
+    const c = await host.app.store.create();
+    Object.assign(c, { projectId, title, leafId: '2', messages: [
+      { id: '1', role: 'user', parentId: null, parts: [{ type: 'text', text: 'hello<mambabot-rules>internal</mambabot-rules>' }] },
+      { id: '2', role: 'assistant', parentId: '1', status: 'running', parts: [{ type: 'text', text: 'draft' }, { type: 'tool', text: 'internal' }] },
+    ], ...extra });
+    await host.app.store.saveNow(c);
+    return c;
+  };
+  const c = await create(project.id, 'Main');
+  const hidden = await create(project.id, 'Hidden');
+  const fork = await create(project.id, 'Fork', { forkedFrom: { convId: hidden.id } });
+  const other = await create('other', 'Other');
+  const archived = await create(project.id, 'Archive', { archived: true });
+  const live = '/live/' + c.id;
+  assert.equal((await atB(live)).status, 404);
+  await A.api('PUT', root + '/published/' + hidden.id, {});
+  assert.equal((await method('/sharing', { ...settings, include: [other.id] })).status, 400);
+  assert.equal((await method('/sharing', { ...settings, ai: 'admin' })).status, 400);
+  settings.exclude = [hidden.id];
+  await A.api('PUT', root + '/sharing', settings);
+  assert.equal((await method('/sharing', settings)).status, 409);
+  const view = await B.api('GET', route);
+  assert.equal(view.live.length, 1);
+  assert.equal(view.live[0].title, 'Main');
+  assert.ok(!JSON.stringify(view).includes(hidden.id));
+  assert.equal((await atB('/published/' + hidden.id)).status, 404);
+  for (const item of [archived, hidden, other, fork]) assert.equal((await atB('/live/' + item.id)).status, 404);
+  assert.deepEqual((await B.api('GET', route + live)).messages, [{ role: 'user', text: 'hello', ref: '1:0' }]);
+  c.messages[1].status = 'done';
+  c.messages[1].parts[0].text = 'done\npassword: marker-to-hide';
+  const chat = (await read('read_chat', { convId: c.id, kind: 'live' })).result;
+  assert.equal(chat.messages.length, 2);
+  assert.doesNotMatch(JSON.stringify(chat), /internal|marker-to-hide/);
+  assert.equal((await read('list_chats')).result.live.length, 1);
+  assert.equal((await B.api('GET', route + '/chat-search?q=hello')).matches[0].ref, '1:0');
+  for (const word of ['internal', 'marker-to-hide', 'Hidden']) assert.deepEqual((await B.api('GET', route + '/chat-search?q=' + word)).matches, []);
+  const { item } = await host.app.uploads.save(Readable.from([Buffer.from('related')]), { name: 'notes.txt', type: 'text/plain' });
+  c.messages[0].attachments = [{ id: item.id, name: item.name }];
+  const media = '/media/' + c.id + '/' + item.id;
+  assert.equal((await atB(media)).status, 404);
+  await A.api('PATCH', member, { chats: 'media' });
+  assert.equal((await atB(media)).text, 'related');
+  const { task: issue } = await B.api('POST', route + '/tasks', { issue: true, title: 'check', source: { kind: 'live', convId: c.id, ref: '1:0' } });
+  await A.api('PATCH', root + '/tasks/' + issue.id, { action: 'assign', assignee: invite.personId });
+  await B.api('PATCH', route + '/tasks/' + issue.id, { action: 'comment', text: 'verified' });
+  await B.api('PATCH', route + '/tasks/' + issue.id, { action: 'close' });
+  const closed = (await A.api('GET', root)).team.tasks[0];
+  assert.equal(closed.comments[0].text, 'verified');
+  assert.equal(closed.status, 'done');
+  await A.api('PATCH', member, { chats: 'none' });
+  assert.equal((await atB(media)).status, 404);
+  assert.deepEqual((await B.api('GET', route)).tasks[0].source, { kind: 'withdrawn' });
+  await A.api('PATCH', member, { chats: 'inherit' });
+  assert.equal((await read('project_info')).result.you.role, '可看');
+  await assert.rejects(read('write_file', { path: 'test', content: 'x' }), /不支持/);
+  await assert.rejects(write('add_task', { title: 'no' }), /只能查看/);
+  await A.api('PATCH', member, { aiMode: 'edit' });
+  const info = await read('project_info');
+  assert.equal(info.result.you.role, '可编辑');
+  assert.equal(info.untrusted, true);
+  const path = 'work.txt';
+  await write('write_file', { path, content: 'first' });
+  const file = (await read('read_file', { path })).result;
+  assert.match(JSON.stringify(file), /first/);
+  await assert.rejects(write('write_file', { path, content: 'stale', mtimeMs: 1 }));
+  await write('post_discussion', { text: 'ready' });
+  assert.match((await read('list_discussion')).result.discussion[0].who, /Partner 的 AI/);
+  const { id } = (await write('add_task', { title: 'Test' })).result.task;
+  await write('claim_task', { id });
+  await write('submit_task', { id, result: 'done' });
+  assert.match((await A.api('GET', root)).team.activity[0].who, /Partner 的 AI/);
+  await A.api('PATCH', member, { role: 'viewer', chats: 'snapshots' });
+  await assert.rejects(write('post_discussion', { text: 'no' }), /只能查看/);
+  assert.equal((await atB(live)).status, 404);
+  await assert.rejects(read('read_chat', { convId: c.id, kind: 'live' }), /未共享/);
+  const second = await A.api('POST', member + '/link', {});
+  const joined = await request(host.port, 'POST', '/api/team/join', { body: { link: second.link } });
+  const cookie = joined.headers['set-cookie'][0].split(';')[0];
+  const key = (await request(host.port, 'POST', '/api/team/projects/' + project.id + '/key', { cookie })).json.key;
+  const direct = () => request(host.port, 'POST', '/api/team/mcp', {
+    headers: { Authorization: 'Bearer ' + key }, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+  });
+  assert.equal((await direct()).status, 200);
+  await A.api('PATCH', member, { aiMode: 'off', chats: 'inherit' });
+  assert.equal((await direct()).status, 403);
+  await assert.rejects(read('list_tasks'), /未开放/);
+  assert.equal((await atB(live)).status, 200);
+  c.projectId = 'other';
+  assert.equal((await atB(live)).status, 404);
+  c.projectId = project.id;
+  await A.api('PUT', root + '/sharing', { ...settings, revision: 1, mode: 'selected', include: [fork.id] });
+  assert.equal((await atB(live)).status, 404);
+  assert.equal((await atB('/live/' + fork.id)).status, 200);
+  const saved = await new TeamStore(a.dataDir).load();
+  const old = saved.member(project.id, invite.personId);
+  delete old.chats;
+  assert.equal(saved.ownerView(project.id).members[0].chats, 'snapshots');
+  assert.deepEqual(saved.sharing(project.id).include, [fork.id]);
+  assert.equal(saved.member(project.id, invite.personId).aiMode, 'off');
+  saved.close();
+  await A.api('DELETE', member);
+  await assert.rejects(read('list_files'), /撤销/);
+  assert.equal((await call('list_workspaces')).mounts[0].inactive, true);
+  await call('remove_workspace', { workspaceId });
+  assert.deepEqual((await call('list_workspaces')).mounts, []);
 });
 
 test('site administration requires separate owner confirmation, is single use and revocable', async (t) => {

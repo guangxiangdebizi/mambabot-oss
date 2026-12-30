@@ -15,7 +15,7 @@ export { within };
 
 // Never listed or served, wherever they appear in a path.
 export const HIDDEN_DIRS = new Set(['.git', '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.password-store', 'keyrings', '.system_generated']);
-export const SECRET_FILE = /^(\.env(\..*)?|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|\.credentials\.json|\.claude\.json(\.backup)?|\.[\w-]*_history|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|keystore|jks|kdbx))$/i;
+export const SECRET_FILE = /^(\.env(\..*)?|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.pgpass|\.credentials\.json|antigravity-oauth-token.*|\.claude\.json(\.backup)?|\.[\w-]*_history|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|p12|pfx|keystore|jks|kdbx))$/i;
 
 export class FileAccessError extends Error {
   constructor(status, message) {

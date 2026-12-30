@@ -1,3 +1,4 @@
+import { MAX_EDIT_BYTES } from './file-ops.js';
 import { allowsHook, requestKey } from './task-webhooks.js';
 import { inputObject } from './task-workflow.js';
 import { createHash } from 'node:crypto';
@@ -127,6 +128,8 @@ export function createPanelRoutes({
       ...p, conversations: 0, running: false, ...stats.get(p.id),
       activeTasks: scheduler.tasks.filter((t) => t.enabled && t.projectId === p.id).length,
       members: team?.memberCount(p.id) || 0,
+      // For the menu of a chat: whether members see the chats here, and which are kept from them.
+      ...(team?.memberCount(p.id) ? { chatsShared: team.sharing(p.id).mode !== 'manual', chatsHidden: team.sharing(p.id).exclude } : {}),
     };
     if (p.remote) {
       const m = machines.get(p.remote.machineId);
@@ -212,7 +215,7 @@ export function createPanelRoutes({
     const rel = url.searchParams.get('path') || '';
     return wrap(async () => {
       if (action === 'tree') return sendJson(res, 200, { root: projects.rootDir(key), ...(await projects.listDir(key, rel)) });
-      if (action === 'file') return sendJson(res, 200, { file: await projects.preview(key, rel, { sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
+      if (action === 'file') return sendJson(res, 200, { file: await projects.preview(key, rel, { editBytes: MAX_EDIT_BYTES, editing: url.searchParams.get('edit') === '1', sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
       if (action === 'part') return sendPart(res, await projects.part(key, rel, url.searchParams.get('entry') || ''));
       const file = await projects.raw(key, rel);
       return sendFile(req, res, { ...file, download: url.searchParams.get('download') === '1', html: url.searchParams.get('render') === 'html' });
@@ -272,7 +275,12 @@ export function createPanelRoutes({
     if (!mm || !ID_RE.test(mm[1])) throw new HttpError(404, '接口不存在');
     const [, id, action] = mm;
     if (!action && method === 'PATCH') {
-      await machines.update(id, await readBody(req));
+      const changes = await readBody(req);
+      if (changes.host !== undefined && changes.host !== machines.get(id)?.host &&
+          projects.list().some(p => p.remote?.machineId === id && team?.space(p.id)?.members.length)) {
+        throw new HttpError(409, '请先移除这台电脑上共享项目的成员，再更换主机');
+      }
+      await machines.update(id, changes);
       return sendJson(res, 200, await payload());
     }
     if (!action && method === 'DELETE') {
@@ -291,7 +299,7 @@ export function createPanelRoutes({
       const machine = machines.get(id);
       return sendJson(res, 200, { ...tree, machine: machine ? machines.view(machine) : null });
     }
-    if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
+    if (action === 'file') return sendJson(res, 200, { file: await machines.preview(id, root, rel, { editBytes: MAX_EDIT_BYTES, editing: url.searchParams.get('edit') === '1', sheet: Number(url.searchParams.get('sheet')) || 0, tail: url.searchParams.get('tail') === '1' }) });
     if (action === 'part') return sendPart(res, await machines.part(id, root, rel, url.searchParams.get('entry') || ''));
     const download = url.searchParams.get('download') === '1';
     const file = await machines.raw(id, root, rel, { download });

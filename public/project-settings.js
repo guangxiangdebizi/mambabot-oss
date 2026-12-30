@@ -111,4 +111,10 @@ function renderForm(body, project, cfg) {
 
   body.replaceChildren(form);
   if (project.remote) body.prepend(remotePanel(project, h));
+  {
+    const sharing = el('button', 'btn btn-ghost', '协作设置 · 对话共享与成员 AI');
+    sharing.type = 'button';
+    sharing.onclick = () => h.openTeam(project.id, 'settings');
+    body.prepend(sharing);
+  }
 }

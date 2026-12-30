@@ -47,7 +47,7 @@ export function createFileOpsRoutes({ projects, machines }) {
       const body = await readBody(req, MAX_SAVE_BODY);
       return wrap(async () => sendJson(res, 200, {
         file: await writeFileSafe(projects, key, body.path, body.content, {
-          expectedMtimeMs: body.expectedMtimeMs ?? null,
+          expectedRevision: body.expectedRevision, expectedMtimeMs: body.expectedMtimeMs ?? null,
           expectedSize: body.expectedSize ?? null,
           createOnly: Boolean(body.createOnly),
           format: body.format,
@@ -82,7 +82,7 @@ export function createFileOpsRoutes({ projects, machines }) {
       const body = await readBody(req, MAX_SAVE_BODY);
       return sendJson(res, 200, {
         file: await on(body.root, (b) => saveText(b, body.path, body.content, {
-          expectedMtimeMs: body.expectedMtimeMs ?? null, expectedSize: body.expectedSize ?? null, createOnly: Boolean(body.createOnly), format: body.format,
+          expectedRevision: body.expectedRevision, expectedMtimeMs: body.expectedMtimeMs ?? null, expectedSize: body.expectedSize ?? null, createOnly: Boolean(body.createOnly), format: body.format,
         })),
       });
     }

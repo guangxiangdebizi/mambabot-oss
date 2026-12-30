@@ -8,6 +8,7 @@ import { readJson, writeJsonAtomic } from './fsutil.js';
 import { MAX_BODY_BYTES } from './memory-hub.js';
 import { isOwnTitle, memoryTexts } from './memory-texts.js';
 import { isAgent } from './runtimes.js';
+import { redactSecrets } from './secret-values.js';
 import { ownParts } from './translate-meta.js';
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
@@ -16,24 +17,10 @@ const MAX_CONVS = 60;
 const MAX_QUESTIONS = 14;
 const MAX_PREFS = 10;
 
-const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+PRIVATE KEY-----/g,
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|mbm_[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g,
-  /((?:password|passwd|secret|api[_-]?key|access[_-]?token|bearer)\s*[:=]\s*)['"]?[^\s'"]{6,}['"]?/gi,
-];
-
 // Exclude only the 不要再 inside 要不要再. Another clause may still state a preference.
 const PREF_RE = /(?:以后记住|请记住|帮我记住|我偏好|我喜欢|我习惯|(?<!要 ?)不要再|千万别|原则上|默认都|prefer|remember that|always use|never use)/i;
 const QUESTION_RE = /[?？]|(?:怎么|如何|为啥|为什么|能否|能不能|可不可以|有没有|要 ?不要再|帮我|请问|what|how|why|can you|could you)/i;
 const META_PROMPT_RE = /^(?:请读取我最近的本机使用习惯洞察|请调用 get_behavior_insights|我想自定义一下 MambaBot|请结合当前平台)/;
-
-export function redactSecrets(text) {
-  let out = String(text || '');
-  for (const re of SECRET_PATTERNS) {
-    out = out.replace(re, (m, p1) => (p1 ? `${p1}[REDACTED]` : '[REDACTED]'));
-  }
-  return out;
-}
 
 function cleanUserText(raw, texts) {
   const s = redactSecrets(raw)

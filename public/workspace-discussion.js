@@ -2,6 +2,7 @@ import { el } from './dom.js';
 import { ago, askForm, button } from './team-view.js';
 import { roleName, sheet } from './workspace-access.js';
 
+/** What members say to each other; for the owner also the fixed copies of chats he handed out. */
 export function discussion(data, { read, send, owner, confirm, toast }) {
   const host = el('section', 'jt-discussion');
   const bar = el('div', 'jt-talk-actions');
@@ -24,9 +25,12 @@ export function discussion(data, { read, send, owner, confirm, toast }) {
     }
   })));
   host.append(bar);
-  for (const c of data.published || []) {
+  const published = owner ? data.published || [] : [];
+  if (published.length) host.append(el('h3', 'jt-subheading', '固定快照'));
+  for (const c of published) {
     const row = el('div', 'jt-about-head');
-    row.append(button(c.title, 'jt-chat-pick', attempt(async () => {
+    const hidden = data.sharing?.exclude.includes(c.convId);
+    row.append(button(c.title + (hidden ? ' · 不给成员看' : ''), 'jt-chat-pick', attempt(async () => {
       const { messages, at } = await read('/published/' + c.convId);
       if (!host.isConnected || at !== c.at) return;
       const { body, dlg } = sheet(c.title, 'jt-published');
@@ -34,11 +38,12 @@ export function discussion(data, { read, send, owner, confirm, toast }) {
       body.append(el('p', 'jt-hint', '分享于 ' + new Date(c.at).toLocaleString('zh-CN')));
       for (const m of messages) body.append(el('h3', 'jt-hint', m.role === 'user' ? '提问' : 'AI'), el('p', 'jt-text', m.text));
     }), 'share'));
-    if (owner) row.append(button('收回', 'btn btn-ghost btn-sm', attempt(async () => {
-      if (await confirm('收回对话？', '只有这份共享文本会被移除，原对话保留。', '收回')) await send('DELETE', '/published/' + c.convId);
+    row.append(button('收回', 'btn btn-ghost btn-sm', attempt(async () => {
+      if (await confirm('收回快照？', '只移除这份固定文字，原对话保留。要停止同步，请在「设置」里把它设为不给成员看。', '收回')) await send('DELETE', '/published/' + c.convId);
     })));
     host.append(row);
   }
+  if (published.length) host.append(el('h3', 'jt-subheading', '讨论消息'));
   if (!data.discussion?.length) host.append(el('p', 'jt-empty', '还没有讨论消息'));
   for (const m of data.discussion || []) {
     const post = el('article', 'jt-post');

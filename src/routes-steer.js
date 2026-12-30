@@ -317,6 +317,7 @@ export function createSteerRoutes({
       parentId = a.id;
     }
     created.leafId = parentId;
+    created.askedIn = conv.id; // whoever may not see that chat does not get to see this one (team-chats.js)
     created.title = `旁路：${targetEntry.question.replace(/\s+/g, ' ').trim().slice(0, 34)}`;
     await store.saveNow(created);
     return sendJson(res, 201, { conversation: summary(created, runs) });

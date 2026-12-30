@@ -152,6 +152,49 @@ p.jt-hint { margin: 6px 0; }
 .jt-post p { margin-top: 4px; }
 .jt-who .jt-until { padding: 4px 0; font-size: 12px; text-align: left; white-space: normal; }
 .jt-view, .jt-sheet { position: relative; min-width: 0; }
+.jt-prefs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; margin-bottom: 14px; }
+.jt-prefs p { margin: 0; }
+.jt-option { display: grid; gap: 6px; font-size: 14px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.jt-option select, .jt-extra input { width: 100%; min-width: 0; font-weight: 400; color: var(--text); }
+.jt-extra input { min-height: 44px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px; font-size: 16px; margin: 8px 0; }
+.jt-extra { min-width: 0; border-block: 1px solid var(--border-subtle); }
+.jt-extra summary, .jt-about-pref { cursor: pointer; padding: 12px 0; font-size: 14px; color: var(--text-2); min-height: 44px; }
+.jt-about-pref { display: flex; align-items: center; gap: 8px; }
+.jt-rules { overflow-y: auto; max-height: 32dvh; padding-bottom: 8px; }
+.jt-rules .jt-option { grid-template-columns: minmax(0, 1fr) 128px; align-items: center; padding: 6px 0; font-weight: 400; }
+.jt-subheading { font-size: 14px; font-weight: 600; margin: 16px 0 6px; }
+.jt-guide { min-height: 44px; }
+.jt-search { display: flex; gap: 6px; margin: 8px 0 12px; }
+.jt-search input, .jt-task-more select { min-height: 44px; min-width: 0; padding: 6px 10px; font-size: 16px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg); color: inherit; }
+.jt-search input { flex: 1; }
+.jt-search button, .jt-view-bar button { flex: none; white-space: nowrap; }
+#confirm-dialog #confirm-text { overflow-wrap: anywhere; }
+.jt-link-issue { display: flex; gap: 8px; align-items: center; font-size: 14px; margin-bottom: 8px; }
+.jt-link-issue[hidden] { display: none; }
+.jt-link-issue select { flex: 1; min-width: 0; min-height: 44px; background: var(--bg); color: inherit; border: 1px solid var(--border); border-radius: 10px; padding: 0 8px; }
+@media (pointer: coarse) {
+  .jt-view-bar button, .jt-task-acts button, .jt-page .jt-task-row .btn { min-height: 44px; }
+  .jt-view-bar .icon-btn { min-width: 44px; }
+}
+.jt-prefs .sheet-error:empty { display: none; }
+.jt-live-reader { overflow-anchor: none; }
+.jt-live-reader .jt-view-bar { position: sticky; top: 0; z-index: 1; background: var(--bg); }
+.jt-live-reader h2.jt-name { margin: 0; font-size: 16px; line-height: 1.4; }
+.jt-msg { padding: 12px 0; border-top: 1px solid var(--border-subtle); }
+.jt-msg-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.jt-msg-head h3 { margin: 0; font-weight: 600; }
+.jt-msg-user .jt-text { padding: 10px 14px; border-radius: 12px; background: var(--surface-2); }
+.jt-msg .jt-text { font-size: 15px; line-height: 1.7; user-select: text; }
+.jt-found { padding-inline: 12px; border-radius: 12px; background: var(--accent-soft); }
+.jt-more-chat { display: flex; margin: 10px auto; }
+.jt-writing { padding: 8px 0; }
+.jt-chat-row { flex-wrap: wrap; padding-inline: 4px; border-bottom: 1px solid var(--border-subtle); border-radius: 0; }
+.jt-chat-row > span:first-of-type { flex: 1; min-width: 0; font-size: 15px; }
+.jt-chat-row .jt-excerpt { order: 3; flex: 1 0 100%; padding-left: 26px; overflow-wrap: anywhere; }
+.jt-can h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.jt-can ul { margin: 0 0 10px; padding-left: 20px; font-size: 14px; line-height: 1.6; }
+.jt-can ul:last-child { margin-bottom: 0; }
+.jt-sheet .jt-tabs button:first-child:not(:only-child) { flex-basis: auto; }
 .jt-page .jt-tabs button, .jt-sheet .jt-tabs button { padding-inline: 6px; min-width: 0; white-space: nowrap; }
 @media (pointer: coarse), (max-width: 600px) {
   .jt-workspace-actions button, .jt-host button, .jt-page .jt-tabs button, .jt-sheet button, .jt-sheet select, .jt-sheet .jt-who-acts select, .jt-form button, .jt-page .jt-talk-actions button, .jt-sheet .jt-link-row .btn { min-height: 44px; }
@@ -165,3 +208,14 @@ p.jt-hint { margin: 6px 0; }
   .jt-invite-row .btn { flex: 1 1 100%; }
   .jt-file-main .jt-hint { font-size: 12px; }
 }
+
+/* Share the heading row when it fits. Keep all actions accessible under text zoom. */
+.proj-section ~ .sched-section { margin-top: 2px; }
+.proj-section .proj-head { margin: 0; flex-wrap: wrap; container-type: inline-size; }
+@container (max-width: 280px) {
+  .proj-head .jt-workspace-actions .ico { display: none; }
+  .proj-head .conv-group-title { margin-inline: 6px; }
+}
+.proj-head .jt-workspace-actions { margin: 0; gap: 0; }
+.proj-head .jt-workspace-actions .jt-add-space { padding-inline: 4px; }
+.proj-head .proj-add { width: 44px; height: 44px; }

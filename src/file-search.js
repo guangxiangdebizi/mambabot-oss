@@ -7,7 +7,7 @@ import { join, relative, sep } from 'node:path';
 import { HIDDEN_DIRS, SECRET_FILE, secretParts, within } from './hostfiles.js';
 import { FileError } from './projects.js';
 
-const SKIP_DIRS = new Set([
+export const SKIP_DIRS = new Set([
   ...HIDDEN_DIRS, 'node_modules', '.venv', 'venv', 'dist', 'build', '.next', '__pycache__', '.mambabot-trash', 'target', 'vendor',
 ]);
 const MAX_SCAN_FILES = 4000;

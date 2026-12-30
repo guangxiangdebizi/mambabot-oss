@@ -411,11 +411,13 @@ More:
 
 ## Guests and cross-instance workspaces
 
-In the sidebar, choose 邀请访客 and a project on the server. Check the files first: members see ordinary project files. Remote-computer projects cannot be shared. The default is read-only for one day from issue. Editors can change ordinary files, work on tasks and post in the discussion. Workspace managers can also review tasks, edit the description and change ordinary members' read/write access.
+In the sidebar, choose 邀请访客 and a project. Check the files first: members see ordinary project files. A project on a connected computer can be shared as well (it needs Node.js 22 or newer there): members stay inside that folder, and editors change the original files, provided writing is allowed on that computer. A save is refused when the file has changed since it was opened. The default is read-only for one day from issue. Editors can change ordinary files, work on tasks and post in the discussion. Workspace managers can also review tasks, edit the description and change ordinary members' read/write access.
 
 Send the invite privately. Visitors can follow the link or enter the code on the login page. Alternatively, on their own MambaBot, they can choose 添加工作空间 and paste the link or code. The invitation works once, within seven days and before membership expires. Both sites need this feature; the host needs a reachable public HTTPS domain. The guest's instance stores a project credential, not an owner login or a second copy of the project. Removing a sidebar entry does not delete the host's project.
 
-Private chats stay private unless the owner explicitly shares a text snapshot in 讨论. This does not include attachments, tool details or future messages. The owner can withdraw it, change expiry or revoke membership. Revocation cannot recall copies already saved.
+Chats stay private by default. The owner can share a text snapshot in 讨论, or let members read and search the project's chats live, in the settings of that space; single chats can be made private, and attachments are a separate choice. Passwords and identity numbers are hidden by their content, but not every way of writing them can be recognised. The owner can withdraw this, change expiry or revoke membership at any time.
+
+Editors can raise an issue from a reply or a file, assign it, comment and close it. With both sites up to date, your own AI can preview an invitation, join, and read the other workspace; writing is up to the host, whose activity list tells a person from their AI. Members' AIs run on their own accounts. Revocation cannot recall copies already saved.
 
 Instance administration is a separate, host-only grant. It requires the owner's login key and any enabled second factor at issue. Reserve it for a fully trusted person: it includes private chats, files, AI usage and terminal access. It does not grant operating-system root. Ending access cannot undo actions already taken.
 

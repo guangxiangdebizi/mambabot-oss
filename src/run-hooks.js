@@ -22,14 +22,29 @@ export function wireTaskNotices({ scheduler, browser, store, notifications }) {
       const conv = snap.help.convId ? store.get(snap.help.convId) : null;
       notifications.dispatch({
         kind: 'human_help_required',
+        subject: `help:${snap.help.id}`,
         severity: 'urgent',
         title: `需要你在浏览器中协助${conv?.title ? `（${conv.title}）` : ''}`,
         body: snap.help.reason || '请打开内置浏览器完成扫码/登录/验证码操作',
         convId: snap.help.convId || null,
       }).catch(() => {});
-    } else if (!snap?.help) lastHelpId = null;
+    } else if (!snap?.help) {
+      if (lastHelpId) notifications.resolve(`help:${lastHelpId}`).catch(() => {});
+      lastHelpId = null;
+    }
   });
 }
+
+const approvalSubject = (run, id) => `approval:${run.id}:${id}`;
+
+/**
+ * After a restart: requests for help in a browser ended with the process that held them, an approval
+ * with its reply, unless that one goes on (`running`: ids of runs).
+ */
+export const dropStaleNotices = (notifications, running) => notifications.settle((item) => {
+  const [kind, runId] = item.subject?.split(':') || [];
+  return ['help', 'takeover'].includes(kind) || (kind === 'approval' && !running.has(runId));
+});
 
 /** What is known by now about the project's browser in a live reply (project-browser.js). */
 export function noteBrowser(runs, runId, patch) {
@@ -79,12 +94,13 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
     emitConv(run);
     if (part?.state === 'pending') {
       notifications.dispatch({
-        kind: 'approval_required', severity: 'urgent',
+        kind: 'approval_required', severity: 'urgent', subject: approvalSubject(run, id),
         title: `等待授权：${run.conv?.title || '新对话'}`,
         body: `${part.tool || '工具'}${part.summary ? ` · ${part.summary}` : ''}`,
         convId: run.conv?.id || null,
       }).catch(() => {});
     } else if (part?.state) {
+      notifications.resolve(approvalSubject(run, id)).catch(() => {});
       audit.record({
         action: 'approval', actor: 'owner', convId: run.conv?.id, projectId: run.conv?.projectId,
         tool: part.tool, decision: part.state, summary: part.summary || part.tool || '',

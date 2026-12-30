@@ -39,7 +39,8 @@
 @media (min-width: 768px) {
   .dialog.sheet.set-sheet { width: min(680px, calc(100vw - 32px)); height: min(82vh, 720px); }
 }
-.dialog.sheet.set-sheet[data-layout="wide"] { width: min(880px, calc(100vw - 32px)); height: min(82vh, 720px); }
+/* One size for every category: only the pane inside is as wide as its content reads well. */
+.dialog.sheet.set-sheet[data-layout="wide"] { width: min(1000px, calc(100vw - 32px)); height: min(82vh, 720px); }
 .set-shell { flex: 1; min-height: 0; display: flex; }
 .set-nav {
   flex: none; width: 212px; display: flex; flex-direction: column; gap: 10px;
@@ -110,6 +111,7 @@
 .set-provider-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .set-radio-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 0 6px; }
 .set-radio-acts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.set-radio-item .sheet-error { margin: 0; padding: 0 6px; overflow-wrap: anywhere; }
 
 /* Refined flat toggle list & centered switches (single source of truth!) */
 .ui-toggle-list {

@@ -1,10 +1,12 @@
 // The owner's screen for a browser that needs them, on whatever computer it runs: opens by itself
 // when an assistant asks (a switch turns that off), shows the page live, and sends taps straight
-// back. One finger (or the mouse) works the page; two fingers zoom and move the view here.
+// back. One finger (or the mouse) works the page; two fingers zoom and move the view here. When no
+// picture comes, the reason stands in its place with what the owner can do about it.
 import { openLive } from './live.js';
 
 const AUTO_KEY = 'mb.takeover.auto';
 const DRAG_PX = 6;
+const PAGES_MS = 60 * 1000; // finding the browsers of a far computer takes a while
 const PHONE_VIEW_PX = 560; // how much of the remote page a phone shows at first
 const KIND = { captcha: '人机验证', login: '登录', approval: '确认操作', other: '人工操作' };
 
@@ -12,7 +14,7 @@ let hooks = {};
 let es = null;
 let items = [];
 let ui = null;
-let current = null; // { id, ws, pingTimer }
+let current = null; // { id, ws, pingTimer, failed }
 const seen = new Set();
 const view = { scale: 1, x: 0, y: 0, fitted: false, width: 0, height: 0 };
 
@@ -51,10 +53,13 @@ export function stopTakeover() {
 function update(next) {
   items = next;
   const waiting = items.filter((i) => i.state === 'waiting');
-  if (current && !waiting.some((i) => i.id === current.id)) finished(items.find((i) => i.id === current.id)?.state);
+  const mine = current && items.find((i) => i.id === current.id);
+  if (current && mine?.state !== 'waiting') finished(mine?.state);
+  else if (mine) ui.sub.textContent = where(mine);
   const fresh = waiting.filter((i) => !seen.has(i.id));
   for (const i of fresh) seen.add(i.id);
-  if (fresh.length && !current && autoOpen()) show(fresh[0].id);
+  // The one that takes the place of what was on the screen comes up there, whatever the switch says.
+  if (fresh.length && !current && (autoOpen() || mine?.state === 'replaced')) show(fresh[0].id);
   chip();
 }
 
@@ -74,6 +79,9 @@ function chip() {
 
 /* ---------- the screen ---------- */
 
+const where = (item) => `${item.host || '服务器'} · ${pageOf(item.url)}`;
+const pageOf = (url) => url.replace(/^https?:\/\//, '').split(/[?#]/)[0];
+
 function build() {
   const root = el('div', 'tk');
   root.setAttribute('role', 'dialog');
@@ -92,6 +100,10 @@ function build() {
   const ripple = el('span', 'tk-ripple');
   const note = el('p', 'tk-note', '正在取画面…');
   stage.append(canvas, ripple, note);
+  // Beside the stage, not on it: whatever is touched there goes to the page.
+  const trouble = el('div', 'tk-trouble');
+  trouble.setAttribute('role', 'alert');
+  trouble.hidden = true;
 
   const zoom = el('div', 'tk-row tk-zoom');
   const auto = el('input');
@@ -105,7 +117,7 @@ function build() {
     button('tk-btn', '＋', () => zoomBy(1.4), '放大'),
     button('tk-btn', '整页', () => fit(true)));
 
-  const typing = el('form', 'tk-row');
+  const typing = el('form', 'tk-row tk-typing');
   const input = el('input', 'tk-input');
   input.placeholder = '要输入的文字';
   input.autocomplete = 'off';
@@ -123,9 +135,9 @@ function build() {
 
   const foot = el('div', 'tk-row tk-foot');
   foot.append(button('tk-btn', '取消', () => end('cancel')), button('tk-btn tk-primary', '我弄好了', () => end('done')));
-  root.append(head, stage, zoom, typing, foot);
+  root.append(head, stage, trouble, zoom, typing, foot);
   document.body.append(root);
-  ui = { root, name, sub, delay, stage, canvas, ripple, note };
+  ui = { root, name, sub, delay, stage, canvas, ripple, note, trouble, rows: [stage, zoom, typing] };
   bindGestures(stage, canvas);
   window.addEventListener('resize', () => { if (current) fit(false); });
 }
@@ -135,19 +147,76 @@ export function show(id) {
   if (!item) return;
   if (!ui) build();
   if (current?.id === id) return;
+  ui.name.textContent = item.reason || KIND[item.kind] || KIND.other;
+  ui.sub.textContent = where(item);
+  ui.root.hidden = false;
+  document.body.classList.add('tk-open');
+  begin(id);
+  chip();
+}
+
+/** Asks for pictures from the start: opening the screen, trying again, another page. */
+function begin(id) {
   disconnect();
-  current = { id, ws: null, pingTimer: null };
+  current = { id, ws: null, pingTimer: null, failed: false };
   view.fitted = false;
   view.width = 0;
-  ui.name.textContent = item.reason || KIND[item.kind] || KIND.other;
-  ui.sub.textContent = `${item.host || '服务器'} · ${item.url.replace(/^https?:\/\//, '').split(/[?#]/)[0]}`;
   ui.note.textContent = '正在取画面…';
   ui.note.hidden = false;
   ui.canvas.width = 0;
-  ui.root.hidden = false;
-  document.body.classList.add('tk-open');
-  chip();
+  ui.delay.textContent = '连接中';
+  delete ui.delay.dataset.tone;
+  instead(null);
   connect();
+}
+
+/* ---------- no picture ---------- */
+
+/** Shows `nodes` where the picture and its controls are; null brings those back. */
+function instead(nodes) {
+  for (const row of ui.rows) row.hidden = Boolean(nodes);
+  ui.trouble.hidden = !nodes;
+  ui.trouble.replaceChildren(...(nodes || []));
+}
+
+function noPicture(message) {
+  const { id } = current;
+  ui.delay.textContent = '没有画面';
+  ui.delay.dataset.tone = 'slow';
+  const choices = el('div', 'tk-choices');
+  choices.append(button('tk-btn tk-primary', '重试取画面', () => begin(id)), button('tk-btn', '重新选页', () => choosePage(message)));
+  instead([el('strong', '', '暂时没有画面'), el('p', '', message), choices]);
+}
+
+async function choosePage(message) {
+  const session = current;
+  const back = () => button('tk-btn', '返回', () => noPicture(message));
+  instead([el('strong', '', '重新选页'), el('p', '', '正在找这台电脑上打开的网页…')]);
+  let rows;
+  try {
+    const { pages } = await hooks.api(`/api/takeover/${session.id}/pages`, { timeoutMs: PAGES_MS });
+    rows = pages.map((p) => {
+      const row = button('tk-page', '', () => take(session, p, message));
+      row.append(el('span', 'tk-page-title', p.title || pageOf(p.url)), el('span', 'tk-page-url', [p.browser, pageOf(p.url)].filter(Boolean).join(' · ')));
+      return row;
+    });
+  } catch (err) {
+    rows = [el('p', '', err.message)];
+  }
+  if (session !== current) return;
+  instead([el('strong', '', '重新选页'), ...(rows.length ? rows : [el('p', '', '没有找到打开着的网页')]), back()]);
+}
+
+async function take(session, page, message) {
+  instead([el('strong', '', '重新选页'), el('p', '', '正在打开…')]);
+  try {
+    await hooks.api(`/api/takeover/${session.id}/pages`, { method: 'POST', body: { key: page.key }, timeoutMs: PAGES_MS });
+    if (session === current) begin(session.id);
+  } catch (err) {
+    if (session !== current) return;
+    hooks.toast?.(err.message);
+    noPicture(message);
+  }
 }
 
 /** 收起: the request goes on waiting, its chip stays. */
@@ -200,10 +269,11 @@ function connect() {
       ui.delay.title = `手机到服务器约 ${Math.max(0, total - msg.hop)} ms，服务器到浏览器 ${msg.hop} ms`;
       ui.delay.dataset.tone = total < 350 ? 'good' : 'slow';
     } else if (msg.t === 'end') finished(msg.state);
+    else if (msg.t === 'failed') { session.failed = true; noPicture(msg.message); }
   };
   ws.onclose = () => {
     clearInterval(session.pingTimer);
-    if (session !== current) return;
+    if (session !== current || session.failed) return;
     ui.delay.textContent = '重连中';
     setTimeout(() => { if (session === current) connect(); }, 600);
   };

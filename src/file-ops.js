@@ -9,6 +9,7 @@
 //   read(target, st) -> buffer   mkdirp(dir)   rename(from, to) (to does not exist)
 //   writeAtomic(target, buffer, { like }): `like` is the stat of the file it replaces, whose permissions stay
 //   parent(p)   join(...p)   base(p)   inside(p, root)
+import { fileRevision } from './preview.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, realpath, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -142,7 +143,7 @@ const given = (v) => v !== null && v !== undefined && v !== '';
  * A file that exists keeps its encoding, line ends and permissions (text-format.js); `format` says
  * how to write a new one.
  */
-export async function saveText(b, rawPath, content, { expectedMtimeMs = null, expectedSize = null, createOnly = false, format = null } = {}) {
+export async function saveText(b, rawPath, content, { expectedRevision = null, expectedMtimeMs = null, expectedSize = null, createOnly = false, format = null } = {}) {
   if (typeof content !== 'string') throw new FileError(400, '文件内容必须是文本');
   if (content.includes('\0')) throw new FileError(400, '不支持编辑二进制内容');
 
@@ -161,7 +162,11 @@ export async function saveText(b, rawPath, content, { expectedMtimeMs = null, ex
   let data;
   try {
     // Nothing larger than this can have been opened in the editor: such a file is replaced, not edited.
-    data = existing && existing.size <= MAX_EDIT_BYTES ? applyEdit(await b.read(target, existing), content) : encodeText(content, existing ? null : format);
+    const current = existing && existing.size <= MAX_EDIT_BYTES ? await b.read(target, existing, Boolean(expectedRevision)) : null;
+    if (expectedRevision && (!current || fileRevision(current) !== expectedRevision)) {
+      throw new FileError(409, '文件内容已经变化，未覆盖');
+    }
+    data = current ? applyEdit(current, content) : encodeText(content, existing ? null : format);
   } catch (err) {
     if (err instanceof TextFormatError) throw new FileError(422, err.message);
     throw err;
@@ -169,7 +174,7 @@ export async function saveText(b, rawPath, content, { expectedMtimeMs = null, ex
   if (data.length > MAX_EDIT_BYTES) throw new FileError(413, `在线编辑限制 ${MAX_EDIT_BYTES / 1048576} MB 以内`);
   if (!existing) await b.mkdirp(b.parent(target));
   await b.writeAtomic(target, data, { like: existing });
-  return describe(b, target, rel);
+  return { ...await describe(b, target, rel), revision: fileRevision(data) };
 }
 
 export async function makeDir(b, rawPath) {

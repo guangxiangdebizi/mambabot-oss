@@ -76,7 +76,7 @@ async function run(label, { width, height, touch }) {
     await press(boss, '#menu-pop .menu-item', '共享项目');
     await boss.waitForSelector('#team-dialog[open] .jt-invite');
     await shot(boss, '01-owner-empty');
-    await boss.fill('#jt-name', '张凯');
+    await boss.fill('#jt-name', '小王');
     await boss.selectOption('.jt-invite select[aria-label="权限"]', 'editor');
     await press(boss, '.jt-invite [type=submit]');
     await boss.waitForSelector('.jt-link input');
@@ -103,7 +103,7 @@ async function run(label, { width, height, touch }) {
     await has(pal, '#gate', '邀请链接');
     await pal.goto('about:blank');
     await pal.goto(link);
-    await has(pal, '#gate h1', '张凯');
+    await has(pal, '#gate h1', '小王');
     check('the key leaves the address bar', !pal.url().includes('#'), pal.url());
     await shot(pal, '04-friend-invited');
     await press(pal, '#gate .btn-primary');
@@ -187,7 +187,7 @@ async function run(label, { width, height, touch }) {
     await has(boss, '.jt-people', '已接入自己的 AI');
     check('a used link is not offered any more', !await boss.isVisible('.jt-link'));
     await shot(boss, '14-owner-members');
-    await press(boss, '.jt-people [aria-label="移除张凯"]');
+    await press(boss, '.jt-people [aria-label="移除小王"]');
     await press(boss, '#confirm-ok');
     await boss.waitForSelector('.jt-people li', { state: 'detached' });
     await pal.reload();

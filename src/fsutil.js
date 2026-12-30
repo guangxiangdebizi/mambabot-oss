@@ -112,12 +112,22 @@ async function replaceFile(path, data) {
       await file.writeFile(data);
       await file.datasync();
     } finally { await file.close(); }
-    await rename(tmp, path);
+    await replace(tmp, path);
   } catch (err) {
     await unlink(tmp).catch(() => {}); // a full disk is not helped by what did not fit
     throw err;
   }
   return data.length;
+}
+
+/** Windows refuses to replace a file that somebody reads at this moment: asked again for half a second. */
+async function replace(from, to) {
+  for (let pause = 8; ; pause *= 2) {
+    try { return await rename(from, to); } catch (err) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code) || pause > 256) throw err;
+      await new Promise((ok) => { setTimeout(ok, pause); });
+    }
+  }
 }
 
 /** Removes what a write left behind when the process was ended in the middle of it. */

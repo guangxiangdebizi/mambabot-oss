@@ -114,6 +114,9 @@ export class ConversationStore {
   /** Whether there is a conversation of this id, one whose file cannot be read included. */
   knows(id) { return this.items.has(id) || this.broken.includes(`${id}.json`); }
 
+  /** One of `list()`: whole when in use, light otherwise; null when there is none. */
+  glance(id) { return this.items.get(id) || null; }
+
   /** The whole conversation, or null. */
   get(id) {
     const held = this.items.get(id);

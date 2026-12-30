@@ -23,6 +23,18 @@ export function createRecorder(h) {
   const jobs = new Map(); // chat key → { chat, state: 'open' | 'record' | 'write' | 'failed', … }
   let clock = null;
 
+  // What has reached the server is remembered in this browser: a reload offers 重试 again.
+  const KEPT = 'aw.voice.jobs';
+  const kept = () => { try { return JSON.parse(localStorage.getItem(KEPT)) || {}; } catch { return {}; } };
+  function remember(job, upload) {
+    const all = kept();
+    if (upload) all[job.chat] = { id: upload, value: job.text.value, caret: job.text.head.length };
+    else delete all[job.chat];
+    try { localStorage.setItem(KEPT, JSON.stringify(all)); } catch { /* it stays in this page only */ }
+  }
+  const unsent = (e) => { if ([...jobs.values()].some((j) => j.sound && !j.upload)) e.preventDefault(); };
+  globalThis.addEventListener?.('beforeunload', unsent);
+
   const shown = () => jobs.get(h.chatKey());
   const active = () => [...jobs.values()].find((j) => j.state === 'open' || j.state === 'record') || null;
 
@@ -34,6 +46,7 @@ export function createRecorder(h) {
 
   function forget(job) {
     job.gone = true;
+    remember(job, null);
     job.controller.abort();
     job.stream?.getTracks().forEach((t) => t.stop());
     if (jobs.get(job.chat) === job) jobs.delete(job.chat);
@@ -83,8 +96,11 @@ export function createRecorder(h) {
     change(job, 'write');
     const { signal } = job.controller;
     try {
-      const { type } = job.sound;
-      job.upload ||= await uploadFile(job.sound, { name: `语音.${/mp4/.test(type) ? 'm4a' : /ogg/.test(type) ? 'ogg' : 'webm'}`, type, signal, ask: h.api });
+      if (!job.upload) {
+        const { type } = job.sound;
+        job.upload = await uploadFile(job.sound, { name: `语音.${/mp4/.test(type) ? 'm4a' : /ogg/.test(type) ? 'ogg' : 'webm'}`, type, signal, ask: h.api });
+      }
+      remember(job, job.upload.id);
       const { text } = await untilAborted(h.deliver('/api/voice', { upload: job.upload.id }, { signal }), signal);
       job.upload = null; // the server has deleted it
       const { chat } = job;
@@ -95,7 +111,11 @@ export function createRecorder(h) {
       else { h.addToDraft(chat, text); h.toast('录音已转成文字，放进了原来那个对话的输入框'); }
     } catch (err) {
       if (job.gone || err.status === 401) return;
-      if (err.status === 404) job.upload = null; // it is uploaded again
+      if (err.status === 404) {
+        job.upload = null; // it is uploaded again
+        remember(job, null);
+        if (!job.sound) { forget(job); h.toast('这段录音在服务器上已经没有了'); return; }
+      }
       job.error = err.message;
       change(job, 'failed');
       if (h.chatKey() !== job.chat) h.toast('另一个对话里的录音没有转成文字，回到那里可以重试');
@@ -155,6 +175,12 @@ export function createRecorder(h) {
     if (job?.state === 'record') clock ||= setInterval(tick, 500);
   }
 
+  // What an earlier load of this page had not written down yet.
+  for (const [chat, k] of Object.entries(kept())) {
+    jobs.set(chat, { chat, state: 'failed', error: '上次离开时还没转完', text: new Dictation(k.value, k.caret), upload: { id: k.id }, controller: new AbortController() });
+  }
+  queueMicrotask(() => { render(); h.onChange(); });
+
   // A phone takes the microphone from a page in the background: what was said until then counts.
   document.addEventListener('visibilitychange', () => {
     const job = active();
@@ -170,8 +196,11 @@ export function createRecorder(h) {
       const job = jobs.get(from);
       if (!job) return;
       jobs.delete(from);
+      const was = kept()[from];
+      if (was) remember(job, null);
       job.chat = to;
       jobs.set(to, job);
+      if (was) remember(job, was.id);
       render();
     },
     /** Another chat is shown: what was said so far is written down for the one it was said to. */

@@ -11,7 +11,10 @@ const nameOf = (path) => path.split('/').pop();
 const dirOf = (path) => path.split('/').slice(0, -1).join('/');
 const query = (o) => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 
-/** hooks: { api, at, base, toast, askForm, openMenu, canEdit, pick, changed } */
+/**
+ * hooks: { api, at, base, toast, askForm, openMenu, canEdit, pick, changed, issues(), issue(source),
+ * mayRaise(): may raise an Issue, frozen(): may edit, but the computer the files are on is read-only }
+ */
 export function createTeamFiles(hooks) {
   const { api, at, toast, askForm } = hooks;
   let st;
@@ -50,6 +53,13 @@ export function createTeamFiles(hooks) {
   }
 
   async function open(path, params = {}) {
+    if (st.edit) {
+      if (st.edit.saving || st.edit.text !== st.edit.was) {
+        toast('请先保存或取消当前编辑');
+        hooks.changed();
+        return;
+      }
+    }
     const mine = st;
     st.handle?.destroy?.();
     Object.assign(st, { file: { path, name: nameOf(path), loading: true }, src: source(path), params, edit: null, handle: null });
@@ -107,15 +117,27 @@ export function createTeamFiles(hooks) {
     hooks.changed();
   }
   async function saveEdit(go) {
+    const edit = st.edit;
+    if (!edit || edit.saving) return;
+    edit.saving = true;
     go.disabled = true;
+    hooks.changed();
     const { path, mtimeMs } = st.file;
     try {
-      await api(at('/file'), { method: 'PUT', body: { path, content: st.edit.text, mtimeMs } });
+      await api(at('/file'), { method: 'PUT', body: { path, content: st.edit.text, mtimeMs, revision: st.file.revision, issueId: st.edit.issueId } });
+      if (st.edit !== edit) return;
+      st.edit = null;
       toast('已保存');
       await open(path);
-    } catch (err) { go.disabled = false; toast(err.message); }
+    } catch (err) {
+      if (st.edit !== edit) return;
+      edit.saving = false;
+      hooks.changed();
+      toast(err.message);
+    }
   }
   function stopEdit() {
+    if (st.edit.saving) return;
     const quit = () => { st.edit = null; hooks.changed(); };
     if (st.edit.text === st.edit.was) { quit(); return; }
     askForm({ title: '放弃修改？', text: '改过的内容还没有保存。', ok: '放弃', send: quit });
@@ -222,6 +244,7 @@ export function createTeamFiles(hooks) {
     main.addEventListener('click', () => (e.type === 'dir' ? load(e.path) : open(e.path)));
     li.append(main);
     const items = [
+      ...(hooks.mayRaise() && e.type === 'file' ? [{ icon: 'plus', label: '提 Issue', run: () => hooks.issue({ kind: 'file', path: e.path }) }] : []),
       ...(e.type === 'file' ? [{ icon: 'download', label: '下载', run: () => download(e.path) }] : []),
       ...(hooks.canEdit() && !e.locked ? [
         { icon: 'pencil', label: '重命名', run: () => renameItem(e.path) },
@@ -245,6 +268,48 @@ export function createTeamFiles(hooks) {
     a.click();
   }
 
+  /** The place below the search field. The field stays as it is while the list is drawn anew: somebody may be typing. */
+  function listBox(host) {
+    let root = host.querySelector(':scope > .jt-files-list');
+    if (!root) {
+      root = el('section', 'jt-files-list');
+      const form = el('form', 'jt-search');
+      const input = el('input');
+      input.type = 'search';
+      input.placeholder = '按文件名查找';
+      input.maxLength = 200;
+      input.value = st.query || '';
+      input.setAttribute('aria-label', input.placeholder);
+      input.addEventListener('input', () => { if (!input.value) search(''); });
+      form.append(input, el('button', 'btn btn-ghost btn-sm', '查找'));
+      form.addEventListener('submit', (e) => { e.preventDefault(); search(input.value); });
+      root.append(form, el('div'));
+      host.replaceChildren(root);
+    }
+    return root.lastChild;
+  }
+
+  async function search(text) {
+    const mine = st;
+    const turn = st.asked = (st.asked || 0) + 1;
+    Object.assign(st, { query: text.trim(), found: text.trim() ? 'busy' : null });
+    hooks.changed();
+    if (!st.query) return;
+    let found;
+    try { found = (await api(at(`/find?${query({ q: mine.query })}`))).files; } catch (err) { found = err.message; }
+    if (mine !== st || mine.asked !== turn) return;
+    st.found = found;
+    hooks.changed();
+  }
+
+  function foundRows() {
+    const { found } = st;
+    if (!found) return [];
+    if (found === 'busy') return [el('p', 'jt-hint', '查找中…')];
+    if (typeof found === 'string') return [el('p', 'sheet-error', found)];
+    return found.length ? found.map((p) => button(p, 'jt-chat-pick', () => open(p), 'file')) : [el('p', 'jt-hint', `没有名字里带「${st.query}」的文件`)];
+  }
+
   function listView(host) {
     if (!st.list) { host.replaceChildren(el('p', 'jt-empty', '加载中…')); load(); return; }
     const bar = el('div', 'jt-file-bar');
@@ -259,9 +324,24 @@ export function createTeamFiles(hooks) {
     }
     const ul = el('ul', 'jt-list');
     for (const e of st.list.entries) ul.append(row(e));
-    host.replaceChildren(...(bar.childNodes.length ? [bar] : []), ...uploadRows(), ...(st.dir ? [crumbs()] : []),
+    listBox(host).replaceChildren(...foundRows(), ...(hooks.frozen() ? [el('p', 'jt-hint', '项目所在的电脑没有开放写入，现在只能查看和下载。')] : []), ...(bar.childNodes.length ? [bar] : []), ...uploadRows(), ...(st.dir ? [crumbs()] : []),
       st.error ? el('p', 'sheet-error', st.error) : ul.childNodes.length ? ul : el('p', 'jt-empty', '这里还没有文件'),
       ...(st.list.truncated ? [el('p', 'jt-hint', '文件太多，只显示前面一部分')] : []));
+  }
+
+  function syncIssues(host) {
+    const label = host.querySelector('.jt-link-issue');
+    if (!label || !st.edit) return;
+    const select = label.querySelector('select');
+    const issues = hooks.issues();
+    label.hidden = !issues.length;
+    select.disabled = st.edit.saving || !hooks.canEdit();
+    if (!st.edit.saving && st.edit.issueId && !issues.some(i => i.id === st.edit.issueId)) {
+      st.edit.issueId = '';
+      toast('原关联的 Issue 已关闭或移除');
+    }
+    select.replaceChildren(new Option('不关联', ''), ...issues.map(i => new Option(i.title, i.id)));
+    select.value = st.edit.issueId || '';
   }
 
   function fileView(host) {
@@ -271,20 +351,27 @@ export function createTeamFiles(hooks) {
     back.addEventListener('click', () => (st.edit ? stopEdit() : close()));
     bar.append(back, el('span', 'jt-name', f.name));
     if (st.edit) {
-      const go = button('保存', 'btn btn-primary btn-sm', () => saveEdit(go));
-      go.disabled = !hooks.canEdit();
+      const go = button(st.edit.saving ? '保存中…' : '保存', 'btn btn-primary btn-sm', () => saveEdit(go));
+      go.disabled = st.edit.saving || !hooks.canEdit();
       bar.append(button('取消', 'btn btn-ghost btn-sm', stopEdit), go);
       const area = el('textarea', 'jt-editor');
       area.value = st.edit.text;
-      area.readOnly = !hooks.canEdit();
+      area.readOnly = st.edit.saving || !hooks.canEdit();
       area.spellcheck = false;
       area.setAttribute('aria-label', `编辑 ${f.name}`);
       area.addEventListener('input', () => { st.edit.text = area.value; });
-      host.replaceChildren(bar, area);
+      const label = el('label', 'jt-link-issue', '关联 Issue');
+      const select = el('select');
+      select.setAttribute('aria-label', '关联 Issue');
+      select.onchange = () => { st.edit.issueId = select.value; };
+      label.append(select);
+      host.replaceChildren(bar, label, area);
+      syncIssues(host);
       area.focus();
       return;
     }
     const whole = ['markdown', 'text', 'html'].includes(f.kind) && !f.truncated && !f.tailMode;
+    if (hooks.mayRaise() && !f.loading && !f.error) bar.append(button('提 Issue', 'link-btn jt-guide', () => hooks.issue({ kind: 'file', path: f.path })));
     if (hooks.canEdit() && !f.locked && whole) { const b = iconButton('edit', '编辑'); b.addEventListener('click', startEdit); bar.append(b); }
     if (!f.loading && !f.error) { const b = iconButton('download', '下载'); b.addEventListener('click', () => download(f.path)); bar.append(b); }
     const body = el('div', 'jt-reader fp-body');
@@ -309,12 +396,13 @@ export function createTeamFiles(hooks) {
 
   let drawn = '';
   return {
-    recent, reset, leave, open,
+    recent, reset, open,
+    leave: () => { if (!st.edit) leave(); },
     busy: () => uploads.some((u) => !u.error) || Boolean(st.edit && st.edit.text !== st.edit.was),
     /** Redrawn on every poll: an open editor or reader stays as it is until something else is to be shown. */
     render(host) {
-      const key = st.file ? `${at()}|${st.file.path}|${st.file.loading || ''}|${st.file.mtimeMs || ''}|${st.file.error || ''}|${JSON.stringify(st.params)}|${Boolean(st.edit)}|${hooks.canEdit()}` : '';
-      if (key && key === drawn && host.querySelector('.jt-view-bar')) return;
+      const key = st.file ? `${at()}|${st.file.path}|${st.file.loading || ''}|${st.file.mtimeMs || ''}|${st.file.error || ''}|${JSON.stringify(st.params)}|${Boolean(st.edit)}|${Boolean(st.edit?.saving)}|${hooks.canEdit()}` : '';
+      if (key && key === drawn && host.querySelector('.jt-view-bar')) return syncIssues(host);
       drawn = key;
       if (st.file) { st.handle?.destroy?.(); st.handle = null; fileView(host); } else listView(host);
     },

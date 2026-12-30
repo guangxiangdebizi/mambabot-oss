@@ -152,7 +152,9 @@ function openTaskDetail(taskId) {
 }
 
 function openTaskForm(editing = null, todo = null) {
+  const owner = Symbol('task form');
   stack?.push({
+    owner,
     id: editing ? `task-edit:${editing.id}` : 'task-new',
     title: editing ? '编辑定时任务' : '新建定时任务',
     backLabel: editing ? '任务详情' : '定时任务',
@@ -162,6 +164,14 @@ function openTaskForm(editing = null, todo = null) {
       timezone: tasks.timezone,
       onCancel: () => stack?.pop(),
       onSaved: (data) => {
+        // Even two consecutive creation forms have the same route id.
+        if (stack?.top()?.owner !== owner) {
+          if ($('tasks-dialog')?.open) {
+            h.toast('上一项任务已保存');
+            loadTasks();
+          }
+          return;
+        }
         if (data?.tasks) tasks.list = data.tasks;
         if (data?.projects) tasks.projects = data.projects;
         const saved = editing ? tasks.list.find((t) => t.id === editing.id) : data?.task;

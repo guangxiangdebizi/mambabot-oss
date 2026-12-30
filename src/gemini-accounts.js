@@ -1,5 +1,5 @@
 // Antigravity accounts on this host are discovered, not configured. An account IS a profile
-// directory holding the CLI's own sign-in (antigravity-cli/antigravity-oauth-token):
+// directory holding the CLI's own sign-in (its files and forms: antigravity-credentials.js):
 //   - the primary profile (AW_GEMINI_DIR): runtime `gemini`, account id null, so chats, tasks and
 //     the saved check state from before multi-account keep working unchanged;
 //   - any profile listed in AW_GEMINI_ACCOUNTS (kept for existing installs);
@@ -9,13 +9,12 @@
 // URL, signs in, and pastes back the code (or the whole callback URL) shown by Google's page.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rm } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
+import { CREDENTIAL_DIR, foreignCredentials, readCredentials, renewCredentials } from './antigravity-credentials.js';
 import { buildGeminiEnv, detectGeminiFlavor, ensureShadowHome } from './gemini-protocol.js';
 import { closeChildTree, managedSpawnOptions } from './proc.js';
-import { readJson, writeJsonAtomic } from './fsutil.js';
 
-export const TOKEN_REL = ['antigravity-cli', 'antigravity-oauth-token'];
 const LOGIN_TTL_MS = 10 * 60 * 1000;
 const OUTPUT_CAP = 16 * 1024;
 // Only a complete URL counts: output can arrive in pieces, so the URL must be followed by whitespace.
@@ -23,14 +22,13 @@ const SIGNIN_URL = /https:\/\/accounts\.google\.com\/\S+(?=\s)/;
 const ACTIVE = new Set(['starting', 'awaiting_code', 'verifying', 'committing']);
 
 export const profilesRoot = (cfg) => resolve(cfg.geminiProfilesDir || `${resolve(cfg.geminiDir)}-profiles`);
-const hasToken = (dir) => stat(join(dir, ...TOKEN_REL)).then((s) => s.isFile(), () => false);
 const inside = (dir, root) => resolve(dir).startsWith(root + sep);
 
 /** Profiles under the managed root that hold a sign-in, oldest name first. */
 export async function scanProfiles(root) {
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const dirs = entries.filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => join(root, d.name));
-  const signed = await Promise.all(dirs.map(async (d) => ((await hasToken(d)) ? d : null)));
+  const signed = await Promise.all(dirs.map(async (d) => ((await readCredentials(d)).signedIn ? d : null)));
   return signed.filter(Boolean).sort();
 }
 
@@ -50,21 +48,39 @@ export function baseAccounts(cfg, envAccounts = []) {
 /** Short label for an account in the picker: its configured name, else the mailbox name. */
 export const accountLabel = (account, email) => (account.named || !email ? account.name : email.split('@')[0]);
 
-/** A re-login never adopts a new profile. Recheck both identities at the commit boundary. */
-async function renewProfile(dir, target) {
-  const path = join(target.dir, ...TOKEN_REL);
-  const svc = target.service;
+/* ---------- what the owner is told; never a code or a token ---------- */
+
+const UNRECOGNISED = 'Google 登录已经通过，但 MambaBot 认不出 CLI 存下的凭据，可能是 CLI 换了新格式。重新获取授权码解决不了，请先更新 MambaBot。';
+const NOT_SAVED = 'Google 登录已经通过，但账号没能保存到服务器，请检查磁盘空间和目录权限后重试。';
+const cliFailure = (out) => (/invalid authorization code/i.test(out)
+  ? '登录没有完成：授权码不对或已经过期（invalid authorization code），请重新开始'
+  : '登录没有完成：Antigravity CLI 报告登录失败，请重新开始');
+const named = (files) => files.map((f) => `${f.name}（${f.email || '认不出是哪个账号'}）`).join('、');
+
+/** For a profile whose credential files name different accounts (`files` of readCredentials). */
+export const conflictNotice = (dir, files) => `这里有两份登录凭据，写着不同的 Google 账号：${named(files)}。`
+  + `无法确定 CLI 用的是哪一份，MambaBot 没有改动它们。请在 ${join(dir, CREDENTIAL_DIR)} 里移走不要的那份，再重新登录。`;
+
+/** Why the account `email` in `dir` cannot be renewed: a credential file there is not clearly its own. '' when it can. */
+export async function renewalObstacle(dir, email) {
+  const foreign = await foreignCredentials(dir, email);
+  return foreign.length ? `原账号没有更改：${join(dir, CREDENTIAL_DIR)} 里的 ${named(foreign)} 和 ${email} 对不上，`
+    + '重新登录会覆盖它。请先移走它，再重新登录。' : '';
+}
+
+/** A re-login never adopts a new profile. Both identities are checked again at the commit boundary. */
+async function renewProfile(dir, { dir: home, email, service: svc }) {
   await Promise.allSettled([svc.checking, svc.probing, svc.usageProbing]);
-  const [original, replacement] = await Promise.all([readJson(path), readJson(join(dir, ...TOKEN_REL))]);
-  const matches = (record) => typeof record?.id_token_email === 'string'
-    && record.id_token_email.toLowerCase() === target.email.toLowerCase();
-  if (!matches(original) || !matches(replacement) || !(replacement.refresh_token || replacement.access_token)) {
-    return { phase: 'failed', message: '登录身份不匹配或授权不完整，原账号未更改。请使用原邮箱重新登录。' };
+  const outcome = await renewCredentials(dir, home, email);
+  if (outcome !== 'done') {
+    return { phase: 'failed', outcome, message: outcome === 'unrecognised' ? `${UNRECOGNISED}原账号没有更改。`
+      : outcome === 'other_account' ? `这次登录的不是 ${email}，原账号没有更改。请用原邮箱重新登录。`
+        : await renewalObstacle(home, email) };
   }
-  await writeJsonAtomic(path, replacement);
   svc.signedInAt = Date.now();
+  await svc.readAccount();
   await Promise.allSettled([svc.refresh(), svc.check({ force: true })]);
-  return { phase: 'done', email: target.email, message: '原账号已重新授权。' + svc.availability.message };
+  return { phase: 'done', email, message: '原账号已重新授权。' + svc.availability.message };
 }
 
 /**
@@ -160,29 +176,33 @@ export class GeminiLogin {
     this.child = null;
     clearTimeout(this.timer);
     this.state = { phase: 'committing' };
-    if (code === 0 && dir && (await hasToken(dir))) {
+    let result = { phase: 'failed', message: cliFailure(out) };
+    if (code === 0 && dir) {
       try {
-        if (this.target) {
-          const result = await renewProfile(dir, this.target);
-          await this.removeDir(dir);
-          this.state = result;
-          return;
-        }
-        const res = await this.onSignedIn(dir);
-        if (res?.duplicate) {
-          await this.removeDir(dir);
-          this.state = { phase: 'done', email: res.duplicate, message: '这个 Google 账号已经在列表里了，可以直接选它' };
-        } else {
-          this.state = { phase: 'done', email: res?.email || null, message: '' };
-        }
-        return;
-      } catch {
-        this.log.warn?.('Antigravity 账号载入失败');
+        result = this.target ? await renewProfile(dir, this.target) : await this.addProfile(dir);
+        if (result.outcome === 'unrecognised') await this.reportUnrecognised(dir);
+      } catch (err) {
+        this.log.warn?.('Antigravity 登录已通过，但账号没能保存', err.code || err.name); // never the message: it may quote a file
+        result = { phase: 'failed', message: NOT_SAVED };
       }
     }
-    if (dir) await this.removeDir(dir);
-    const reason = /invalid authorization code/i.test(out) ? 'invalid authorization code' : '';
-    this.state = { phase: 'failed', message: reason ? `登录没有完成：${reason}` : '登录没有完成，请重新开始' };
+    if (dir && !result.keep) await this.removeDir(dir);
+    this.state = result;
+  }
+
+  /** `keep`: the profile stays, it is the new account's. */
+  async addProfile(dir) {
+    const { signedIn, conflict } = await readCredentials(dir);
+    if (!signedIn || conflict) return { phase: 'failed', outcome: 'unrecognised', message: UNRECOGNISED };
+    const res = await this.onSignedIn(dir);
+    if (res?.duplicate) return { phase: 'done', email: res.duplicate, message: '这个 Google 账号已经在列表里了，可以直接选它' };
+    return { phase: 'done', email: res?.email || null, message: '', keep: true };
+  }
+
+  /** The names (never the contents) of what the CLI left behind, for whoever adds the next form. */
+  async reportUnrecognised(dir) {
+    const names = await readdir(join(dir, CREDENTIAL_DIR)).catch(() => []);
+    this.log.warn?.('Antigravity CLI 登录成功，但凭据格式无法识别，目录里有', names.join(', ') || '（没有文件）');
   }
 
   async fail(message) {

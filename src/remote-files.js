@@ -258,6 +258,12 @@ export class RemoteFiles {
     }
   }
 
+  invalidate(m, path) {
+    this.written.set(`${m.host}\0${fold(path)}`, randomBytes(12).toString('hex'));
+    if (this.written.size > 500) this.written.delete(this.written.keys().next().value);
+    this.store.lists.clear();
+  }
+
   /** Runs a file operation (file-ops.js) on a writable folder of the machine. */
   async write(m, scope, fn) {
     if (!m.writable) throw new MachineError(403, `「${m.name}」是只读的。在「设置 › 远程机器」里打开「允许写入」后才能在网页上修改。`);
@@ -265,11 +271,8 @@ export class RemoteFiles {
       return await this.with(m, async (sess) => {
         const { rootReal } = await this.roots(sess, m, scope);
         const b = new SftpBackend(sess, m, rootReal, isWindowsPath(scope.base));
-        b.copy = (f) => this.cached(sess, m, f);
-        b.onWrite = (path) => {
-          this.written.set(`${m.host}\0${fold(path)}`, Date.now());
-          if (this.written.size > 500) this.written.delete(this.written.keys().next().value);
-        };
+        b.copy = (f) => { this.invalidate(m, f.path); return this.cached(sess, m, f); };
+        b.onWrite = (path) => this.invalidate(m, path);
         return fn(b);
       });
     } finally {
@@ -338,7 +341,14 @@ export class SftpBackend {
   }
 
   /** The version `st` describes: most often still in the cache, from when it was opened. */
-  async read(target, st) { return readFile(await this.copy({ path: target, name: posix.basename(target), size: st.size, mtimeMs: st.mtimeMs })); }
+  async read(target, st, fresh = false) {
+    if (!fresh) return readFile(await this.copy({ path: target, name: posix.basename(target), size: st.size, mtimeMs: st.mtimeMs }));
+    // SFTP file dates are coarse. A cached preview cannot verify the current bytes.
+    const handle = await this.sess.open(target, OPEN.READ);
+    const chunks = [];
+    for await (const chunk of readStream(this.sess, handle, 0, st.size - 1, { own: false })) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  }
 
   /** Creates the missing folders of `dir` (inside the root) one by one. */
   async mkdirp(dir) {

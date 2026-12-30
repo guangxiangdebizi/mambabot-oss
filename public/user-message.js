@@ -9,23 +9,52 @@ import { getLifecycle } from './ui-prefs.js';
 
 /** @returns `(node, msg)` that fills the node of a user message; `.reset()` starts a fresh edit box. */
 export function createUserMessage({
-  state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render,
+  state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render, toast,
 }) {
   let editing = { id: null, box: null };
 
+  const fallback = new Map();
+  const pending = new Set();
+
   function editBox(msg) {
+    const key = 'aw.branchDraft.' + state.conv.id + '.' + msg.id;
+    const original = textOf(msg);
+    function forget() {
+      fallback.delete(key);
+      try { sessionStorage.removeItem(key); } catch { /* storage unavailable */ }
+    }
+    function cancelEdit() {
+      if (pending.has(key)) return;
+      forget();
+      state.editing = null;
+      render();
+    }
     const box = el('div', 'edit-box');
     const ta = el('textarea');
-    ta.value = textOf(msg);
+    let draft = fallback.get(key);
+    try { draft ??= sessionStorage.getItem(key); } catch { /* use memory */ }
+    ta.value = draft ?? original;
+    if (draft != null) toast('已恢复这条消息的改写草稿');
     ta.setAttribute('aria-label', '编辑消息');
     ta.dataset.focusKey = `${msg.id}-editing`;
     const resize = fitText(ta);
-    ta.addEventListener('input', resize);
+    ta.addEventListener('input', () => {
+      resize();
+      if (ta.value === original) return forget();
+      try {
+        sessionStorage.setItem(key, ta.value);
+        fallback.delete(key);
+      } catch {
+        if (!fallback.has(key)) toast('当前只能临时保留改写，刷新前请复制');
+        fallback.set(key, ta.value);
+        try { sessionStorage.removeItem(key); } catch { /* unavailable */ }
+      }
+    });
     ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { state.editing = null; render(); }
+      if (e.key === 'Escape') cancelEdit();
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !coarse.matches) {
         e.preventDefault();
-        submitEdit(msg, ta.value);
+        send();
       }
     });
     const actions = el('div', 'edit-actions');
@@ -34,10 +63,27 @@ export function createUserMessage({
     }
     const cancel = el('button', 'btn btn-ghost btn-sm', '取消');
     cancel.type = 'button';
-    cancel.addEventListener('click', () => { state.editing = null; render(); });
+    cancel.addEventListener('click', cancelEdit);
     const ok = el('button', 'btn btn-primary btn-sm', '发送');
     ok.type = 'button';
-    ok.addEventListener('click', () => submitEdit(msg, ta.value));
+    function sync() {
+      const busy = pending.has(key);
+      ta.readOnly = cancel.disabled = ok.disabled = busy;
+      ok.textContent = busy ? '发送中…' : '发送';
+    }
+    async function send() {
+      if (pending.has(key)) return;
+      pending.add(key);
+      sync();
+      try { await submitEdit(msg, ta.value, forget); }
+      finally {
+        pending.delete(key);
+        if (editing.id === msg.id) editing.box?.syncEdit?.();
+      }
+    }
+    box.syncEdit = sync;
+    sync();
+    ok.addEventListener('click', send);
     actions.append(cancel, ok);
     box.append(ta, actions);
     requestAnimationFrame(() => { resize(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); });

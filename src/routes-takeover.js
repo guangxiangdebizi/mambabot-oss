@@ -2,7 +2,7 @@
 // pictures down and the owner's taps up, so a tap costs one round trip and no new connection.
 import { checkHost, checkOrigin } from './auth.js';
 import { snapshotStream } from './events.js';
-import { COOKIE, HttpError, readCookie, sendJson } from './http.js';
+import { COOKIE, HttpError, readBody, readCookie, sendJson } from './http.js';
 import { FrameParser, acceptUpgrade, encodeFrame, rejectUpgrade } from './ws.js';
 
 export const TAKEOVER_PATH = /^\/api\/takeover(\/|$)/;
@@ -12,7 +12,7 @@ const WS_PATH = /^\/api\/takeover\/([0-9a-f-]{36})\/ws$/;
 
 export function createTakeoverRoutes({ cfg, sessions, hub }) {
   const subscribe = snapshotStream(hub, () => ({ items: hub.list() }));
-  function api(req, res, url, method) {
+  async function api(req, res, url, method) {
     const path = url.pathname;
     if (path === '/api/takeover' && method === 'GET') return sendJson(res, 200, { items: hub.list() });
     if (path === '/api/takeover/events' && method === 'GET') {
@@ -22,6 +22,15 @@ export function createTakeoverRoutes({ cfg, sessions, hub }) {
     if (m && method === 'POST') {
       if (!hub.finish(m[1], m[2] === 'done' ? 'resolved' : 'cancelled')) throw new HttpError(409, '这个请求已经结束');
       return sendJson(res, 200, { ok: true });
+    }
+    const pages = path.match(/^\/api\/takeover\/([0-9a-f-]{36})\/pages$/)?.[1];
+    if (pages && ['GET', 'POST'].includes(method)) {
+      const { key } = method === 'POST' ? await readBody(req) : {};
+      try {
+        return sendJson(res, 200, method === 'POST' ? { item: await hub.choose(pages, String(key || '')) } : { pages: await hub.pages(pages) });
+      } catch (err) {
+        throw new HttpError(409, err.message);
+      }
     }
     throw new HttpError(404, '接口不存在');
   }
@@ -73,6 +82,8 @@ export function createTakeoverRoutes({ cfg, sessions, hub }) {
     const viewer = {
       frame: (frame) => { latest = frame; flush(); },
       end: (state) => { text({ t: 'end', state }); close(); },
+      // No picture, though the request goes on: the owner decides what next.
+      fail: (message) => { text({ t: 'failed', message }); close(1011); },
     };
     const queued = [];
     const handle = (msg) => {
@@ -100,7 +111,7 @@ export function createTakeoverRoutes({ cfg, sessions, hub }) {
       link = l;
       if (closed) { l.detach(); return; }
       for (const msg of queued.splice(0)) handle(msg);
-    }, (err) => { text({ t: 'end', state: 'lost', message: err.message }); close(1011); });
+    }, (err) => { if (err.state) viewer.end(err.state); else viewer.fail(err.message); });
   }
 
   return { api, handleUpgrade };

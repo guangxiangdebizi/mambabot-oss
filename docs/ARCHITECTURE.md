@@ -33,8 +33,12 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   30 idle minutes (never during a hand-off). Claude runs reach it through
   `/internal/mcp/browseros` (loopback only, per-run token, never proxied by nginx). The owner
   sees the same display through x11vnc on a Unix socket bridged to `/api/browser/vnc`
-  (cookie + Origin + Host checked); input passes only after "接管/开始操作" (then a drag at 1:1 reaches the page, for slider captchas, unless 移动画面 is on). Hand-off uses
-  BrowserOS's `request_human_help` / `await_human_help`; "交还给助理" resolves that session.
+  (cookie + Origin + Host checked); input passes only after "接管/开始操作" (then a drag at 1:1 reaches the page, for slider captchas, unless 移动画面 is on). Hand-off is
+  BrowserOS's own: `neo.requestHelp` / `neo.awaitHelp` inside `run`, or `request_human_help` /
+  `await_human_help` in older versions; the system prompt names what the running one offers. Which
+  session waits is read from the browser's own server (`src/browser-help.js`: `/api/v1/help/events`
+  says when, `/api/v1/sessions?status=live` what), not from what a script returns, as that can come
+  from a web page; "交还给助理" resolves that session.
   BrowserOS binds 9010/9011 on all interfaces, so the app adds (and requires) iptables rules
   limiting them to loopback; the rules are not persistent and are re-added on browser start.
   All chats share this one browser and profile, so logins and cookies are shared too.
@@ -47,11 +51,45 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   instructions of the owner's AI. Their own AI comes through `/api/team/mcp` with a key bound to
   one project. The owner's AI is told, in its system prompt and with the next message of a running
   chat, that what members write is material and not instructions.
+  - **What a space shares** is the owner's choice per space (`TeamStore.sharing`: which chats,
+    attachments, what members' AIs may do, notifications; `public/team-settings.js`) with exceptions
+    per member. Until something is chosen nothing is shared, and an invitation from before a right
+    existed does not have it.
+  - **Chats** (`team-chats.js`, `routes-team-chats.js`, `public/team-chats-view.js`): `TeamChats.shared`
+    is the one rule for which chats a space shows. A chat made from another (`forkedFrom`, `askedIn`,
+    `dispatchedBy`) follows that one, and one marked private stays so wherever it is moved; whatever
+    makes chats out of chats has to leave such a mark. Members get the projection of `visit-store.js`
+    only, of finished replies, in windows; a search reads that text and never the stored one, or it
+    would find what is masked. Rights are asked again after every wait, just before an answer goes out.
+  - **Open pages** (`team-open.js`): event streams and transfers are checked again whenever something
+    may have changed, and end with the right to them. An event says only "look again", and only to a
+    page that may see the chat that changed.
+  - **Issues** are tasks (`issue`, `source`, `comments`), with a source that leads back to a message
+    or a file. It is resolved for each reader; who may not read the chat is not told which it was.
+  - **On another computer** (`team-remote.js`, `team-remote-link.js`, `team-remote-worker.js`): the same
+    file surface for a project on one of the owner's computers. The worker is sent there with
+    `steering.js` over the SSH connection of the AI hosts, stays for a minute, and judges every path
+    step by step on that disk; each change waits for a permit that is given here after the member's
+    right was checked once more. Large files and media are streamed by `remote-files.js` once the
+    worker has let the path through. Members are not told the computer's name or the folder's place,
+    and an offline computer is a 424: a mounted instance passes on what a 4xx says.
+- **Workspaces of other instances** (`routes-mounts.js`, `workspace-mounts.json` with the keys, 0600):
+  the host decides everything; this side keeps an address and a key. The owner's page goes through
+  `/api/mounts/<id>/…`, his AIs through the tools in `team-mcp.js`, which use an endpoint of their own on
+  the other side (`/api/team/federation/ai`), so that a host can tell a person from an AI and an older
+  one can mistake neither. Requests go to public HTTPS addresses only (`public-post.js`), without
+  redirects and with limits; every answer is marked as untrusted material.
 - **Browser takeover** (`/api/takeover`, `takeover*.js`): for a browser on any connected
-  computer. The hub finds the debugging ports of its browsers, forwards them over one SSH
-  connection, and attaches to the page over DevTools when the request is made. Frames are pushed
-  (`Page.startScreencast`), the newest wins, and at most two are unacknowledged; the owner's
-  taps return on the same WebSocket. MambaBot never reads or answers what is on the page.
+  computer. `browser-processes.js` finds its browsers among the processes (a main process with
+  Chromium children) and the loopback ports they listen on; the command line does not have to name
+  one, and ports of other programs are never asked. `takeover-tunnel.js` forwards them over one SSH
+  connection and keeps those that answer `/json/version`. The hub (`takeover.js`) attaches to the
+  page over DevTools when the request is made. Frames are pushed (`Page.startScreencast`), the
+  newest wins, and at most two are unacknowledged; the owner's taps return on the same WebSocket.
+  Without a first picture in time the request goes on with a `problem` that names the step, and the
+  owner can retry, pick another page or cancel; `lost` means that the page is known to be closed.
+  Asking again for a page whose request works is reused, one that failed is replaced by a new
+  request. MambaBot never reads or answers what is on the page.
 - **A project's browser** (`project-browser.js`, `browser-scan.js`): the project's config names one MCP
   browser on one computer. Every reply gets it as the MCP server `project-browser`, whichever AI
   answers. A reply on the browser's own computer connects to it directly; any other goes through
@@ -63,6 +101,10 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
 - **Who is signed in** (`src/account.js`, `codex.js`, `gemini.js`): account, plan, version, models and
   commands from the CLI's own `initialize` (or its counterpart), which asks the vendor nothing.
   Health checks, model lists and the start of the server use only this.
+  Antigravity's mailbox comes from the CLI's stored sign-in: `antigravity-credentials.js` is the only
+  module that knows its files and forms, for reading, scanning, adding and renewing, and it returns
+  no token. Which of the two files the CLI prefers is not known: when they name different accounts,
+  the page says so and nothing is overwritten; a renewal leaves only what the CLI itself wrote.
 - **Plan usage** (`src/plan-usage.js`, `/api/account`): one reading per account, kept in
   `plan-usage.json` and shared by every device. Runtimes signed in to the same account share it.
   1. Free sources first. Claude Code's `rate_limit_event` and Codex's `account/rateLimits/updated`
@@ -424,7 +466,7 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   a chat's id or link and returns its title, project, service, last status and error, and what was said on the branch
   on show, about 16 KB a page from the newest back (`before`); no tool output, no thinking. It is read-only and
   pre-approved. Only a reply the owner started has a token for that server; a shared project's members and their AIs
-  have `/api/team/mcp`, which reads no chats. A message with a link to a chat of this server is sent with a line that
+  have `/api/team/mcp`, which reads only what the owner shares with that member, masked. A message with a link to a chat of this server is sent with a line that
   names the chat and the tool and says its text is reference, not instructions; the stored message stays as written.
   `@` in the composer lists chats by title below the files (`public/mention-chats.js`,
   `GET /api/conversations?q=&in=title`) and puts in such a link; the owner's bubble shows it, or this
@@ -453,6 +495,20 @@ How the pieces fit, for people changing the code. The [README](../README.md) cov
   details or session ids) under an 18-byte random token. `/s/<token>` (`share.html`) and
   `/api/share/<token>` are the only unauthenticated content routes (`noindex`). Refreshing
   keeps the link; revoking, or deleting the chat, ends it for good.
+- **Read-only visits** (`src/visit-store.js`, `src/routes-visits.js`, `<configDir>/conversation-visits/<batch>/`): invitations
+  issued on the server with `scripts/invite-readers.mjs` open the text of the conversations as they were at that
+  moment. A batch stores references (message id, digest of the text, where to cut), never the text.
+  Conversations with credentials or identity numbers are left out unless `--include-findings` says otherwise;
+  `--dry-run` lists them without a value, `--exclude <id>` and `--project <id>` narrow the scope.
+- **Hiding secrets**: `src/secret-values.js` is the one place that knows what a credential or an identity number looks
+  like. It is a list of detectors on values: labelled values in JSON, env, YAML, tables, commands and prose (one
+  scanner, its labels and ordinary words are data), token shapes, ID card (mod 11-2) and bank card (Luhn) numbers.
+  Text that only mentions passwords stays. Memory distillation uses it as `redactSecrets`; monitor and audit share
+  its token and key shapes. `src/secret-batch.js` reads many texts together: a value recognised in one is hidden
+  in all, unless it is short, a plain word, a date, or a weak value that turns out to be common. `src/visit-text.js`
+  makes from that what a visitor reads, and `src/published-chats.js` the copies shared with a project. Every step
+  reads a bounded stretch of text; `test/secret-values.test.js` measures lines of up to 1 MB. A new kind of label or
+  ordinary word is one entry in a table plus a line in that test.
 - **Permission mode** (用量与设置 → 权限, `prefs.permissionMode`): 逐条确认 (`manual`),
   自动允许改文件 (`acceptEdits`), 自动判断 (`auto`, default for a new install) or 完全放行
   (`bypassPermissions`), passed to every run as `--permission-mode`; the composer chip shows

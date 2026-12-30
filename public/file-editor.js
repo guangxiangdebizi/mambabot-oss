@@ -2,7 +2,7 @@
 // Plugs into public/files.js.
 // The same operations work on a folder of a remote machine once the owner allows writing there.
 import { el } from './dom.js';
-import { dropEdit, keepEdit, keptEdit } from './edit-keep.js';
+import { dropEdit, keepEdit, keptEdit, newSlot } from './edit-keep.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -49,8 +49,13 @@ export function isEditingFile() { return Boolean(editing); }
 function keepNow() {
   clearTimeout(editing?.timer);
   if (!editing?.dirty) return;
-  const { key, remote, path, mtimeMs, size, format } = editing;
-  keepEdit({ key, remote, path, mtimeMs, size, format, text: editing.text() });
+  const { key, remote, path, mtimeMs, size, format, revision } = editing;
+  const ok = keepEdit({ slot: editing.slot, key, remote, path, mtimeMs, size, format, revision, text: editing.text() });
+  editing.warning.hidden = ok;
+  if (ok && editing.restored) {
+    dropEdit(editing.restored);
+    editing.restored = null;
+  }
 }
 
 // Only while there is something to lose: a page with this listener is loaded afresh on every Back.
@@ -66,8 +71,13 @@ function setDirty(session, dirty) {
   if (session !== editing) return;
   globalThis[dirty ? 'addEventListener' : 'removeEventListener']?.('beforeunload', askBeforeUnload);
   clearTimeout(session.timer);
+  if (!dirty) session.warning.hidden = true;
   if (dirty) session.timer = setTimeout(keepNow, KEEP_MS);
-  else dropEdit(session);
+  else {
+    dropEdit(session);
+    if (session.restored) dropEdit(session.restored);
+    session.restored = null;
+  }
 }
 
 /** Before anything that takes the editor away: true when nothing is lost, or the owner agrees to it. */
@@ -102,15 +112,16 @@ export async function cancelFileEditor() {
  * Opens the inline text editor for the file being viewed (`remote`: on a remote machine). `text` is
  * null when the file cannot be read now and only an edit kept from before is there to go on with.
  */
-export async function openFileEditor({ key, remote = null, path, text, mtimeMs = null, size = null, format = null }) {
+export async function openFileEditor({ key, remote = null, path, text, revision = null, mtimeMs = null, size = null, format = null }) {
   const host = $('fp-editor');
   const body = $('fp-body');
   if (!host || !body) return;
   // 编辑 stays in reach above an open editor: tapping it again must not reload the text from disk.
   if (editing) { host.querySelector('textarea')?.focus(); return; }
-  const now = { mtimeMs, size, format, original: text === null ? null : plain(text) };
+  const now = { revision, mtimeMs, size, format, original: text === null ? null : plain(text) };
   const session = { fs: fsOf({ key, remote }), key, remote, path, ...now, dirty: false, text: () => area.value };
   const kept = keptEdit(session);
+  session.slot = newSlot();
   if (!kept && text === null) return;
   editing = session;
 
@@ -204,7 +215,7 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
     try {
       const res = await h.api(session.fs.url('file'), {
         method: 'PUT',
-        body: session.fs.body({ path: session.path, content: submitted, expectedMtimeMs: session.mtimeMs, expectedSize: session.size }),
+        body: session.fs.body({ path: session.path, content: submitted, expectedRevision: session.revision, expectedMtimeMs: session.mtimeMs, expectedSize: session.size }),
       });
       if (session !== editing) {
         // Left before the answer: the page may still show what the file held before this save.
@@ -213,6 +224,7 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
       }
       // The next save is checked against the file as this one left it.
       session.original = submitted;
+      session.revision = res.file?.revision ?? null;
       session.mtimeMs = res.file?.mtimeMs ?? null;
       session.size = res.file?.size ?? null;
       say('');
@@ -245,12 +257,17 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
   saveBtn.addEventListener('click', doSave);
   cancelBtn.addEventListener('click', cancelFileEditor);
 
-  host.replaceChildren(bar, note, area);
+  const warning = el('div', 'fe-note', '浏览器未能备份这次修改。请先保存文件或复制文字，再离开。');
+  warning.setAttribute('role', 'alert');
+  warning.hidden = true;
+  session.warning = warning;
+  host.replaceChildren(bar, note, warning, area);
   body.hidden = true;
   host.hidden = false;
   if (kept && kept.text !== session.original) {
     // Checked against the file it was made from: whatever has happened to that since is not overwritten.
-    Object.assign(session, { mtimeMs: kept.mtimeMs, size: kept.size, format: format || kept.format });
+    Object.assign(session, { revision: kept.revision ?? null, mtimeMs: kept.mtimeMs, size: kept.size, format: format || kept.format });
+    session.restored = kept;
     area.value = kept.text;
     syncDirty();
     say(`找回了 ${new Date(kept.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })} 没保存的修改。`,
@@ -260,7 +277,7 @@ export async function openFileEditor({ key, remote = null, path, text, mtimeMs =
         syncDirty();
         say('');
       }]));
-  } else if (kept) dropEdit(session);
+  } else if (kept) dropEdit(kept);
   area.focus();
 }
 

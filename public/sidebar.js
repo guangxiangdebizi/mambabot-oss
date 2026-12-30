@@ -143,9 +143,9 @@ function pinBadge() {
   return pin;
 }
 
-function sharedBadge(n) {
+function sharedBadge(n, chats) {
   const b = el('span', 'proj-shared');
-  b.title = `和 ${n} 位成员共享`;
+  b.title = `和 ${n} 位成员共享${chats ? '，他们能看到这里的对话' : ''}`;
   b.append(icon('users', 15), el('span', 'sr-only', b.title));
   return b;
 }
@@ -265,7 +265,7 @@ function projectSection({ archived = false } = {}) {
     // A project on one of the owner's computers names the machine, and says when it is offline.
     if (p.remote) label.append(el('span', `conv-snippet proj-machine${p.remote.online === false ? ' offline' : ''}`, `${p.remote.machine || '远程机器（已删除）'}${p.remote.online === false ? ' · 暂时连不上' : ''}`));
     btn.append(icon(open ? 'chevron-down' : 'chevron-right', 14), icon(p.remote ? 'monitor' : 'folder', 18), label);
-    if (p.members) btn.append(sharedBadge(p.members));
+    if (p.members) btn.append(sharedBadge(p.members, p.chatsShared));
     if (p.pinned) btn.append(pinBadge());
     if (p.running && !open) btn.append(el('span', 'conv-running'));
     const more = iconButton('more', `项目“${p.name}”的选项`, 'icon-btn conv-more proj-more');

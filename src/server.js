@@ -48,7 +48,7 @@ import { createUiAdapter } from './ui-config.js';
 import { computeContextMeter } from './context-meter.js';
 import { APP_VERSION, VersionService } from './version.js';
 import { NotificationHub } from './notify.js';
-import { wireRunHooks, wireTaskNotices, noteBrowser } from './run-hooks.js';
+import { dropStaleNotices, wireRunHooks, wireTaskNotices, noteBrowser } from './run-hooks.js';
 import { conversationSummary } from './conversation-view.js';
 import { COOKIE, HttpError, SECURITY_HEADERS, clientKey, createStaticHandlers, hostMemory, internalError, internalMcp, internalRpc, readBody, readCookie, sendJson, serverTimeZone, statusOf } from './http.js';
 import { UI_API_PATH, createAccountRoutes } from './routes-account.js';
@@ -167,6 +167,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   runs.handoffExtra = (await readFile(join(cfg.configDir, 'handoff.md'), 'utf8').catch(() => '')).trim();
   const browser = cfg.browserEnabled ? new BrowserManager({ cfg, log }) : null;
   await browser?.init();
+  runs.browserHelp = () => browser?.helpWay();
 
   runs.claudeDir = rt.claudeDir;
   catalog.claudeDir = rt.claudeDir;
@@ -315,7 +316,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     events.emit('projects', { action: 'team', projectId });
     teamRoutes.notify(projectId);
   } }).load();
-  const teamFiles = await new TeamFiles({ projects, dataDir: cfg.dataDir, pinnedOf: async (id) => (await projectConfig.get(id)).pinnedFiles }).init();
+  const teamFiles = await new TeamFiles({ projects, machines, hosts: rt.remoteHosts, dataDir: cfg.dataDir, pinnedOf: async (id) => (await projectConfig.get(id)).pinnedFiles }).init();
   taskMcp.team = { team, projects, currentProjectIdOf: taskMcp.projects.currentProjectIdOf };
   taskMcp.conversations = {
     cleaned: (id) => uploads.cleaned(id),
@@ -327,8 +328,10 @@ export async function createApp(cfg = loadConfig(), log = console) {
     },
     isRunning: (id) => runs.isRunning(id),
   };
-  const teamRoutes = createTeamRoutes({ cfg, log, team, files: teamFiles, projects, audit, notifications, store });
+  const teamRoutes = createTeamRoutes({ cfg, log, team, files: teamFiles, projects, audit, notifications, store, uploads });
   const mounts = await createMountRoutes({ cfg, events, audit });
+  events.onConversation = teamRoutes.conversationChanged;
+  taskMcp.team.mounts = taskMcp.projects.mounts = mounts;
   runs.systemKernel = (prov, proj) => memory.kernelPrompt(prov, proj?.id || null);
   runs.memoryBrief = (prov, proj) => [
     memory.handoffBrief(prov, proj?.id || null),
@@ -465,6 +468,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
   }
   turnFiles.recover().catch((err) => log.warn('上次没有记完的文件改动处理失败', err.message));
   const running = new Set([...runs.active.values()].map((r) => r.id));
+  dropStaleNotices(notifications, running).catch((err) => log.warn('过期的提醒没有收回', err.message));
   // One that cannot be settled must not keep the service from starting.
   await scheduler.settleLeftovers((rec) => ([rec.runId, ...(rec.aliases || [])].some((id) => running.has(id)) ? null : leftoverOutcome(store.get(rec.conversationId), rec)))
     .catch((err) => log.error('任务记录收尾失败', err.message));
@@ -752,6 +756,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       snapshots.stop();
       events.closeAll();
       teamRoutes.close();
+      teamFiles.close();
       visits.close();
       terminal.shutdown();
       pty.shutdown();
@@ -767,7 +772,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       await turnFiles.flush();
       server.closeAllConnections();
       await Promise.all([store.flushAll(), linkStats.save(), linkWatch.close(), checkpoints.flush(), usageLedger.flush(), planUsage.close()]);
-      clearInterval(browser?.idleTimer);
+      browser?.close();
     },
   };
 }

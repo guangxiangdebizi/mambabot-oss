@@ -4,6 +4,7 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TOKEN } from './secret-values.js';
 import { readSshHosts } from './ssh-config.js';
 
 // Device monitor (设备监控): which of the owner's machines are reachable from this server and
@@ -205,7 +206,6 @@ export function classify(p) {
 /* ---------------- what each session is doing ---------------- */
 
 const SECRET_RES = [
-  /\b(sk-(?:ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g,
   /\b((?:pass(?:word|wd)?|token|secret|api[_-]?key|authorization)\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi,
   /(-----BEGIN [A-Z ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g,
 ];
@@ -213,9 +213,9 @@ const SECRET_RES = [
 /** Masks things that look like credentials, collapses whitespace and shortens. */
 export function redact(text, max = 160) {
   let t = String(text ?? '');
-  t = t.replace(SECRET_RES[2], '$1 …');
-  t = t.replace(SECRET_RES[0], '••••');
-  t = t.replace(SECRET_RES[1], '$1••••');
+  t = t.replace(SECRET_RES[1], '$1 …');
+  t = t.replace(TOKEN, '••••');
+  t = t.replace(SECRET_RES[0], '$1••••');
   t = t.replace(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }

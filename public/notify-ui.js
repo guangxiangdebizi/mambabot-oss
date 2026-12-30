@@ -167,8 +167,8 @@ async function renderInbox() {
       });
       acts.append(rd);
     }
-    if (items.length) {
-      const clr = el('button', 'link-btn', '清空');
+    if (items.some((it) => it.read)) {
+      const clr = el('button', 'link-btn', '清除已读');
       clr.type = 'button';
       clr.addEventListener('click', async () => {
         await h.api('/api/notifications', { method: 'DELETE' });
@@ -187,10 +187,10 @@ async function renderInbox() {
       list.append(el('p', 'sheet-muted ni-empty', '暂无通知。待审批、浏览器求助、长任务完成或定时任务异常会汇总在这里。'));
     } else {
       for (const it of items) {
-        const row = el('button', `ni-item sev-${it.severity}${it.read ? '' : ' unread'}`);
+        const row = el('button', `ni-item sev-${it.resolved ? 'low' : it.severity}${it.read ? '' : ' unread'}`);
         row.type = 'button';
         const top = el('div', 'ni-item-top');
-        top.append(el('span', 'ni-item-title', it.title), el('span', 'ni-item-time', when(it.ts)));
+        top.append(el('span', 'ni-item-title', it.title), el('span', 'ni-item-time', it.resolved ? `已结束 · ${when(it.ts)}` : when(it.ts)));
         row.append(top);
         if (it.body) row.append(el('p', 'ni-item-body', it.body));
         row.addEventListener('click', async () => {

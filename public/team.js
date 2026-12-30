@@ -6,17 +6,48 @@ import { icon } from './icons.js';
 import { closePops, initPopoverUi, openMenu, toast } from './popover-ui.js';
 import { createTeamFiles } from './team-files-view.js';
 import { activityList, askForm, button, createTaskBoard } from './team-view.js';
-import { parseInvitation, roleName, until } from './workspace-access.js';
-import { discussion, management, syncPublished } from './workspace-discussion.js';
+import { parseInvitation, roleName, sheet, until } from './workspace-access.js';
+import { createTeamChats, whatYouCan } from './team-chats-view.js';
+import { discussion, management } from './workspace-discussion.js';
 
 const $ = (id) => document.getElementById(id);
-const TABS = [['tasks', '任务'], ['files', '文件'], ['discussion', '讨论'], ['activity', '动态']];
+const TABS = [['tasks', '任务'], ['files', '文件'], ['chats', '对话'], ['discussion', '讨论'], ['activity', '动态']];
 const mount = location.pathname === '/workspace' && /^[0-9a-f-]{36}$/.test(location.search.slice(1)) ? location.search.slice(1) : '';
 const endpoint = (path) => /^\/(administrators|visit)\//.test(path) ? '/api' + path : (mount ? '/api/mounts' : '/api/team') + path;
 
 const st = { me: null, projects: [], id: null, data: null, tab: 'tasks', aboutOpen: true };
 const manager = () => st.data?.me.role === 'manager';
 const canEdit = () => st.data?.me.role === 'editor' || manager();
+const prefKey = () => 'jt.view:' + (mount || 'local') + ':' + st.data.id + ':' + st.data.me.id;
+const preferences = () => {
+  try { return JSON.parse(localStorage.getItem(prefKey())) || {}; } catch { return {}; }
+};
+
+function viewSettings() {
+  const { dlg, body } = sheet('我的空间设置');
+  const tab = el('select');
+  tab.setAttribute('aria-label', '默认打开');
+  for (const [value, label] of TABS) tab.append(new Option(label, value));
+  const pref = preferences();
+  tab.value = pref.tab || 'tasks';
+  const about = el('input');
+  about.type = 'checkbox';
+  about.checked = pref.about !== false;
+  const first = el('label', 'jt-option', '默认打开');
+  first.append(tab);
+  const info = el('label', 'jt-about-pref');
+  info.append(about, ' 默认展开项目说明');
+  const key = prefKey();
+  body.append(first, info, el('p', 'jt-hint', '仅在此浏览器的当前空间生效，不影响其他成员。'),
+    button('保存偏好', 'btn btn-primary', () => {
+      try { localStorage.setItem(key, JSON.stringify({ tab: tab.value, about: about.checked })); }
+      catch { toast('浏览器未允许保存偏好'); return; }
+      st.aboutOpen = about.checked;
+      dlg.close();
+      render();
+      toast('已保存，下次进入时打开所选页面');
+    }));
+}
 
 class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
@@ -60,6 +91,7 @@ function noWayIn(text = '粘贴工作空间的邀请码或邀请链接，不需�
   st.id = null;
   st.data = null;
   files.reset();
+  chats.reset();
   closePops();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   $('view').replaceChildren();
@@ -145,8 +177,7 @@ async function enter(preferred) {
 
 async function openProject(id) {
   stopWatch();
-  syncPublished(null);
-  if (st.id !== id) files.reset();
+  if (st.id !== id) { files.reset(); chats.reset(); }
   st.id = id;
   st.data = null;
   if (!mount) localStorage.setItem('jt.project', id);
@@ -189,8 +220,14 @@ async function refresh({ quiet = false } = {}) {
     if (st.id !== id || looking !== mine) return;
     if (!data?.me) throw new ApiError('工作空间未返回成员信息', 502);
     const same = quiet && JSON.stringify(data) === JSON.stringify(st.data);
+    const first = !st.data || st.data.me.id !== data.me.id;
     st.data = data;
-    syncPublished(data);
+    if (first) {
+      const pref = preferences();
+      st.tab = TABS.some(([value]) => value === pref.tab) ? pref.tab : 'tasks';
+      st.aboutOpen = pref.about !== false;
+    }
+    chats.sync(data);
     st.me = data.me;
     const p = st.projects.find((x) => x.id === id);
     if (p) p.name = data.name;
@@ -212,7 +249,15 @@ async function refresh({ quiet = false } = {}) {
   }
 }
 
+const chats = createTeamChats({
+  api, at, toast, data: () => st.data,
+  media: (id, file, name) => endpoint(at(`/media/${encodeURIComponent(id)}/${encodeURIComponent(file)}?download=1&path=${encodeURIComponent(name)}`)),
+  issue: () => (canEdit() ? (source) => board.issue(source) : null),
+  changed: () => { if (st.tab === 'chats') render(); },
+});
 const board = createTaskBoard({
+  members: () => st.data.members,
+  openMessage: (ref) => { st.tab = 'chats'; files.leave(); chats.show(ref.convId, ref.ref); },
   me: () => ({ id: st.me.id, owner: manager(), canEdit: canEdit() }),
   add: async (values) => { await api(at('/tasks'), { method: 'POST', body: values }); await refresh(); },
   step: async (id, body) => {
@@ -224,7 +269,9 @@ const board = createTaskBoard({
   toast,
 });
 const files = createTeamFiles({
-  api, at, toast, askForm, openMenu, canEdit, base: () => endpoint(at()), pick: $('pick'),
+  issues: () => (st.data?.tasks || []).filter(t => t.issue && t.status !== 'done'),
+  issue: source => board.issue(source),
+  api, at, toast, askForm, openMenu, canEdit: () => canEdit() && !st.data?.frozen, mayRaise: canEdit, frozen: () => canEdit() && Boolean(st.data?.frozen), base: () => endpoint(at()), pick: $('pick'),
   changed: () => { if (st.tab === 'files') render(); },
 });
 board.onRedraw((id) => { render(); if (id) document.querySelector(`.jt-task-main[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }); });
@@ -247,11 +294,11 @@ function render() {
   $('deadline').textContent = st.data?.me.accessUntil ? until(st.data.me.accessUntil) : '';
   $('deadline').hidden = !$('deadline').textContent;
   $('role').hidden = !st.data;
-  $('more').hidden = Boolean(mount);
+  $('more').hidden = !st.data;
   if (st.tab === 'manage' && !manager()) st.tab = 'tasks';
   const tabs = manager() ? [...TABS, ['manage', '管理']] : TABS;
   $('tabs').replaceChildren(...tabs.map(([id, label]) => {
-    const b = button(label, '', () => { st.tab = id; files.leave(); render(); });
+    const b = button(label, '', () => { if (st.tab !== id) { st.tab = id; files.leave(); render(); } });
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(st.tab === id));
     return b;
@@ -262,6 +309,7 @@ function render() {
   shown = key;
   if (!st.data) { view.replaceChildren(el('p', 'jt-empty', '加载中…')); return; }
   if (st.tab === 'files') { files.render(view); return; }
+  if (st.tab === 'chats') { chats.render(view); return; }
   const send = async (method, path, body) => { await api(at(path), { method, body }); await refresh(); };
   if (st.tab === 'manage') { view.replaceChildren(management(st.data, send, toast)); return; }
   if (st.tab === 'discussion') {
@@ -270,6 +318,12 @@ function render() {
     return;
   }
   const parts = st.tab === 'tasks' ? [...(st.data.about ? [aboutBox(st.data.about)] : []), board.render(st.data.tasks)] : [activityList(st.data.activity)];
+  if (st.tab === 'tasks' && !st.data.tasks.length) {
+    const count = st.data.liveCount || st.data.live?.length || 0;
+    const guide = whatYouCan(st.data);
+    if (count) guide.append(button(`看主人开放的对话（${count}）`, 'link-btn jt-guide', () => { st.tab = 'chats'; render(); }));
+    parts.unshift(guide);
+  }
   view.replaceChildren(...parts);
   view.scrollTop = top;
 }
@@ -318,16 +372,32 @@ const connect = () => askForm({
     showTexts('接入我的 AI', '选你用的那个。接好后对 AI 说“看看共享项目有什么任务”。', [
       ['Claude Code：在终端运行', `claude mcp add --scope user --transport http mambabot-project ${url} --header "Authorization: Bearer ${key}"`],
       ['Codex：加到 ~/.codex/config.toml 末尾', `[mcp_servers.mambabot-project]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer ${key}" }`],
-    ], '密钥只显示这一次，等同于你在这个项目里的权限，不要发给别人。');
+    ], '密钥只显示这一次，请勿外传。实际权限由项目所有者设置。');
   },
 });
 
 $('project').addEventListener('click', () => openMenu($('project'), st.projects.map((p) => ({
-  icon: p.id === st.id ? 'check' : 'folder', label: p.name, run: () => openProject(p.id),
+  icon: p.id === st.id ? 'check' : 'folder', label: p.name, run: () => {
+    if (p.id === st.id) return;
+    if (files.busy()) { toast('请先保存或取消编辑，并等待上传完成'); return; }
+    openProject(p.id);
+  },
 }))));
 $('more').append(icon('more'));
-$('more').addEventListener('click', () => openMenu($('more'), [
-  { icon: 'sparkles', label: st.data?.ai ? '重新接入我的 AI' : '接入我的 AI', run: connect },
+$('more').addEventListener('click', () => {
+  const options = [{ icon: 'settings', label: '我的空间设置', run: viewSettings }];
+  const ai = st.data?.me.aiAccess;
+  if (mount) {
+    options.push({ icon: 'sparkles', label: '跨站 AI 权限', run: () => {
+      const { body } = sheet('跨站 AI 权限');
+      body.append(el('p', 'jt-text', ({ off: '邀请方未开放 AI 接入。', read: '你的 AI 可以查看文件、任务和已共享的文字。', edit: '你的 AI 可以读写普通文件、处理任务和参与讨论。' })[ai] || '请邀请方升级 MambaBot 以支持跨站 AI。'));
+      if (ai === 'edit' || ai === 'read') body.append(el('p', 'jt-hint', '回到你自己的 MambaBot 对话中说“看看挂载的「' + st.data.name + '」有什么任务”。使用你自己的 AI 和额度。'));
+    } });
+    return openMenu($('more'), options);
+  }
+  openMenu($('more'), [
+  ...options,
+  ...(ai === 'off' ? [] : [{ icon: 'sparkles', label: st.data?.ai ? '重新接入我的 AI' : '接入我的 AI', run: connect }]),
   ...(st.data?.ai ? [{
     icon: 'x', label: '停用我的 AI 接入', run: async () => {
       try { await api(at('/key'), { method: 'DELETE' }); await refresh(); toast('已停用'); } catch (err) { toast(err.message); }
@@ -347,7 +417,8 @@ $('more').addEventListener('click', () => openMenu($('more'), [
       send: async () => { await api('/logout', { method: 'POST' }); location.reload(); },
     }),
   },
-]));
+  ]);
+});
 $('pop-scrim').addEventListener('click', () => closePops(true));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('menu-pop').hidden) closePops(true); });
 initPopoverUi();

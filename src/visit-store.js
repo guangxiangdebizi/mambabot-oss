@@ -4,9 +4,12 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
-import { redactSecrets } from './memory-distill.js';
-import { ID_RE, migrate, pathTo } from './store.js';
-import { ownParts } from './translate-meta.js';
+import { examine } from './secret-batch.js';
+import { ID_RE, migrate } from './store.js';
+import { legacyVisitText } from './visit-legacy.js';
+import { authored, finishedOf, readable, spokenIn, visitMessages, visitText } from './visit-text.js';
+
+export { visitMessages, visitText };
 
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const random = () => randomBytes(32).toString('base64url');
@@ -19,46 +22,26 @@ const visible = (entry) => ({
   expiresAt: entry.expiresAt, joinedAt: entry.joinedAt, endedAt: entry.endedAt, revokedAt: entry.revokedAt,
 });
 
-// Do not turn ordinary messages into a credential handoff or an active web document.
-export function visitText(input) {
-  return redactSecrets(String(input || '').replace(/<mambabot-rules>[\s\S]*?(?:<\/mambabot-rules>|$)/gi, ''))
-    .replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/gi, '[已隐藏]')
-    .replace(/(?:https?:\/\/[^\s/]+)?\/(?:team#|s\/|api\/share\/|api\/task-hooks\/)[^\s]+/gi, '[邀请或分享链接已隐藏]')
-    .replace(/\bMB1\.[\w-]+\.(?:admin\.|visit\.)?[\w-]+/g, '[邀请码已隐藏]')
-    .replace(/^(?:.*(?:口令|密钥|验证码|密码|私钥|授权码|登录码|邀请码|密码为|authorization|set-cookie|cookie|password|passwd|secret|token|api[_ -]?key|bearer)\s*(?:[:：=]|为|是|\s)\s*.+)$/gim, '[敏感行已隐藏]')
-    .replace(/\b[A-Za-z0-9_+\/-]{32,}={0,2}/g, '[长标识已隐藏]')
-    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]+/gi, '$1[参数已隐藏]')
-    .trim();
-}
+const plain = ({ role, text }) => ({ role, text });
+const digestOf = (messages) => hash(JSON.stringify(messages.map(plain)));
 
-function projection(m) {
-  const out = [];
-  let parts = [];
-  const flush = () => {
-    const text = visitText(parts.join('\n\n'));
-    if (text) out.push({ role: m.role, text });
-    parts = [];
-  };
-  for (const p of ownParts(m)) {
-    if (p.type === 'text' && typeof p.text === 'string') parts.push(p.text);
-    if (p.type === 'followup' && !p.undelivered) {
-      flush();
-      const text = visitText(p.text);
-      if (text) out.push({ role: 'user', text });
-    }
-  }
-  flush();
-  return out;
-}
-
+/** One conversation as it is now: its title and the finished messages of the branch on show. */
 function capture(conv) {
-  const items = [];
-  for (const m of pathTo(conv, conv.leafId)) {
-    if (!['user', 'assistant'].includes(m.role) || ['running', 'stopping', 'queued'].includes(m.status)) continue;
-    const messages = projection(m);
-    if (messages.length) items.push({ id: m.id, digest: hash(JSON.stringify(messages)) });
-  }
-  return { id: conv.id, title: visitText(conv.title) || '未命名对话', updatedAt: conv.updatedAt, items };
+  const items = finishedOf(conv).map((m) => ({ id: m.id, messages: spokenIn(m) })).filter((item) => item.messages.length);
+  return { id: conv.id, projectId: conv.projectId || null, title: authored(conv.title), updatedAt: conv.updatedAt, items };
+}
+
+/** What is kept of it: no text except the title, but where a value recognised elsewhere is quoted. */
+function entryOf(conv, { cuts, secrets }) {
+  const [title, ...rest] = cuts;
+  let n = 0;
+  return {
+    id: conv.id, title: readable(conv.title, title, secrets[0]) || '未命名对话', updatedAt: conv.updatedAt,
+    items: conv.items.map(({ id, messages }) => {
+      const places = messages.map(() => rest[n++]);
+      return { id, source: digestOf(messages), ...(places.some((p) => p.length) ? { cuts: places } : {}) };
+    }),
+  };
 }
 
 function detail(conv, source) {
@@ -68,8 +51,9 @@ function detail(conv, source) {
   for (const item of source.items) {
     const m = byId.get(item.id);
     if (!m) continue;
-    const parts = projection(m);
-    if (hash(JSON.stringify(parts)) === item.digest) messages.push(...parts);
+    const spoken = spokenIn(m);
+    const same = item.source ? digestOf(spoken) === item.source : digestOf(spokenIn(m, { textOf: legacyVisitText })) === item.digest;
+    if (same) messages.push(...spoken.map(({ role, text }, i) => ({ role, text: readable(text, item.cuts?.[i]) })).filter((x) => x.text));
   }
   return { title: source.title, messages };
 }
@@ -91,32 +75,65 @@ export class VisitStore {
   file(batch) { return join(this.dir, batch, 'readers.json'); }
   readers(batch) { return readJson(this.file(batch), []); }
 
-  // Called by the site operator. No ConversationStore.load(): loading a second live store
-  // would perform recovery on in-flight replies. A batch id makes a retry idempotent.
-  async issue(batch, names, lifetime) {
-    if (!ID_RE.test(batch) || !Number.isSafeInteger(lifetime) || lifetime <= 0 || !Number.isSafeInteger(this.now() + lifetime)
-        || !names.length || names.some((s) => !s.trim()) || new Set(names).size !== names.length) throw new Error('Invalid visit batch');
-    const existing = await this.readers(batch);
-    if (existing.length) return existing.map(visible);
-    const sourceFiles = (await readdir(this.conversations)).filter((n) => n.endsWith('.json') && ID_RE.test(n.slice(0, -5)));
-    const index = [];
-    for (const file of sourceFiles) {
+  // No ConversationStore.load(): loading a second live store would perform recovery on in-flight replies.
+  async #conversationsNow() {
+    const names = (await readdir(this.conversations)).filter((n) => n.endsWith('.json') && ID_RE.test(n.slice(0, -5)));
+    const found = [];
+    for (const file of names) {
       const raw = await readFile(join(this.conversations, file), 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
       if (!raw) continue;
       let conv;
       try { conv = JSON.parse(raw); } catch { throw new Error('Failed to parse a conversation; no invitations issued'); }
       if (conv.id + '.json' !== file) throw new Error('Conversation ID mismatch');
       migrate(conv);
-      index.push(capture(conv));
+      found.push(capture(conv));
     }
-    if (!index.length) throw new Error('No conversations to share');
+    return found;
+  }
+
+  /**
+   * What a batch would open, without opening it. `projects`: only these, else everything. `exclude`:
+   * conversations to leave out. One with credentials or identity numbers in it, or quoting one of
+   * another conversation, is left out as well, unless `withFindings`: then they are only masked.
+   * Values are collected from everything on the server, not just from what is shared.
+   */
+  async survey({ projects = [], exclude = [], withFindings = false } = {}) {
+    const everything = await this.#conversationsNow();
+    const unknown = [...exclude.filter((id) => !everything.some((c) => c.id === id)),
+      ...projects.filter((id) => !everything.some((c) => c.projectId === id))];
+    if (unknown.length) throw new Error('No such conversation or project: ' + unknown.join(', '));
+    const { documents, common } = examine(everything.map((c) => [c.title, ...c.items.flatMap((i) => i.messages.map((m) => m.text))]));
+    const index = [];
+    const findings = [];
+    let inScope = 0;
+    everything.forEach((conv, i) => {
+      if (projects.length && !projects.includes(conv.projectId)) return;
+      inScope += 1;
+      const { found, quotes } = documents[i];
+      const entry = entryOf(conv, documents[i]);
+      const sensitive = quotes > 0 || Object.keys(found).length > 0;
+      const excluded = exclude.includes(conv.id);
+      if (sensitive) findings.push({ id: conv.id, title: entry.title, found, quotes, shared: withFindings && !excluded });
+      if (!excluded && (withFindings || !sensitive)) index.push(entry);
+    });
     index.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    return { index, findings, leftOut: inScope - index.length, commonValues: common };
+  }
+
+  // Called by the site operator. A batch id makes a retry idempotent.
+  async issue(batch, names, lifetime, scope) {
+    if (!ID_RE.test(batch) || !Number.isSafeInteger(lifetime) || lifetime <= 0 || !Number.isSafeInteger(this.now() + lifetime)
+        || !names.length || names.some((s) => !s.trim()) || new Set(names).size !== names.length) throw new Error('Invalid visit batch');
+    const existing = await this.readers(batch);
+    if (existing.length) return existing.map(visible);
+    const { index, leftOut } = await this.survey(scope);
+    if (!index.length) throw new Error('No conversations to share');
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     await mkdir(join(this.dir, batch), { mode: 0o700 });
     await writeJsonAtomic(join(this.dir, batch, 'index.json'), index);
     const createdAt = this.now();
     const records = names.map((name) => ({
-      id: randomUUID(), seed: random(), name, createdAt, expiresAt: createdAt + lifetime, count: index.length,
+      id: randomUUID(), seed: random(), name, createdAt, expiresAt: createdAt + lifetime, count: index.length, leftOut,
     }));
     await writeJsonAtomic(this.file(batch), records);
     return records.map(visible);
@@ -194,7 +211,11 @@ export class VisitStore {
   }
 
   async manifest(batch) {
-    if (!this.manifests.has(batch)) this.manifests.set(batch, await readJson(join(this.dir, batch, 'index.json')));
+    if (!this.manifests.has(batch)) {
+      // Titles of an older visit were filtered by the rules of their day.
+      const index = await readJson(join(this.dir, batch, 'index.json'));
+      this.manifests.set(batch, index.map((row) => ({ ...row, title: visitText(row.title) || '未命名对话' })));
+    }
     return this.manifests.get(batch);
   }
 

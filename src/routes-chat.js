@@ -457,6 +457,8 @@ export function createChatRoutes({
     if (body.projectId) {
       project = projects.get(String(body.projectId));
       if (!project) throw new HttpError(400, '项目不存在');
+      // Its page may not know yet that it was archived elsewhere: the chat would be listed nowhere.
+      if (project.archived) throw new HttpError(409, '项目已归档，请先恢复项目');
     }
     let input = null;
     let chosen;

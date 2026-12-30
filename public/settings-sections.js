@@ -234,6 +234,7 @@ export function providersSection(section, h, nav = null) {
             meta.append(status, acts);
             item.append(meta);
           }
+          if (a.notice) item.append(el('p', 'sheet-error', a.notice));
           group.append(item);
         }
         sec.append(group);

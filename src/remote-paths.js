@@ -18,6 +18,7 @@ export const LIST_TTL_MS = 10 * 1000;
 // Windows keeps browser profiles, credentials and app tokens under these (macOS: Keychains).
 const REMOTE_HIDDEN = new Set([...HIDDEN_DIRS, 'AppData', 'Application Data', 'Local Settings', 'Cookies', '$Recycle.Bin', 'System Volume Information', '.claude', 'Keychains']);
 const REMOTE_HIDDEN_LOWER = new Set([...REMOTE_HIDDEN].map((s) => s.toLowerCase()));
+export const remoteNameRules = () => ({ dirs: [...REMOTE_HIDDEN_LOWER], files: [SECRET_FILE.source, REMOTE_SECRET.source] });
 const REMOTE_SECRET = /^(ntuser\.(dat|ini|pol).*|.*\.ppk|.*\.ovpn|.*\.rdp|.*\.kdb|.*\.keychain(-db)?|id_(ecdsa|ed25519)_sk(\.pub)?)$/i;
 export const isDiskRoot = (p) => p === '/' || /^\/[A-Za-z]:\/$/.test(p);
 export const isHiddenDir = (name) => REMOTE_HIDDEN.has(name) || REMOTE_HIDDEN_LOWER.has(String(name).toLowerCase());

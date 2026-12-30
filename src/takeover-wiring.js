@@ -6,7 +6,7 @@ import { Tunnels } from './takeover-tunnel.js';
 export function createTakeover({ cfg, log, remoteHosts, machines, notifications, runs }) {
   const computers = () => [...remoteHosts.list(), ...machines.list()].filter((c) => c.host);
   const nameOf = (host) => (host ? computers().find((c) => c.host === host)?.name || host : '服务器');
-  return new TakeoverHub({
+  const hub = new TakeoverHub({
     log,
     tunnels: new Tunnels({
       ssh: { bin: cfg.takeoverSshBin || remoteHosts.sshBin, prefixArgs: remoteHosts.sshPrefixArgs || [], osOf: (host) => remoteHosts.osOf(host) },
@@ -18,7 +18,11 @@ export function createTakeover({ cfg, log, remoteHosts, machines, notifications,
     },
     notify: (item) => notifications.dispatch({
       kind: 'takeover', severity: 'high', title: `需要你操作：${item.label}`,
-      body: `${nameOf(item.host)} · ${item.reason}`, convId: item.convId,
+      body: `${nameOf(item.host)} · ${item.reason}`, convId: item.convId, subject: `takeover:${item.id}`,
     }),
   });
+  hub.on('change', () => {
+    for (const item of hub.list()) if (item.state !== 'waiting') notifications.resolve(`takeover:${item.id}`).catch(() => {});
+  });
+  return hub;
 }

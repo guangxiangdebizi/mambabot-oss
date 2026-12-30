@@ -11,7 +11,7 @@ export const SAFE_UI_MCP_TOOLS = [
 ];
 export const SAFE_SNIPPET_TOOLS = ['list_prompt_templates', 'save_prompt_template'];
 export const SAFE_CONVERSATION_TOOLS = ['read_conversation'];
-export const SAFE_PROJECT_TOOLS = ['list_projects', 'project_team'];
+export const SAFE_PROJECT_TOOLS = ['list_projects', 'project_team', 'list_workspaces'];
 export const SAFE_RUN_TOOLS = [REPORT_TOOL.name]; // writes only to the record of the run that calls it
 
 // Keep the namespace: the same tool name on any other MCP server still requires approval.

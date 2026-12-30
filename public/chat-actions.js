@@ -76,10 +76,31 @@ export function createChatActions({
       await api(`/api/conversations/${encodeURIComponent(convId)}`, { method: 'PATCH', body: { projectId } });
       if (state.conv?.id === convId) state.conv.projectId = projectId;
       await refreshList();
-      toast(projectId ? '已移入项目' : '已移出项目');
+      const space = state.projects.find((p) => p.id === projectId);
+      toast(space?.chatsShared ? '已移入项目，成员能看到这个对话' : projectId ? '已移入项目' : '已移出项目');
     } catch (err) {
       if (err.status !== 401) toast(err.message);
     }
+  }
+
+  /**
+   * For the menu of a chat in a space whose members see its chats: keeps this one from them, or no
+   * longer. Empty where there is nothing to choose.
+   */
+  function memberItems(conv) {
+    const project = state.projects.find((p) => p.id === conv?.projectId);
+    if (!project?.chatsShared && !project?.chatsHidden?.includes(conv?.id)) return [];
+    const hidden = project.chatsHidden.includes(conv.id);
+    return [{
+      icon: 'shield', label: hidden ? '取消私密（成员可见）' : '设为私密，不给成员看',
+      run: async () => {
+        try {
+          await api(`/api/projects/${encodeURIComponent(project.id)}/team/chats/${encodeURIComponent(conv.id)}`, { method: 'PUT', body: { hidden: !hidden } });
+          await refreshList();
+          toast(hidden ? (project.chatsShared ? '成员又能看到这个对话了' : '已取消私密') : '成员看不到这个对话了，从它分叉出来的也一样');
+        } catch (err) { if (err.status !== 401) toast(err.message); }
+      },
+    }];
   }
 
   /** One-off regenerate menu: retry with current model OR pick another model/runtime for comparison. */
@@ -245,7 +266,7 @@ export function createChatActions({
   }
 
   return {
-    forkConversation, deleteMessage, archiveConversation, moveConversationProject,
+    forkConversation, deleteMessage, archiveConversation, moveConversationProject, memberItems,
     openRegenerateMenu, regenerateWith, jumpToMessage, handleLongPaste, pasteAsMarkdown, onConvEvent, markCurrentRead, syncMeter,
   };
 }

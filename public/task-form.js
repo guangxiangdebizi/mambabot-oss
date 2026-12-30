@@ -226,10 +226,21 @@ function fromCron(cron) {
     if (/^[0-7](,[0-7])*$/.test(dow)) return { ...s, mode: 'weekly', days: dow.split(',').map((d) => String(Number(d) % 7)) };
   }
   const em = mi.match(/^\*\/(\d+)$/);
-  if (em && hr === '*' && dom === '*' && mon === '*' && dow === '*') return { ...s, mode: 'interval', every: Number(em[1]), unit: 'm' };
+  if (em && Number(em[1]) < 60 && hr === '*' && dom === '*' && mon === '*' && dow === '*') return { ...s, mode: 'interval', every: Number(em[1]), unit: 'm' };
   const eh = hr.match(/^\*\/(\d+)$/);
-  if (mi === '0' && eh && dom === '*' && mon === '*' && dow === '*') return { ...s, mode: 'interval', every: Number(eh[1]), unit: 'h' };
+  if (mi === '0' && eh && Number(eh[1]) < 24 && dom === '*' && mon === '*' && dow === '*') return { ...s, mode: 'interval', every: Number(eh[1]), unit: 'h' };
   return { ...s, mode: 'cron' };
+}
+
+function scheduleError(s) {
+  if (s.mode === 'weekly' && !s.days.length) return '请至少选择星期几执行。';
+  if (['daily', 'weekdays', 'weekly'].includes(s.mode) && !s.time) return '请选择执行时刻。';
+  if (s.mode !== 'interval') return '';
+  const limit = s.unit === 'h' ? 24 : 60;
+  if (!Number.isInteger(s.every) || s.every < 1 || s.every >= limit) {
+    return limit === 24 ? '请输入 1–23 的整数。每 24 小时可选「每天」并设置时刻。' : '请输入 1–59 的整数。每 60 分钟可选 1 小时。';
+  }
+  return '';
 }
 
 function toCron(s) {
@@ -237,8 +248,8 @@ function toCron(s) {
   switch (s.mode) {
     case 'daily': return `${mm} ${hh} * * *`;
     case 'weekdays': return `${mm} ${hh} * * 1-5`;
-    case 'weekly': return `${mm} ${hh} * * ${(s.days.length ? s.days : ['1']).slice().sort().join(',')}`;
-    case 'interval': return s.unit === 'h' ? `0 */${Math.max(1, Math.min(23, s.every | 0))} * * *` : `*/${Math.max(1, Math.min(59, s.every | 0))} * * * *`;
+    case 'weekly': return `${mm} ${hh} * * ${s.days.slice().sort().join(',')}`;
+    case 'interval': return s.unit === 'h' ? `0 */${s.every} * * *` : `*/${s.every} * * * *`;
     default: return s.cron.trim();
   }
 }
@@ -263,6 +274,9 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   const form = el('form', 'task-form');
   form.noValidate = true;
 
+  // One intent per open create form, including retries after the response is lost.
+  const clientId = t ? null : Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    n => n.toString(16).padStart(2, '0')).join('');
   const name = el('input');
   name.maxLength = 60;
   name.value = t?.name || todo?.text?.slice(0, 60) || '';
@@ -288,6 +302,11 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   const updatePreview = () => {
     const seq = ++previewSeq;
     clearTimeout(previewTimer);
+    if (scheduleError(s)) {
+      preview.className = 'sched-preview bad';
+      preview.textContent = scheduleError(s);
+      return;
+    }
     if (isEvent()) {
       preview.className = 'sched-preview';
       const up = s.mode === 'after' && h.tasks().find((x) => x.id === parent.value);
@@ -332,7 +351,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       const time = el('input');
       time.type = 'time';
       time.value = s.time;
-      time.addEventListener('input', () => { s.time = time.value || '09:00'; updatePreview(); });
+      time.addEventListener('input', () => { s.time = time.value; updatePreview(); });
       detail.append(field('时刻', time, 'task-time'));
     }
     if (s.mode === 'weekly') {
@@ -353,12 +372,12 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     }
     if (s.mode === 'interval') {
       const row = el('div', 'inline-row');
-      const n = el('input'); n.type = 'number'; n.min = '1'; n.max = '59'; n.value = String(s.every);
+      const n = el('input'); n.type = 'number'; n.min = '1'; n.max = s.unit === 'h' ? '23' : '59'; n.value = s.every ? String(s.every) : '';
       const unit = el('select');
       for (const [v, l] of [['m', '分钟'], ['h', '小时']]) unit.append(Object.assign(el('option', '', l), { value: v }));
       unit.value = s.unit;
-      n.addEventListener('input', () => { s.every = Number(n.value) || 1; updatePreview(); });
-      unit.addEventListener('change', () => { s.unit = unit.value; updatePreview(); });
+      n.addEventListener('input', () => { s.every = Number(n.value); updatePreview(); });
+      unit.addEventListener('change', () => { s.unit = unit.value; n.max = s.unit === 'h' ? '23' : '59'; updatePreview(); });
       row.append(el('span', '', '每'), n, unit);
       detail.append(row);
     }
@@ -384,7 +403,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     b.type = 'button';
     b.dataset.mode = mode;
     b.setAttribute('role', 'radio');
-    b.addEventListener('click', () => { if (mode === 'cron' && !isEvent()) s.cron = toCron(s); s.mode = mode; renderDetail(); });
+    b.addEventListener('click', () => { if (mode === 'cron' && !isEvent() && !scheduleError(s)) s.cron = toCron(s); s.mode = mode; renderDetail(); });
     seg.append(b);
   }
   sched.append(seg, detail, preview);
@@ -523,6 +542,12 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (scheduleError(s)) {
+      updatePreview();
+      detail.querySelector('input,button')?.focus();
+      preview.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     const isOnce = s.mode === 'once';
     const body = {
       name: name.value, prompt: prompt.value,
@@ -546,7 +571,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       Object.assign(body, dynamic.fields(), fallback.fields());
       const data = t
         ? await h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body })
-        : await h.api('/api/tasks', { method: 'POST', body });
+        : await h.api('/api/tasks', { method: 'POST', body: { ...body, clientId } });
       h.toast(t ? '已保存' : '已创建');
       onSaved(data);
     } catch (ex) {

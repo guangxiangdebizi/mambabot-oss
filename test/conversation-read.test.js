@@ -243,7 +243,7 @@ test('members of a shared project and their AIs read no chat, not even one in th
   const { conversation } = await c.api('POST', '/api/conversations', { projectId: project.id });
   const started = await c.api('POST', `/api/conversations/${conversation.id}/messages`, { text: 'echo 私下的话' });
   await c.follow(conversation.id, started.run.id);
-  const { link: invite } = await c.api('POST', `/api/projects/${project.id}/team/members`, { name: '张凯', role: 'editor' });
+  const { link: invite } = await c.api('POST', `/api/projects/${project.id}/team/members`, { name: '小王', role: 'editor' });
   const joined = await request(ctx.port, 'POST', '/api/team/join', { body: { link: invite } });
   const cookie = joined.headers['set-cookie'][0].split(';')[0];
   const { key } = (await request(ctx.port, 'POST', `/api/team/projects/${project.id}/key`, { body: {}, cookie })).json;

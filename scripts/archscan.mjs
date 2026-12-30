@@ -52,6 +52,7 @@ const HTTP_LAYER = new Set([
   'src/routes-storage.js',
   'src/routes-takeover.js',
   'src/routes-team.js',
+  'src/routes-team-chats.js',
   'src/routes-terminal-ws.js',
   'src/routes-translate.js',
   'src/routes-voice.js',

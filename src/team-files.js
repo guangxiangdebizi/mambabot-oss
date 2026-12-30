@@ -6,14 +6,15 @@
 // replaces or deletes is kept in the project's trash.
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, open, readdir, realpath, rename, rm, stat, statfs } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, readdir, realpath, rename, rm, stat, statfs } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { LocalBackend, TRASH_DIR, makeDir, moveItem, saveText, trashItem } from './file-ops.js';
 import { findProjectFiles } from './file-search.js';
 import { within } from './hostfiles.js';
-import { kindOf } from './preview.js';
+import { fileRevision, kindOf } from './preview.js';
 import { FileError } from './projects.js';
 import { GIT_HEAD, STEERING, insideGitStore, pathKey, steeringOf } from './steering.js';
+import { RemoteTeamFiles } from './team-remote.js';
 
 export const CHUNK = 120 * 1024; // under the 128 KB a proxy commonly lets through
 export const MAX_FILE = 300 * 1024 * 1024;
@@ -32,13 +33,19 @@ const partsOf = (rel) => String(rel || '').replace(/\\/g, '/').split('/').filter
 const hidden = (parts) => parts.some((p) => p.startsWith('.'));
 
 export class TeamFiles {
-  constructor({ projects, dataDir, pinnedOf = async () => [], now = Date.now }) {
+  constructor({ projects, machines, hosts, dataDir, pinnedOf = async () => [], now = Date.now }) {
     Object.assign(this, { projects, pinnedOf, now, dir: join(dataDir, 'team-uploads') });
     this.uploads = new Map();
     this.known = new Map(); // project -> its steering files, for showing the locks
     this.last = Promise.resolve();
     this.previews = { last: Promise.resolve(), waiting: 0 };
+    this.remote = new RemoteTeamFiles({ projects, machines, hosts, pinnedOf, dir: this.dir });
   }
+
+  close() { this.remote.close(); }
+
+  /** A project on one of the owner's computers: the same methods answer from there (team-remote.js). */
+  isRemote(key) { return Boolean(this.projects.get(key)?.remote); }
 
   /** Changes happen one after the other, so what one checked still holds when it writes. */
   alone(fn) {
@@ -130,6 +137,7 @@ export class TeamFiles {
   /* ---------- reading ---------- */
 
   async list(key, path) {
+    if (this.isRemote(key)) return this.remote.list(key, path);
     const { real, isOpen } = await this.at(key, path);
     const { entries, truncated, path: rel } = await this.projects.listDir(key, `./${partsOf(path).join('/')}`);
     const steering = await this.steering(key);
@@ -145,6 +153,7 @@ export class TeamFiles {
   }
 
   async find(key, query) {
+    if (this.isRemote(key)) return this.remote.find(key, query);
     const { items } = await findProjectFiles(this.projects, key, String(query || '').slice(0, 200), { limit: 400 });
     const fence = await this.fence(key);
     const out = [];
@@ -155,7 +164,17 @@ export class TeamFiles {
     return out;
   }
 
+  /** The path of a file members may see, as they write it; refuses anything else as if it were not there. */
+  async exists(key, path) {
+    if (typeof path !== 'string' || !path) throw new FileError(400, '缺少文件路径');
+    if (this.isRemote(key)) return this.remote.exists(key, path);
+    const { real, rel } = await this.at(key, path);
+    if (!(await stat(real)).isFile()) throw new FileError(404, '文件不存在');
+    return rel;
+  }
+
   async preview(key, path, opts) {
+    if (this.isRemote(key)) return this.oneAtATime(() => this.remote.preview(key, path, opts));
     const { rel } = await this.at(key, path);
     const st = await stat(join(this.projects.rootDir(key), rel));
     const read = () => this.projects.preview(key, `./${rel}`, opts);
@@ -173,12 +192,28 @@ export class TeamFiles {
     try { return await mine; } finally { p.waiting -= 1; }
   }
 
-  async raw(key, path) { return this.projects.raw(key, `./${(await this.at(key, path)).rel}`); }
+  async raw(key, path, options) {
+    if (this.isRemote(key)) return this.remote.raw(key, path, options);
+    return this.projects.raw(key, `./${(await this.at(key, path)).rel}`);
+  }
 
-  async part(key, path, entry) { return this.projects.part(key, `./${(await this.at(key, path)).rel}`, entry); }
+  async part(key, path, entry) {
+    if (this.isRemote(key)) return this.oneAtATime(() => this.remote.part(key, path, entry));
+    return this.projects.part(key, `./${(await this.at(key, path)).rel}`, entry);
+  }
 
   /** Plain text for a member's AI, a piece at a time. */
   async text(key, path, offset = 0) {
+    if (this.isRemote(key)) {
+      const { info, bytes } = await this.remote.read(key, path);
+      if (!bytes) throw new FileError(413, '文件太大，不能当文本读');
+      const start = Math.min(bytes.length, Math.max(0, Math.floor(Number(offset)) || 0));
+      let end = Math.min(start + READ_TEXT, bytes.length);
+      while (end < bytes.length && end > start && (bytes[end] & 0xc0) === 0x80) end -= 1;
+      if (bytes.subarray(start, end).includes(0)) throw new FileError(415, '这不是文本文件，请用下载命令取回');
+      const { size, mtimeMs, revision, locked } = info;
+      return { path: info.path, size, mtimeMs, revision, ...(locked ? { locked } : {}), text: bytes.toString('utf8', start, end), ...(end < bytes.length ? { nextOffset: end } : {}) };
+    }
     const { real, rel } = await this.at(key, path);
     const st = await stat(real);
     if (!st.isFile()) throw new FileError(400, '这不是文件');
@@ -189,9 +224,10 @@ export class TeamFiles {
       let data = buffer.subarray(0, bytesRead);
       if (data.includes(0)) throw new FileError(415, '这不是文本文件，请用下载命令取回');
       const more = from + bytesRead < st.size;
+      const revision = !from && !more ? { revision: fileRevision(data) } : {}; // all of it was read
       // Stop before a character the next piece would have to finish.
       if (more) { let n = data.length; while (n > 0 && (data[n - 1] & 0xc0) === 0x80) n -= 1; if (n > 0 && data[n - 1] >= 0xc0) n -= 1; if (n > 0) data = data.subarray(0, n); }
-      return { path: rel, size: st.size, mtimeMs: Math.floor(st.mtimeMs), text: data.toString('utf8'), ...(more ? { nextOffset: from + data.length } : {}) };
+      return { path: rel, size: st.size, mtimeMs: Math.floor(st.mtimeMs), ...revision, text: data.toString('utf8'), ...(more ? { nextOffset: from + data.length } : {}) };
     } finally {
       await fh.close();
     }
@@ -199,19 +235,23 @@ export class TeamFiles {
 
   /* ---------- changing ---------- */
 
-  async write(key, path, content, opts) { return this.alone(() => this.writeNow(key, path, content, opts)); }
+  async write(key, path, content, opts) {
+    if (this.isRemote(key)) return this.remote.write(key, path, content, opts); // has a queue per computer
+    return this.alone(() => this.writeNow(key, path, content, opts));
+  }
 
-  async writeNow(key, path, content, { expectedMtimeMs = null, authorize } = {}) {
+  async writeNow(key, path, content, { expectedMtimeMs = null, revision = null, authorize } = {}) {
     const { b, target } = await this.writable(key, path);
     const old = await b.stat(target);
     if (old?.file && !Number.isFinite(expectedMtimeMs)) throw new FileError(409, '同名文件已存在，先打开它再改');
     await this.room(Buffer.byteLength(String(content ?? '')));
     if (old?.file && Math.abs(Math.floor(old.mtimeMs) - Math.floor(expectedMtimeMs)) <= 2) await this.keepOld(b, target);
     authorize?.();
-    return saveText(b, partsOf(path).join('/'), content, { expectedMtimeMs });
+    return saveText(b, partsOf(path).join('/'), content, { expectedMtimeMs, expectedRevision: revision });
   }
 
   async mkdir(key, path, authorize) {
+    if (this.isRemote(key)) return this.remote.mkdir(key, path, authorize);
     return this.alone(async () => {
       const { b, rel } = await this.writable(key, path, { folder: true });
       authorize?.();
@@ -227,6 +267,7 @@ export class TeamFiles {
   }
 
   async rename(key, from, to, authorize) {
+    if (this.isRemote(key)) return this.remote.rename(key, from, to, authorize);
     return this.alone(async () => {
       const src = await this.writable(key, from);
       const dst = await this.writable(key, to);
@@ -237,6 +278,7 @@ export class TeamFiles {
   }
 
   async remove(key, path, authorize) {
+    if (this.isRemote(key)) return this.remote.remove(key, path, authorize);
     return this.alone(async () => {
       const { b, target, rel } = await this.writable(key, path);
       await this.single(b, target);
@@ -266,22 +308,30 @@ export class TeamFiles {
     await rm(join(this.dir, id), { force: true });
   }
 
-  async begin(key, personId, what) { return this.alone(() => this.beginNow(key, personId, what)); }
+  async begin(key, personId, what) {
+    if (this.isRemote(key)) await this.remote.mayPut(key, what.path, what);
+    return this.alone(() => this.beginNow(key, personId, what));
+  }
 
   async beginNow(key, personId, { path, size, replace = false }) {
     await this.sweep();
     if (!Number.isInteger(size) || size < 0) throw new FileError(400, '文件大小不正确');
     if (size > MAX_FILE) throw new FileError(413, `单个文件最多 ${MAX_FILE / 1048576} MB`);
     if ([...this.uploads.values()].filter((u) => u.personId === personId).length >= MAX_OPEN) throw new FileError(429, `同时最多传 ${MAX_OPEN} 个文件`);
+    const rel = this.isRemote(key) ? partsOf(path).join('/') : await this.freeFor(key, path, replace);
+    await this.room(size);
+    const id = randomUUID();
+    this.uploads.set(id, { key, personId, path: rel, size, replace: Boolean(replace), got: new Set(), at: this.now(), fh: await open(join(this.dir, id), 'wx', 0o600) });
+    return { id, chunk: CHUNK, chunks: Math.ceil(size / CHUNK) };
+  }
+
+  async freeFor(key, path, replace) {
     const { b, target, rel } = await this.writable(key, path);
     const old = await b.stat(target);
     if (old?.dir) throw new FileError(409, '已有同名文件夹');
     if (old && !replace) throw new FileError(409, '已有同名文件');
     if (old) await this.trashRoom(b, target);
-    await this.room(size);
-    const id = randomUUID();
-    this.uploads.set(id, { key, personId, path: rel, size, replace: Boolean(replace), got: new Set(), at: this.now(), fh: await open(join(this.dir, id), 'wx', 0o600) });
-    return { id, chunk: CHUNK, chunks: Math.ceil(size / CHUNK) };
+    return rel;
   }
 
   mine(key, personId, id) {
@@ -300,11 +350,32 @@ export class TeamFiles {
     return { got: u.got.size };
   }
 
-  async finish(key, personId, id, authorize) { return this.alone(() => this.finishNow(key, personId, id, authorize)); }
+  async finish(key, personId, id, authorize) {
+    if (this.isRemote(key)) return this.finishRemote(key, personId, id, authorize);
+    return this.alone(() => this.finishNow(key, personId, id, authorize));
+  }
 
-  async finishNow(key, personId, id, authorize) {
+  async finishRemote(key, personId, id, authorize) {
+    const u = this.whole(key, personId, id);
+    this.uploads.delete(id); // once only; the file on the way out is this call's
+    try {
+      await u.fh.close();
+      const { path, size, replaced } = await this.remote.put(key, u.path, await readFile(join(this.dir, id)), { replace: u.replace, authorize });
+      return { path, size, replaced };
+    } finally {
+      await rm(join(this.dir, id), { force: true });
+    }
+  }
+
+  /** An upload of which every piece is here. */
+  whole(key, personId, id) {
     const u = this.mine(key, personId, id);
     if (u.got.size !== Math.ceil(u.size / CHUNK)) throw new FileError(409, '还有分块没传完');
+    return u;
+  }
+
+  async finishNow(key, personId, id, authorize) {
+    const u = this.whole(key, personId, id);
     const part = join(this.dir, id);
     try {
       await u.fh.close();

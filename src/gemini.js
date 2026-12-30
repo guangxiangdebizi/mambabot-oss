@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { AcpClient } from './acp-client.js';
 import { geminiFailureKind } from './acp-errors.js';
+import { readCredentials } from './antigravity-credentials.js';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import {
   VERIFICATION_ERROR, VERIFICATION_REQUIRED, buildGeminiEnv, detectGeminiFlavor, ensureShadowHome,
@@ -22,6 +23,16 @@ const VERIFICATION_STATUS = `${VERIFICATION_ERROR}，当前无法调用。网页
 const INITIAL_BLOCKED_VARIANTS = ['claude-opus-5-5-low'];
 const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 const USAGE_TIMEOUT_MS = 15 * 1000;
+
+/** Who `gemini` (not `agy`) is signed in as, by its own files. */
+async function readGeminiCli(dir) {
+  const read = (name) => readJson(join(dir, name), null).catch(() => null);
+  const accounts = await read('google_accounts.json');
+  const email = typeof accounts?.active === 'string' && accounts.active.includes('@') ? accounts.active : '';
+  if (accounts) return { email, signedIn: Boolean(email) };
+  const creds = await read('oauth_creds.json');
+  return { email: '', signedIn: Boolean(creds?.refresh_token || creds?.access_token) };
+}
 
 export class GeminiService {
   /**
@@ -44,12 +55,13 @@ export class GeminiService {
     this.availability = { state: 'unknown', message: this.remote ? '正在检查…' : '尚未检查服务器连接', checkedAt: null };
     this.authState = 'unknown';
     this.detectedEmail = '';
+    this.credentialConflict = null; // [{ name, email }] when the profile's credential files name different accounts
     this.tier = '';
     this.blocked = new Map(INITIAL_BLOCKED_VARIANTS.map((id) => [id, { at: Date.now() }]));
     this.usageProbing = null;
   }
 
-  get email() { return this.detectedEmail || (!this.accountId ? this.cfg.geminiEmail : '') || ''; }
+  get email() { return this.detectedEmail || (!this.accountId && !this.credentialConflict ? this.cfg.geminiEmail : '') || ''; }
   get plan() { return this.tier || (!this.accountId ? this.cfg.geminiPlan : '') || ''; }
   commands() { return this.commandsList || []; }
   noteCommands(list) {
@@ -78,12 +90,13 @@ export class GeminiService {
       this.authState = envAuth ? 'ready' : 'logged_out';
       return;
     }
-    const agyTok = await readJson(join(this.dir, 'antigravity-cli', 'antigravity-oauth-token'), null).catch(() => null);
-    const gcliAccts = !agyTok ? await readJson(join(this.dir, 'google_accounts.json'), null).catch(() => null) : null;
-    const gcliCreds = !agyTok && !gcliAccts ? await readJson(join(this.dir, 'oauth_creds.json'), null).catch(() => null) : null;
-    const email = agyTok?.id_token_email || gcliAccts?.active || '';
-    this.detectedEmail = typeof email === 'string' && email.includes('@') ? email : '';
-    const hasOauth = Boolean(agyTok?.access_token || agyTok?.refresh_token || this.detectedEmail || gcliCreds?.refresh_token || gcliCreds?.access_token);
+    // Both CLIs can share a directory (~/.gemini): each is asked for by its own files first.
+    const agy = await readCredentials(this.dir);
+    const own = this.flavor === 'gemini-cli';
+    const gcli = own || !agy.found ? await readGeminiCli(this.dir) : null;
+    this.detectedEmail = gcli?.email || agy.email;
+    this.credentialConflict = agy.conflict && !own ? agy.files : null;
+    const hasOauth = agy.signedIn || Boolean(gcli?.signedIn);
     this.authState = hasOauth || envAuth ? 'ready' : 'logged_out';
     if (envAuth && !this.tier) {
       const vertex = /^(1|true)$/i.test(String(process.env.GOOGLE_GENAI_USE_VERTEXAI || '')) || this.cfg.geminiAuth === 'vertex';

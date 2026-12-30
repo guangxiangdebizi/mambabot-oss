@@ -66,10 +66,7 @@
   --ua-wc4-fg: #cbd5e1; --ua-wc4-bg: #2f3235;
 }
 
-/* Widen desktop Settings canvas ONLY for Usage & Insights pane (keeps form tabs at 600px) */
-.dialog.sheet.set-sheet[data-layout="wide"]:has(.us-pane) {
-  width: min(1000px, calc(100vw - 32px));
-}
+/* Charts take a wider pane than forms (600px); the dialog around them stays the same size. */
 .set-pane:has(.us-pane) {
   max-width: 760px;
 }

@@ -135,3 +135,40 @@ test('a schedule says when it really runs', () => {
   assert.equal(describeCron('0 */5 * * *'), '每天 0、5、10、15、20 点（第 0 分）');
   assert.equal(describeCron('0 */6 * * *'), '每 6 小时（第 0 分）');
 });
+
+test('one request to create makes one task, however often it is asked for', async () => {
+  const dirs = await makeDirs();
+  try {
+    const { s } = await restart(dirs, local(9, 0), { tasks: [] });
+    const body = { name: '每日检查', prompt: '清点', cron: '0 9 * * *', permissionMode: 'manual', clientId: 'form-0001' };
+    const [a, b] = await Promise.all([s.create(body), s.create({ ...body })]);
+    assert.equal(a.id, b.id, 'asked twice at once');
+    assert.equal(s.list().length, 1);
+    assert.equal('creation' in s.list()[0], false, 'the page is not told the key');
+
+    const later = (await restart(dirs, local(9, 5))).s;
+    assert.equal((await later.create({ ...body })).id, a.id, 'after a restart');
+    await assert.rejects(later.create({ ...body, permissionMode: 'bypass' }), /已创建任务/, 'other words under the same key are no retry');
+    assert.notEqual((await later.create({ ...body, clientId: 'form-0002' })).id, a.id, 'a copy made on purpose');
+    const { clientId, ...old } = body;
+    await later.create(old);
+    await later.create(old);
+    assert.equal(later.list().length, 4, 'a page that sends no key works as before');
+    assert.equal(clientId, 'form-0001');
+  } finally { await dirs.cleanup(); }
+});
+
+test('a task whose first save failed is saved by the retry', async () => {
+  const dirs = await makeDirs();
+  try {
+    const { s } = await restart(dirs, local(9, 0), { tasks: [] });
+    const save = s.save;
+    s.save = async () => { throw new Error('disk full'); };
+    const body = { name: '日报', prompt: '写', cron: '0 9 * * *', clientId: 'form-0003' };
+    await assert.rejects(s.create(body), /disk full/);
+    await assert.rejects(s.create(body), /disk full/, 'not called done while it is not on disk');
+    s.save = save;
+    await s.create(body);
+    assert.deepEqual((await restart(dirs, local(9, 5))).s.list().map((t) => t.name), ['日报']);
+  } finally { await dirs.cleanup(); }
+});

@@ -232,9 +232,9 @@ export class ProjectStore {
   }
 
   /** What the reader needs (see preview.js): text, tables, Office content, or just the kind. */
-  async preview(key, raw, { sheet = 0, tail = false } = {}) {
+  async preview(key, raw, { sheet = 0, tail = false, editBytes, editing } = {}) {
     const { real, rel } = await this.locate(key, raw);
-    return buildPreview(real, { display: rel, sheet, tail });
+    return buildPreview(real, { display: rel, sheet, tail, editBytes, editing });
   }
 
   /** The file itself, for images, media, PDFs and downloads. */

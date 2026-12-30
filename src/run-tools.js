@@ -10,7 +10,7 @@ import { SAFE_RUN_TOOLS } from './task-tool-policy.js';
 import { BROWSER_SERVER } from './project-browser.js';
 
 const READONLY_TASK_TOOLS = [
-  'list_scheduled_tasks', 'list_task_runs', 'list_todos', 'list_projects',
+  'list_scheduled_tasks', 'list_task_runs', 'list_todos', 'list_projects', 'list_workspaces',
   'get_behavior_insights', 'memory_list', 'memory_read', 'memory_search', 'memory_lint', 'memory_distill_status',
   'system_kernel_get', 'read_conversation',
 ];

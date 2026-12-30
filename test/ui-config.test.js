@@ -22,6 +22,10 @@ before(async () => {
   await mkdir(join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'scratch'), { recursive: true });
   await mkdir(join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', '.system_generated', 'logs'), { recursive: true });
   await writeFile(join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'), '{"access_token":"secret"}');
+  await writeFile(join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token-unified'), '{"token":{"access_token":"secret"}}');
+  // Copies outside the CLI's own directory.
+  await mkdir(join(dirs.root, 'elsewhere'));
+  for (const name of ['antigravity-oauth-token', 'antigravity-oauth-token-unified']) await writeFile(join(dirs.root, 'elsewhere', name), '{"access_token":"secret"}');
   await writeFile(join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'scratch', 'diagram.png'), PNG);
   await writeFile(join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'scratch', '.env'), 'SECRET=1');
   await writeFile(join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', '.system_generated', 'logs', 'transcript.jsonl'), '{"secret":true}\n');
@@ -110,6 +114,9 @@ test('host files allow Antigravity brain artifacts while blocking oauth tokens, 
 
   const blocked = [
     join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+    join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token-unified'),
+    join(dirs.root, 'elsewhere', 'antigravity-oauth-token'),
+    join(dirs.root, 'elsewhere', 'antigravity-oauth-token-unified'),
     join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', '.system_generated', 'logs', 'transcript.jsonl'),
     join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'scratch', '.env'),
     join(geminiDir, 'antigravity-cli', 'brain', 'conv-1', 'scratch', 'escape.png'),

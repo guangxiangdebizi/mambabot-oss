@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants, createReadStream, statSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
@@ -7,6 +8,8 @@ import { officeJob } from './office-job.js';
 import { decodeText, isUtf16, readText } from './text-format.js';
 
 export { decodeText };
+
+export const fileRevision = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 // What the in-page reader needs for one file on this host: its kind and, for text, tables
 // and Office documents, the content as plain data. Shared by project files, any host path a
@@ -133,7 +136,7 @@ async function friendly(fn) {
  * Reader data for the regular file at `path`. `info` gives the display path/name and the
  * options: `sheet` (workbook sheet index).
  */
-export async function buildPreview(path, { display = basename(path), name = basename(path), sheet = 0, tail = false } = {}) {
+export async function buildPreview(path, { display = basename(path), name = basename(path), sheet = 0, tail = false, editBytes = 0, editing = false } = {}) {
   const st = await stat(path);
   if (st.isDirectory()) return { path: display, kind: 'dir' };
   if (!st.isFile()) throw new PreviewError(400, '这不是普通文件');
@@ -157,12 +160,15 @@ export async function buildPreview(path, { display = basename(path), name = base
     return { ...base, ...data };
   }
   // Everything else is text unless it looks binary.
-  const truncated = st.size > MAX_TEXT;
+  // Keep the normal preview light. Fetch the complete text only on explicit edit.
+  const canLoadForEdit = st.size > MAX_TEXT && st.size <= editBytes && ['text', 'markdown', 'html'].includes(kind);
+  const limit = editing && canLoadForEdit ? editBytes : MAX_TEXT;
+  const truncated = st.size > limit;
   const tailMode = Boolean(tail && truncated);
   const fh = await open(path, 'r');
   let buf;
   try {
-    const len = Math.min(st.size, MAX_TEXT);
+    const len = Math.min(st.size, limit);
     const offset = tailMode ? st.size - len : 0;
     buf = Buffer.alloc(len);
     await fh.read(buf, 0, len, offset);
@@ -193,7 +199,7 @@ export async function buildPreview(path, { display = basename(path), name = base
     }
   }
   // Part of a file says nothing sure about the rest of it.
-  return { ...base, kind, text, truncated, ...(truncated ? {} : { format }), ...(tailMode ? { tailMode: true } : {}) };
+  return { ...base, kind, text, truncated, ...(truncated && canLoadForEdit ? { canLoadForEdit } : {}), ...(truncated ? {} : { format, revision: fileRevision(buf) }), ...(tailMode ? { tailMode: true } : {}) };
 }
 
 /** Jupyter notebook: Markdown and code cells, text outputs and PNG/JPEG outputs (as data: URLs). */

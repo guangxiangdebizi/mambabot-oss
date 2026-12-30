@@ -212,11 +212,11 @@ export class LinkWatch {
     const seen = hour.seenMs >= this.t.windowSeenMs;
     const flaky = seen && hour.drops >= this.t.flakyDrops && hour.ratio < this.t.flakyBelow;
     if (st.alert === 'flaky') {
-      if (seen && !hour.drops && hour.ratio >= this.t.steadyFrom) st.alert = null;
+      if (seen && !hour.drops && hour.ratio >= this.t.steadyFrom) { st.alert = null; this.settled(line); }
       return;
     }
     if (flaky) { st.alert = 'flaky'; this.dirty = true; this.notify(line, 'flaky', cur, hour, at); return; }
-    if (cur.up) { st.alert = null; return; }
+    if (cur.up) { if (st.alert) this.settled(line); st.alert = null; return; }
     if (st.alert || at - cur.from < this.t.downAlertMs) return;
     st.alert = 'down';
     // A standby is down with the computer it goes through, or belongs to; that computer has its own notice.
@@ -225,6 +225,11 @@ export class LinkWatch {
     st.downAlertAt = at;
     this.dirty = true;
     this.notify(line, 'down', cur, hour, at);
+  }
+
+  /** The line is back: what was said about it is over. */
+  settled(line) {
+    this.notifications?.resolve?.(`link:${line.id}`).catch(() => {});
   }
 
   notify(line, kind, cur, hour, at) {
@@ -238,7 +243,7 @@ export class LinkWatch {
       : stuck && !line.of ? { title: `电脑没有应答：${line.name}`, body: `线路还通着，但电脑 ${mins} 分钟没有应答，多半是它自己卡住了：硬盘、内存或处理器忙不过来。缓过来后会自动接上。` }
       : { title: `${what}断开：${line.name}`, body: `${cur.detail}，已断 ${mins} 分钟。${line.of ? '电脑还连得上，但只剩另一条线路。' : line.backup ? '主线路出问题时将没有退路。' : '电脑可能关机、休眠或断网，连上后会自动恢复。'}` };
     // A laptop that is switched off is no emergency; a line that keeps breaking, or a lost standby, is.
-    this.notifications?.dispatch({ kind: 'device_offline', severity: kind === 'flaky' || line.backup ? 'high' : 'normal', ...text }).catch(() => {});
+    this.notifications?.dispatch({ kind: 'device_offline', subject: `link:${line.id}`, severity: kind === 'flaky' || line.backup ? 'high' : 'normal', ...text }).catch(() => {});
   }
 
   /** How long a new reply may wait for `host`: a while if its line was up just now, else not at all. */

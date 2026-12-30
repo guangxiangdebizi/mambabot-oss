@@ -227,6 +227,13 @@ test('a remote folder is read-only until the owner allows writing; then the edit
   res = await preview('notes.md');
   assert.equal(res.json.file.text, '# 笔记\n\n第三版\n');
   const fresh = res.json.file;
+  assert.ok(fresh.revision);
+  const notes = join(work, 'notes.md');
+  await writeFile(notes, '# 笔记\n\n第四版\n');
+  await utimes(notes, new Date(fresh.mtimeMs), new Date(fresh.mtimeMs));
+  res = await save('notes.md', '覆盖', { expectedMtimeMs: fresh.mtimeMs, expectedSize: fresh.size, expectedRevision: fresh.revision });
+  assert.equal(res.status, 409, 'same size, same second, different contents');
+  assert.equal(await readFile(notes, 'utf8'), '# 笔记\n\n第四版\n');
 
   // Someone else changed the file meanwhile: by date, or (same second) by size.
   await writeFile(join(work, 'notes.md'), 'AI 改的');
@@ -365,4 +372,20 @@ test('an offline machine says so when writing', async () => {
   const r = await call('PUT', `/api/machines/${res.json.machine.id}/fs/file`, { root: 'D:\\Projects', path: 'a.txt', content: 'x' });
   assert.equal(r.status, 503);
   assert.equal(r.json.offline, true);
+});
+
+test('same-second remote updates of equal length must survive stale saves', async () => {
+  await call('PATCH', '/api/machines/' + id, { writable: true });
+  const name = 'outline.md', path = join(work, name);
+  const date = new Date(Math.floor(Date.now() / 1000) * 1000);
+  await writeFile(path, 'Title\n');
+  await utimes(path, date, date);
+  const f = (await preview(name)).json.file;
+  assert.equal(f.text, 'Title\n');
+  await writeFile(path, 'TITLE\n');
+  await utimes(path, date, date);
+  const res = await save(name, 'Title edited\n', { expectedMtimeMs: f.mtimeMs, expectedSize: f.size, expectedRevision: f.revision });
+  console.log('SFTP status', res.status, 'external change preserved', (await readFile(path, 'utf8')) === 'TITLE\n');
+  assert.equal(res.status, 409);
+  assert.equal(await readFile(path, 'utf8'), 'TITLE\n');
 });

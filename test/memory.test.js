@@ -1,7 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { login, makeDirs, request, startApp } from './helpers.js';
-import { analyzeConversations, redactSecrets } from '../src/memory-distill.js';
+import { analyzeConversations } from '../src/memory-distill.js';
+import { redactSecrets } from '../src/secret-values.js';
 
 let dirs;
 let ctx;

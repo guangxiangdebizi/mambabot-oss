@@ -179,6 +179,7 @@ test('Claude can manage tasks through the per-run MCP endpoint only', async () =
     'list_prompt_templates', 'save_prompt_template', 'delete_prompt_template',
     'get_cli_settings', 'set_cli_setting',
     'list_projects', 'create_project', 'update_project', 'project_team', 'update_project_team_task',
+    'list_workspaces', 'preview_workspace_invite', 'add_workspace', 'remove_workspace', 'read_workspace', 'update_workspace',
     'read_conversation',
   ]);
 

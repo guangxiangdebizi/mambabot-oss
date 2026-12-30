@@ -118,6 +118,7 @@ export class AppEvents extends EventClients {
   /** Broadcasts a named JSON event to all connected clients. */
   emit(event, data) {
     const id = event === 'conv' ? (data?.conversation?.id || data?.id) : null;
+    if (id) this.onConversation?.(id, data.conversation);
     if (!this.clients.size && !id) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     if (id) {

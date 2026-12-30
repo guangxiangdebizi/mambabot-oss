@@ -126,6 +126,7 @@ export class MachineStore {
     this.copies = new Map();
     this.extraRootsOf = null;
     this.files = new RemoteFiles(this, offline);
+    this.writes = new Map();
   }
 
   async load() {
@@ -450,7 +451,7 @@ export class MachineStore {
     this.prune().catch(() => {});
   }
 
-  async preview(id, rootPath, raw, { sheet = 0, tail = false } = {}) {
+  async preview(id, rootPath, raw, { sheet = 0, tail = false, editBytes, editing } = {}) {
     const f = await this.fetch(id, rootPath, raw, { big: true });
     if (f.dir) return { path: f.path, kind: 'dir', display: f.display };
     const display = relParts(raw).join('/');
@@ -462,9 +463,10 @@ export class MachineStore {
         ...(kind === 'binary' ? { note: `文件有 ${(f.size / 1048576).toFixed(1)} MB，不在网页里预览，可以直接下载。` } : {}),
       };
     }
-    const file = await buildPreview(f.path, { display, name: f.name, sheet, tail });
+    const file = await buildPreview(f.path, { display, name: f.name, sheet, tail, editBytes, editing });
     // The editor checks the remote file's own date and size before it saves (see file-ops.js).
-    return { ...file, mtime: f.mtime || file.mtime, mtimeMs: f.mtimeMs ?? null, remote: f.display };
+    const revision = file.text !== undefined && !file.truncated ? createHash('sha256').update(await readFile(f.path)).digest('hex') : null;
+    return { ...file, mtime: f.mtime || file.mtime, mtimeMs: f.mtimeMs ?? null, remote: f.display, ...(revision ? { revision } : {}) };
   }
 
   /**
@@ -483,12 +485,24 @@ export class MachineStore {
     return { path: f.path, name: f.name, size: f.size, type: typeOf(f.name), etag: `"${basename(f.path)}"` };
   }
 
+  // Owner and member writes must not both pass a revision check against the same version.
+  async withWrite(m, fn) {
+    const prev = this.writes.get(m.host) || Promise.resolve();
+    const next = prev.catch(() => {}).then(() => {
+      if (this.get(m.id) !== m) throw new MachineError(409, '远程电脑设置已更改，请重新打开文件');
+      if (!m.writable) throw new MachineError(403, '远程电脑只读，请先在「设置 › 远程机器」中允许写入');
+      return fn();
+    });
+    this.writes.set(m.host, next);
+    try { return await next; } finally { if (this.writes.get(m.host) === next) this.writes.delete(m.host); }
+  }
+
   /** Runs a file operation (file-ops.js) on a folder of a machine the owner made writable. */
   write(id, rootPath, fn) {
     const m = this.get(id);
     if (!m) throw new MachineError(404, '远程机器不存在');
     if (!this.sshBin) throw new MachineError(501, '没有 ssh，不能写入远程机器');
-    return this.files.write(m, this.scope(m, rootPath), fn);
+    return this.withWrite(m, () => this.files.write(m, this.scope(m, rootPath), fn));
   }
 
   async part(id, rootPath, raw, entry) {

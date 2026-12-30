@@ -66,6 +66,87 @@ const checks = {
     await page.waitForTimeout(400);
     check('and goes on once agreed', (await page.textContent('#fp-body')).includes('other'));
   },
+  async 'one file in two editors'(page, check, context) {
+    const file = path.join(dirs.root, 'pair.md');
+    await fs.writeFile(file, 'one two three');
+    const kept = (p) => p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('aw.edit.')).map((k) => JSON.parse(localStorage[k]).text).sort());
+    const start = async (p) => {
+      await p.evaluate("import('/files.js').then((m) => m.openFiles())");
+      await p.click('.fp-item[data-path="pair.md"]');
+      await p.click('#fp-edit');
+      await p.waitForSelector(EDITOR);
+    };
+    const second = await open(context, other.id);
+    await start(page);
+    await start(second);
+    await page.fill(EDITOR, 'ONE two three');
+    await page.waitForTimeout(700);
+    await page.close({ runBeforeUnload: false });
+    await second.fill(EDITOR, 'one two THREE');
+    await second.waitForTimeout(700);
+    check('each keeps its own copy', (await kept(second)).join('|') === 'ONE two three|one two THREE', await kept(second));
+    await second.click('.fe-bar .btn-primary');
+    await second.waitForTimeout(700);
+    check('saving one leaves the copy of the other', (await kept(second)).join('|') === 'ONE two three' && await fs.readFile(file, 'utf8') === 'one two THREE', await kept(second));
+    if (!await second.isVisible(EDITOR)) await second.click('#fp-edit');
+    else { await second.reload(); await second.waitForSelector('#messages .msg'); await start(second); }
+    await second.waitForSelector(EDITOR);
+    check('which is offered when the file is edited next', await second.inputValue(EDITOR) === 'ONE two three', await second.inputValue(EDITOR));
+    await second.click('.fe-bar .btn-primary');
+    await second.waitForTimeout(600);
+    check('and does not replace what was saved since', await fs.readFile(file, 'utf8') === 'one two THREE');
+    await second.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('aw.edit.')) localStorage.removeItem(k); });
+  },
+  async 'a file changed behind its date'(page, check) {
+    const file = path.join(dirs.root, 'same.md');
+    const date = new Date(Date.now() - 60000);
+    await fs.writeFile(file, 'Title');
+    await fs.utimes(file, date, date);
+    await page.evaluate("import('/files.js').then((m) => m.openFiles())");
+    await page.click('.fp-item[data-path="same.md"]');
+    await page.click('#fp-edit');
+    await page.fill(EDITOR, 'Title, edited');
+    await fs.writeFile(file, 'TITLE');
+    await fs.utimes(file, date, date);
+    await page.click('.fe-bar .btn-primary');
+    await page.waitForTimeout(600);
+    check('same length, same date: still not overwritten', await fs.readFile(file, 'utf8') === 'TITLE' && await page.inputValue(EDITOR) === 'Title, edited');
+  },
+  async 'a text longer than its preview'(page, check) {
+    const file = path.join(dirs.root, 'long.txt');
+    const text = `${'一行文字 with words\n'.repeat(26000)}the end`;
+    await fs.writeFile(file, text);
+    await page.evaluate("import('/files.js').then((m) => m.openFiles())");
+    await page.click('.fp-item[data-path="long.txt"]');
+    await page.click('#fp-edit');
+    await page.waitForSelector(EDITOR);
+    check('is edited in full', await page.inputValue(EDITOR) === text);
+    await page.evaluate((s) => { const t = document.querySelector(s); t.value += ', and more'; t.dispatchEvent(new Event('input')); }, EDITOR);
+    await page.click('.fe-bar .btn-primary');
+    await page.waitForTimeout(1200);
+    check('saved whole', await fs.readFile(file, 'utf8') === `${text}, and more`);
+    if (!await page.isVisible(EDITOR)) await page.click('#fp-edit');
+    await page.waitForSelector(EDITOR);
+    check('and can be edited again', (await page.inputValue(EDITOR)).endsWith('the end, and more'));
+  },
+  async 'a browser store that is full'(page, check) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => {
+      localStorage.setItem('aw.edit.elsewhere', JSON.stringify({ key: 'other', path: 'far.md', text: 'unsaved elsewhere', at: 1 }));
+      for (let size = 1 << 20; size >= 64; size >>= 1) for (let n = 0; ; n += 1) { try { localStorage.setItem(`fill.${size}.${n}`, 'x'.repeat(size)); } catch { break; } }
+    });
+    await edit(page);
+    await page.fill(EDITOR, 'does not fit '.repeat(50));
+    await page.waitForTimeout(700);
+    check('says so', await page.locator('.fe-note[role=alert]').isVisible());
+    check('takes nothing from another file', await page.evaluate(() => JSON.parse(localStorage['aw.edit.elsewhere']).text === 'unsaved elsewhere'));
+    check('and fits a phone', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.E2E_OUT) await page.screenshot({ path: path.join(process.env.E2E_OUT, 'store-full.png') });
+    await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('fill.')) localStorage.removeItem(k); });
+    await page.fill(EDITOR, 'fits again');
+    await page.waitForTimeout(700);
+    check('goes quiet once there is room', !await page.locator('.fe-note[role=alert]').isVisible());
+  },
   async 'a long text in a sheet'(page, check) {
     const go = async () => {
       if (!await page.isVisible('#center-dialog')) await page.evaluate("import('/center.js').then((m) => m.openCenter('todos'))");

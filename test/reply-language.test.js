@@ -287,7 +287,7 @@ test('MEMORY.md closes in the language set, as soon as it is set', async () => {
 
 test('members of a shared project neither see nor change it', async () => {
   const { project } = await c.api('POST', '/api/projects', { name: '视频共创' });
-  const { link } = await c.api('POST', `/api/projects/${project.id}/team/members`, { name: '张凯', role: 'editor' });
+  const { link } = await c.api('POST', `/api/projects/${project.id}/team/members`, { name: '小王', role: 'editor' });
   const joined = await request(ctx.port, 'POST', '/api/team/join', { body: { link } });
   const cookie = joined.headers['set-cookie'][0].split(';')[0];
   const { key } = (await request(ctx.port, 'POST', `/api/team/projects/${project.id}/key`, { cookie, body: {} })).json;

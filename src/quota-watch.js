@@ -78,7 +78,7 @@ export class QuotaWatch {
     const brand = String(src.name).split(/[\s·]/)[0];
     const label = limitLabel(limit);
     this.notifications?.dispatch({
-      kind: 'quota_warning', severity: level >= 95 ? 'high' : 'normal',
+      kind: 'quota_warning', severity: level >= 95 ? 'high' : 'normal', until: limit.resetsAt || null,
       title: `${src.name} ${brand && label.startsWith(`${brand} `) ? label.slice(brand.length + 1) : label}已用 ${Math.round(percent)}%`,
       body: `${limit.resetsAt ? `${when(limit.resetsAt)} 重置。` : ''}可在「额度与用量」查看。`,
       open: usagePlace(src.id),

@@ -171,3 +171,28 @@ test('text formats: what is read is what is written, line by line', () => {
   const after = applyEdit(before, `${lines.filter((_, i) => i % 50).join('\n')}\n`).toString();
   assert.equal(after, lines.map((l, i) => l + (i % 2 ? '\r\n' : '\n')).filter((_, i) => i % 50).join(''));
 });
+
+test('preserved timestamp and length do not make different bytes the same revision', async () => {
+  const { utimes } = await import('node:fs/promises');
+  const path = 'outline.md', file = join(work, path);
+  const date = new Date();
+  await writeFile(file, 'Title\n');
+  await utimes(file, date, date);
+  const f = await open(path);
+  await writeFile(file, 'TITLE\n');
+  await utimes(file, date, date);
+  const res = await put({ path, content: 'Title edited\n', expectedMtimeMs: f.mtimeMs, expectedSize: f.size, expectedRevision: f.revision });
+  console.log('Local status', res.status, 'external change preserved', String(await bytes(path)) === 'TITLE\n');
+  assert.equal(res.status, 409);
+  assert.equal(String(await bytes(path)), 'TITLE\n');
+});
+
+test('a saved text larger than the preview can be edited again in full', async () => {
+  const path = 'large.txt';
+  const content = 'a'.repeat(512 * 1024) + 'end';
+  assert.equal((await put({ path, content, createOnly: true })).status, 200);
+  assert.equal((await open(path)).truncated, true);
+  const full = (await call('GET', '/api/projects/' + key + '/file?path=' + path + '&edit=1')).json.file;
+  assert.equal(full.truncated, false);
+  assert.equal(full.text, content);
+});

@@ -1,6 +1,7 @@
 import { installCodeCopyHandler, renderMarkdown, renderMarkdownTail } from './markdown.js';
 import { hydrateIcons, icon } from './icons.js';
 import { showWaiting } from './waiting.js';
+import { createBanner } from './banner.js';
 import { compactAdvice, recordBoundary } from './compact-advice.js';
 import {
   browserSnapshot, close as closeBrowser, helpKindLabel, open as openBrowser, startBrowserEvents, stopBrowserEvents,
@@ -16,7 +17,7 @@ import {
   currentProject, findConv, findProject, initSidebar, onSidebarTasks, refreshList, renderList, saveOpenProjects, setChatPinned,
 } from './sidebar.js';
 import { isFoldedRun } from './sidebar-scheduled.js';
-import { isDataImage, mdImage, projectSource, remoteImageUrl } from './reader.js';
+import { isDataImage, mdImage, projectSource, remoteSource, remoteImageUrl } from './reader.js';
 import { initTeam, onTeamEvent, openTeam } from './team-panel.js';
 import { openVisitInvites } from './visit-invites.js';
 import { highlight } from './highlight.js';
@@ -189,12 +190,7 @@ function setError(node, message) {
   node.hidden = !message;
 }
 
-function showBanner(text, tone = 'warn') {
-  ui.banner.textContent = text;
-  ui.banner.dataset.tone = tone;
-  ui.banner.hidden = false;
-}
-function hideBanner() { ui.banner.hidden = true; }
+const { show: showBanner, hide: hideBanner, says: bannerSays } = createBanner(ui.banner);
 
 /* ================= connection ================= */
 
@@ -205,7 +201,7 @@ function startLive() {
     check: async () => { if (!(await api('/api/session', { timeoutMs: 8000 })).authenticated && authed) showLogin(); },
     onChange(lost) {
       if (lost && !ui.app.hidden) showBanner(offlineText() || LOST_TEXT);
-      else if (!lost && ui.banner.textContent === LOST_TEXT) hideBanner();
+      else if (!lost && bannerSays(LOST_TEXT)) hideBanner();
     },
   });
 }
@@ -380,7 +376,11 @@ async function createProject() {
     saveOpenProjects();
     if (stillOpen) {
       if (onCreated) onCreated(project);
-      else newChat(project.id);
+      else {
+        // First paint must resolve the project even when its list refresh is still pending.
+        if (!findProject(project.id)) state.projects = [...state.projects, project];
+        newChat(project.id);
+      }
     }
     await refreshList();
     toast(`已创建项目“${project.name}”`);
@@ -403,6 +403,7 @@ function convMenu(anchor, id) {
     { icon: 'file', label: '导出 Markdown', run: () => exportMarkdown(id) },
     { icon: 'pin', label: c?.pinned ? '取消置顶' : '置顶', run: () => setChatPinned(id, !c?.pinned) },
     { icon: 'folder', label: '移入 / 移出项目…', run: () => chatActions.moveConversationProject(anchor, id, c?.projectId || null) },
+    ...chatActions.memberItems(c),
     { icon: 'archive', label: c?.archived ? '取消归档' : '归档', run: () => chatActions.archiveConversation(id, !c?.archived) },
     { icon: 'pencil', label: '重命名', run: () => renameConversation(id, c?.title || '') },
     { icon: 'trash', label: '删除', danger: true, run: () => removeConversation(id, c?.title || '新对话') },
@@ -1311,6 +1312,8 @@ function assistantChildren(msg) {
     }
   });
   flushTools(live);
+  // Asked for inside a script (neo.requestHelp in `run`): no tool call of its own to show it at.
+  if (live && browserSnapshot().help?.convId === state.conv?.id && !msg.parts.some((p) => isHelpTool(p.name))) list.push(handoffCard({ id: `${msg.id}-help` }, msg));
   if (msg.deferredText) {
     const more = el('button', 'link-btn', '展开完整回复');
     more.type = 'button';
@@ -1638,18 +1641,22 @@ async function send(extra = {}) {
   const draft = !state.conv;
   const fromKey = composerKey();
   if (draft) {
+    if (!fromComposer) saveComposer();
     state.conv = {
       id: null, title: '', messages: [], leafId: null, settings: null, projectId: state.draftProject, btw: [], pending: true,
     };
   }
   const conv = state.conv;
   const keep = fromComposer ? { draft: keptDraft(conv, saved) } : {};
-  if (draft && fromComposer) {
+  if (draft) {
     // Typing can continue before the server has assigned a conversation id.
-    conv.pendingKey = keep.draft.pendingKey = 'pending:' + localId();
-    adoptSide(fromKey, conv.pendingKey);
-    adoptChat(fromKey, conv.pendingKey);
-    adoptVoice(fromKey, conv.pendingKey);
+    conv.pendingKey = 'pending:' + localId();
+    if (fromComposer) {
+      keep.draft.pendingKey = conv.pendingKey;
+      adoptSide(fromKey, conv.pendingKey);
+      adoptChat(fromKey, conv.pendingKey);
+      adoptVoice(fromKey, conv.pendingKey);
+    } else loadComposer(); // empty: the draft under fromKey was not what is being sent
   }
   const path = visiblePath();
   const parentId = path.length ? path[path.length - 1].id : null;
@@ -1694,7 +1701,7 @@ async function send(extra = {}) {
     conv.messages = conv.messages.filter((m) => m !== temp);
     conv.leafId = prevLeaf;
     const reopened = state.conv !== conv && fromKey === composerKey();
-    if (reopened) saveComposer();
+    if (reopened || (draft && !fromComposer && state.conv === conv)) saveComposer();
     if (conv.pendingKey) {
       moveComposer(conv.pendingKey, fromKey);
       delete conv.pendingKey;
@@ -1704,10 +1711,11 @@ async function send(extra = {}) {
         stashDraft(conv, saved.text, saved.attachments);
         if (reopened) loadComposer();
         toast(`发送失败：${err.message}。内容已放回原对话的输入框`);
-      }
+      } else if (reopened) loadComposer();
       return;
     }
     if (draft) state.conv = null;
+    if (draft && !fromComposer) loadComposer();
     const restored = fromComposer ? restoreComposer(saved.text, saved.attachments) : false;
     render();
     if (err.status === 409 && err.data?.remoteOffline && restored) retryOffline = err.message;
@@ -1816,26 +1824,27 @@ function bringBtw(b) {
   appendToComposer(`（以下是刚才的一条旁路问答，供参考）\n${quoteLines(`问：${b.question}`)}\n>\n${quoteLines(`答：${b.answer}`)}`);
 }
 
-async function submitEdit(msg, value) {
+async function submitEdit(msg, value, onDelivered) {
   const text = value.trim();
   const attachments = (msg.attachments || []).map((a) => a.id);
   if (!text && !attachments.length) return;
   if (isLive() || state.sending) return;
-  const sent = wantsTranslation(text) ? await translated(text, { kind: 'edit', parentId: msg.parentId, live: false, attachments }) : undefined;
+  const sent = wantsTranslation(text) ? await translated(text, { kind: 'edit', onDelivered, parentId: msg.parentId, live: false, attachments }) : undefined;
   if (sent === null) return;
   await startTurn(`/api/conversations/${state.conv.id}/messages`, {
     text: sent ? sent.text : text, translation: sent?.translation || undefined, parentId: msg.parentId, attachments, ...selBody(),
-  }, () => { state.editing = null; });
+  }, () => { if (state.editing === msg.id) state.editing = null; }, onDelivered);
 }
 
 /** Starts a reply outside the composer: once however often it is tapped, and only in its own chat. */
-async function startTurn(path, body, before) {
+async function startTurn(path, body, before, onDelivered) {
   const conv = state.conv;
   if (isLive() || state.sending) return;
   state.sending = true;
   updateChrome();
   try {
     const res = await deliver(path, body);
+    onDelivered?.();
     if (state.conv !== conv) { refreshList(); return; } // it runs there; that chat loads it when opened
     before?.();
     conv.messages.push(...[res.userMessage, res.assistantMessage].filter(Boolean));
@@ -1979,12 +1988,13 @@ const doLogout = async () => {
   try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* already logged out */ }
   showLogin();
 };
-const askAiPrompt = (text) => {
-  if (state.conv?.id || isLive()) newChat(null);
-  state.askMode = 'add';
-  setComposer(text);
-  send();
-};
+/** What a button sends gets a chat of its own; the draft of a new chat stays where it is, files and all. */
+function sendApart(text, projectId = null) {
+  if (state.sending) { toast('上一条还在发送，请稍后再点一次'); return; }
+  newChat(projectId);
+  send({ overrideText: text });
+}
+const askAiPrompt = (text) => sendApart(text, state.conv ? null : state.draftProject);
 const settingsHooks = {
   confirmAction: confirmDialog,
   currentProject, currentRuntime: () => runtimeInfo(currentRuntime()), projects: () => state.projects,
@@ -2010,7 +2020,7 @@ initSettings(settingsHooks);
 initChatLinks({ api });
 const watchFiles = createFileWatch({ state, api, render });
 const fillUser = createUserMessage({
-  state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render,
+  state, coarse, attachmentView, textOf, sentText, isLive, canBranchFrom, branchNav, submitEdit, render, toast,
 });
 initTranslate({
   api, deliver, toast, ui, input: ui.input,
@@ -2044,21 +2054,19 @@ initCenter({
   prefs: () => state.prefs || {},
   openConversation: (cid) => openConversation(cid),
   runTodoWithAi: (todo) => {
-    newChat(todo.projectId || null);
-    state.askMode = 'add';
-    setComposer(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`);
-    send();
+    sendApart(`请帮我完成这条待办（id: ${todo.id}）：\n${todo.text}${todo.note ? `\n补充说明：${todo.note}` : ''}`, todo.projectId || null);
   },
   currentProject, projects: () => state.projects,
 });
-initProjectSettings({ api, toast, refreshList, findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
+initProjectSettings({ api, toast, refreshList, openTeam, findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
   openConversation: (id) => { if (narrow.matches) setDrawer(false); return openConversation(id); } });
 initGitPanel({
   api, toast, confirm: confirmDialog, currentConvId: () => state.conv?.id || null,
   currentProjectKey: () => currentProject()?.id || 'default',
   findProject: (pid) => state.projects.find((p) => p.id === pid) || null,
 });
-initTeam({ api, toast, confirm: confirmDialog, findProject, refreshList, openFile: (id, path) => openSource(projectSource(id, path)) });
+initTeam({ api, toast, confirm: confirmDialog, findProject, refreshList, openConversation,
+  openFile: (id, path, at = findProject(id)?.remote) => openSource(at ? remoteSource(at.machineId, at.path, path, at.machine) : projectSource(id, path)) });
 initMemory({ api, toast, confirm: confirmDialog, askAi: askAiPrompt, refreshCenter });
 initResizers();
 initFiles({
@@ -2203,7 +2211,7 @@ initHandoffDoc({
   api, toast, isAuthed: () => authed, currentProject, openPath, openSettings, isLive, isSending: () => state.sending,
   currentConv: () => (state.conv?.id ? { id: state.conv.id, title: state.conv.title || '', hasMessages: hasMessages() && can('session') } : null),
   sendInCurrent: (prompt) => send({ overrideText: prompt }),
-  startWithHandoff: (_relPath, prompt) => { newChat(currentProject()?.id || null); setComposer(prompt); ui.input.focus(); },
+  startWithHandoff: (_relPath, prompt) => { newChat(currentProject()?.id || null); setComposer(joinTexts(prompt, ui.input.value)); ui.input.focus(); },
 });
 ui.fileInput.addEventListener('change', () => {
   addFiles([...ui.fileInput.files]);

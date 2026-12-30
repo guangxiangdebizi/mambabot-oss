@@ -43,7 +43,7 @@ function addWorkspace(h) {
   input.required = true;
   input.autocomplete = 'off';
   label.append(input);
-  const intro = el('p', 'jt-hint', '加入另一台 MambaBot 的工作空间。文件、任务和讨论保留在邀请方。');
+  const intro = el('p', 'jt-hint', '加入另一台 MambaBot 的工作空间。文件、任务、讨论和共享对话保留在邀请方。');
   const error = el('p', 'form-error');
   error.hidden = true;
   error.setAttribute('role', 'alert');
@@ -145,15 +145,15 @@ async function inviteVisitor(h) {
     dlg.close();
     openVisitInvites(h);
   }, 'users'));
-  const projects = h.state.projects.filter((p) => !p.remote && !p.archived);
+  const projects = h.state.projects.filter((p) => !p.archived);
   body.append(el('p', 'jt-hint', '选一个工作空间邀请访客。默认只读，可设置读写、空间管理员和访问期限。'));
   for (const p of projects) {
-    const item = button(p.name, 'jt-chat-pick', () => { dlg.close(); h.openTeam(p.id); }, 'folder');
+    const item = button(p.remote ? p.name + ' · 远程' : p.name, 'jt-chat-pick', () => { dlg.close(); h.openTeam(p.id); }, 'folder');
     if (p.members) item.append(el('small', 'jt-hint', p.members + ' 位成员'));
     body.append(item);
   }
   if (!projects.length) body.append(button('新建本机项目', 'btn btn-ghost', () => { dlg.close(); h.newProject(); }, 'folder-plus'));
-  body.append(el('p', 'jt-hint', '仅能共享服务器上的项目，远程电脑上的目录不开放。'));
+  body.append(el('p', 'jt-hint', '远程项目需要电脑在线并授权项目目录，只共享选定项目。'));
   const details = el('details', 'jt-admins');
   details.append(el('summary', '', '实例管理员（Root）'));
   const panel = el('div');
@@ -205,5 +205,7 @@ export function appendWorkspaces(box, h) {
     invite.setAttribute('aria-label', '邀请访客与管理访问');
     bar.append(invite);
   } else bar.append(el('span', 'jt-hint', '实例管理员'));
-  box.append(bar);
+  const head = box.querySelector('.proj-head');
+  if (head) head.insertBefore(bar, head.querySelector('.proj-add'));
+  else box.append(bar);
 }

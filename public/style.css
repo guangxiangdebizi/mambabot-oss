@@ -185,8 +185,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .dot.warn { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
 
-.banner { margin: 0 auto; max-width: var(--col); width: calc(100% - 32px); padding: 8px 14px; font-size: 14px; background: var(--warn-soft); color: var(--warn); border-radius: 10px; }
+.banner { display: flex; align-items: flex-start; gap: 4px; margin: 0 auto; max-width: var(--col); width: calc(100% - 32px); padding: 0 0 0 14px; font-size: 14px; background: var(--warn-soft); color: var(--warn); border-radius: 10px; }
 .banner[data-tone="error"] { background: var(--danger-soft); color: var(--danger); }
+.banner-close { flex: none; color: inherit; }
+.banner-text { flex: 1; min-width: 0; max-height: 40vh; overflow-y: auto; padding: 8px 0; overflow-wrap: anywhere; }
 
 .scroller { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 24px; }
 .messages { max-width: var(--col); margin: 0 auto; padding: 16px 24px 32px; }

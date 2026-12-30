@@ -66,11 +66,22 @@ const HANDOFF = [
 const CLAUDE_HANDOFF = [
   '写 Bash 命令时避开 Claude Code 在任何权限模式下（包括完全放行）都要人工确认的写法：不要把 cd 和写文件、重定向、rm 放进同一条命令（直接用绝对路径，或 git -C、make -C、--prefix 之类的参数）；rm 的目标写成不带通配符的绝对路径（要清空目录就 rm -rf 绝对路径后再 mkdir，或用 find 绝对路径 -delete）；不要用进程替换 <(...) 或 >(...)（改用临时文件、管道或 heredoc）；写入目标路径里不要用 $变量、~user、反引号或引号拼接。能拆成几条简单命令就拆开。',
 ];
-const browserHandoff = (language) => [
+// How the agent asks for the owner, as the running version of the browser offers it (browser-help.js).
+const ASK_OWNER = {
+  tool: { ask: (args) => `调用 request_human_help（${args}），然后反复调用 await_human_help 直到状态为 resolved`, look: 'snapshot 或 read' },
+  script: {
+    ask: (args) => `用 run 执行 return await neo.requestHelp({ page, reason, kind })（${args}），返回 waiting 就再用 run 只执行 return await neo.awaitHelp()，反复等到 status 为 resolved`,
+    look: 'run 里的 page.ariaSnapshot()',
+  },
+  off: { ask: () => '调用 assistant-tasks 的 request_takeover（host 填 null，url_contains 填页面网址的一段），然后反复调用 await_takeover 直到不再是 waiting', look: '页面快照' },
+};
+const askOwner = (way, args) => (ASK_OWNER[way] ? ASK_OWNER[way].ask(args)
+  : `工具列表里有 request_human_help 就${ASK_OWNER.tool.ask(args)}；只有 run 时，${ASK_OWNER.script.ask('参数写法相同')}`);
+const browserHandoff = (language, way) => [
   '浏览器：browseros-neo 工具连接的是这台服务器上的一个真实浏览器，所有者可以在网页右侧实时看到它。',
-  `遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：调用 request_human_help（kind 选 login/captcha/approval/other，reason 用${languageWord(language)}简述需要所有者做什么），然后反复调用 await_human_help 直到状态为 resolved，期间不要操作页面。`,
-  '所有者交还控制后，先用 snapshot 或 read 核实页面上确实已登录或已完成，再继续任务；没有核实之前不要声称登录成功。',
-  '其他电脑上的浏览器（Waymark、Chrome、Edge 等开着调试端口的）遇到这类步骤时，调用 assistant-tasks 的 request_takeover（url_contains 填页面网址的一段），所有者的手机会立即弹出实时画面由本人操作；然后反复调用 await_takeover 直到不再是 waiting。不要把验证码截图发到对话里让所有者报编号，也不要自己识别或点击验证码。',
+  `遇到登录、扫码、验证码、短信/邮件验证码或需要本人确认的步骤时，不要尝试绕过或自动化，也不要索要密码：${askOwner(way, `kind 选 login/captcha/approval/other，reason 用${languageWord(language)}简述需要所有者做什么`)}，期间不要操作页面。`,
+  `所有者交还控制后，先用 ${ASK_OWNER[way]?.look || '页面快照'} 核实页面上确实已登录或已完成，再继续任务；没有核实之前不要声称登录成功。`,
+  '其他电脑上的浏览器（Waymark、Chrome、Edge 等开着调试端口的）遇到这类步骤时，调用 assistant-tasks 的 request_takeover（url_contains 填页面网址的一段，端口会自动查找），所有者的手机会立即弹出实时画面由本人操作；然后反复调用 await_takeover 直到不再是 waiting。所有者说画面打不开时，带 restart: true 再调用一次 request_takeover。不要把验证码截图发到对话里让所有者报编号，也不要自己识别或点击验证码。',
 ];
 const TOOLS_HANDOFF = [
   '图文并茂：网页会把回复里的 Markdown 图片直接显示出来。讲解时需要配图（截图、图表、示意图、网上的图片），就在正文相应位置写 ![简短说明](地址)，可以和文字穿插、一条回复放多张。地址可以是本机文件的绝对路径、相对当前工作目录的路径，或 https 图片链接（服务器代为加载，所有者在国内也能看到）。本机图片在回复结束时自动保存一份，之后文件被删也不影响显示。不要为了显示图片再额外调用工具。',
@@ -147,7 +158,7 @@ export function setAlias(aliases, id, raw) {
 }
 
 /** `language`: prefs.replyLanguage (reply-language.js). */
-export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, systemKernel = '', handoffExtra = '', language = undefined }) {
+export function buildHandoff({ mode, cwd, project = null, provider = 'claude', remote = null, browserEnabled = false, browserHelp = null, systemKernel = '', handoffExtra = '', language = undefined }) {
   const kernelPart = systemKernel ? [systemKernel] : [];
   if (remote) {
     const head = [...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []), ...remoteNote(remote, project, language), ...kernelPart].join('\n');
@@ -163,7 +174,7 @@ export function buildHandoff({ mode, cwd, project = null, provider = 'claude', r
     ...HANDOFF, ...(provider === 'claude' ? CLAUDE_HANDOFF : []),
     projectNote(project, cwd),
     ...kernelPart,
-    ...(browserEnabled ? browserHandoff(language) : []), ...TOOLS_HANDOFF, closing(language),
+    ...(browserEnabled ? browserHandoff(language, browserHelp) : []), ...TOOLS_HANDOFF, closing(language),
     ...(handoffExtra ? [handoffExtra] : []), MODE_NOTE[mode],
   ].join('\n');
 }

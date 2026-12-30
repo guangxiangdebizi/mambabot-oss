@@ -196,7 +196,7 @@ const sourceAt = ({ key, remote }, path) => (remote ? remoteSource(remote.machin
 
 function editFile({ key, remote, path }, file) {
   const whole = typeof file?.text === 'string' && !file.truncated;
-  return openFileEditor({ key, remote, path, text: whole ? file.text : null, mtimeMs: file?.mtimeMs ?? null, size: file?.size ?? null, format: file?.format });
+  return openFileEditor({ key, remote, path, text: whole ? file.text : null, revision: file?.revision, mtimeMs: file?.mtimeMs ?? null, size: file?.size ?? null, format: file?.format });
 }
 
 /** An edit the last page did not get to save: this tab goes on with its own, an older one is offered. */
@@ -407,7 +407,7 @@ function renderView() {
   ui.source.hidden = !hasSourceToggle(v.file);
   ui.source.textContent = v.showSource ? '预览' : '源码';
   const canEdit = (v.src.type === 'project' || (v.src.type === 'remote' && remoteWritable(v.src)))
-    && v.file && !v.file.truncated && typeof v.file.text === 'string';
+    && v.file && (!v.file.truncated || v.file.canLoadForEdit) && typeof v.file.text === 'string';
   if (ui.edit) ui.edit.hidden = !canEdit;
   if (ui.quote) ui.quote.hidden = !v.file;
   ui.body.replaceChildren();
@@ -529,12 +529,31 @@ export function initFiles(h) {
     const all = [...ui.body.querySelectorAll('a[data-view]')];
     hooks.openViewer?.(link.href, link.dataset.view, all.map((a) => ({ src: a.href, name: a.dataset.view })), all.indexOf(link));
   });
-  ui.edit?.addEventListener('click', () => {
+  ui.edit?.addEventListener('click', async () => {
     const v = st.view;
     // A full reload is about to replace this text (it was just saved, say); a quiet refresh is not.
     if (!v || (v.loading && !v.quiet) || !['project', 'remote'].includes(v.src.type) || typeof v.file?.text !== 'string') return;
     const remote = v.src.type === 'remote' ? { machineId: v.src.machineId, root: v.src.root, label: v.src.label } : null;
-    editFile({ key: v.src.key, remote, path: v.src.path }, v.file);
+    let file = v.file;
+    if (file.truncated) {
+      if (!file.canLoadForEdit || v.fetchingEdit) return;
+      v.fetchingEdit = true;
+      hooks.toast('正在载入全文…');
+      try {
+        ({ file } = await hooks.api(v.src.preview({ edit: 1 })));
+      } catch (err) {
+        if (st.view === v && err.status !== 401) hooks.toast(err.message);
+        return;
+      } finally {
+        v.fetchingEdit = false;
+      }
+      if (v.src.id !== st.view?.src.id || isEditingFile()) return;
+      if (file.truncated || typeof file.text !== 'string') {
+        hooks.toast('未能载入完整文本，请下载后编辑。');
+        return;
+      }
+    }
+    editFile({ key: v.src.key, remote, path: v.src.path }, file);
   });
   ui.quote?.addEventListener('click', () => {
     const v = st.view;

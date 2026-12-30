@@ -3,8 +3,13 @@
 // every way to read an `@` reference counts, whether or not the file exists yet.
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
-import { within } from './hostfiles.js';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+
+// Also used by the project-scoped helper on the owner's computer.
+const within = (path, root) => {
+  const rel = relative(root, path);
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+};
 
 export const STEERING = /^(claude(\.local)?|agents(\.override)?|gemini)\.md$/i;
 const AI_DIRS = new Set(['.claude', '.codex', '.gemini', '.agents', '.cursor', '.github']);

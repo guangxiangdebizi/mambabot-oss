@@ -102,6 +102,7 @@ export function activityList(items) {
 
 /**
  * hooks: me() → { id, owner, canEdit }, add(values), step(id, body), openFile(path), toast(text),
+ * members() → who an Issue can be given to, openMessage(source) → the chat an Issue came from,
  * recent() → paths this member uploaded lately (offered when handing in).
  */
 export function createTaskBoard(hooks) {
@@ -123,6 +124,21 @@ export function createTaskBoard(hooks) {
     ],
     ok: t ? '保存' : '新建',
     send: (v) => (t ? hooks.step(t.id, { action: 'edit', ...v }) : hooks.add(v)),
+  });
+  /** `source`: the message or file it is about, which the Issue then leads back to. */
+  const issueForm = (t, source = null) => askForm({
+    title: t ? '修改 Issue' : '提 Issue',
+    text: t ? '' : source?.kind === 'file' ? `会附上文件「${source.path}」，点一下就能打开。` : source ? '会附上这条消息，点一下就能回到原处；看不到这个对话的成员打不开它。' : '',
+    fields: [
+      { name: 'title', label: '标题', value: t?.title, max: 120, required: true, placeholder: '一句话说清哪里有问题' },
+      { name: 'note', label: '说明', value: t?.note, rows: 5, placeholder: '看到什么、本来应该怎样、在哪一步出现' },
+    ],
+    ok: t ? '保存' : '提交',
+    send: async (v) => {
+      if (t) { await hooks.step(t.id, { action: 'edit', ...v }); return; }
+      await hooks.add({ ...v, issue: true, source });
+      hooks.toast('已提交，在「任务」里跟进');
+    },
   });
   const submitForm = (t) => askForm({
     title: '交付任务',
@@ -151,16 +167,24 @@ export function createTaskBoard(hooks) {
   function moreActions(t, me) {
     if (!me.canEdit) return [];
     const out = [];
+    const mine = me.owner || t.by === me.id || t.assignee === me.id;
     const link = (label, fn, cls = '') => out.push(button(label, `link-btn${cls}`, fn));
+    if (t.issue) {
+      link('评论', () => askForm({
+        title: '评论 Issue', fields: [{ name: 'text', label: '评论', required: true, rows: 4 }],
+        send: v => hooks.step(t.id, { action: 'comment', ...v }),
+      }));
+      if (t.status !== 'done' && mine) link('关闭 Issue', run(t.id, { action: 'close' }, '已关闭'));
+    }
     if (t.status === 'review' && me.owner) link('退回修改', () => returnForm(t));
     if (t.status === 'review' && t.assignee === me.id) link('重新交付', () => submitForm(t));
     if (t.status === 'open' && me.owner) link('我来做', run(t.id, { action: 'claim' }));
     if (['doing', 'review'].includes(t.status) && (t.assignee === me.id || me.owner)) link('放回待认领', run(t.id, { action: 'release' }));
-    if (t.status === 'done' && me.owner) link('重新打开', run(t.id, { action: 'reopen' }));
-    if (me.owner && ['open', 'doing'].includes(t.status)) link('标为完成', run(t.id, { action: 'accept' }, '已完成'));
-    if ((me.owner || t.by === me.id) && t.status !== 'done') link('修改', () => taskForm(t));
+    if (t.status === 'done' && (me.owner || (t.issue && mine))) link('重新打开', run(t.id, { action: 'reopen' }));
+    if (!t.issue && me.owner && ['open', 'doing'].includes(t.status)) link('标为完成', run(t.id, { action: 'accept' }, '已完成'));
+    if ((me.owner || t.by === me.id) && t.status !== 'done') link('修改', () => (t.issue ? issueForm(t) : taskForm(t)));
     if (me.owner || t.by === me.id) {
-      link('删除', () => askForm({ title: '删除任务？', text: `「${t.title}」删除后无法恢复。`, ok: '删除', send: () => hooks.step(t.id, { action: 'remove' }) }), ' danger-text');
+      link('删除', () => askForm({ title: t.issue ? '删除 Issue？' : '删除任务？', text: `「${t.title}」删除后无法恢复。`, ok: '删除', send: () => hooks.step(t.id, { action: 'remove' }) }), ' danger-text');
     }
     return out;
   }
@@ -175,7 +199,7 @@ export function createTaskBoard(hooks) {
     main.setAttribute('aria-expanded', String(isOpen));
     const sub = [t.assignee === me.id ? '我' : t.assigneeName || `${t.byName}新建`, ago(t.updatedAt)];
     if (t.status === 'doing' && t.feedback) sub.unshift('被退回');
-    main.append(el('span', 'jt-task-title', t.title), el('span', 'jt-task-sub', sub.filter(Boolean).join(' · ')));
+    main.append(el('span', 'jt-task-title', (t.issue ? 'Issue · ' : '') + t.title), el('span', 'jt-task-sub', sub.filter(Boolean).join(' · ')));
     main.addEventListener('click', () => { if (!opened.delete(t.id)) opened.add(t.id); redraw(t.id); });
     row.append(main);
     const act = mainAction(t, me);
@@ -185,6 +209,25 @@ export function createTaskBoard(hooks) {
     const more = el('div', 'jt-task-more');
     const part = (label, body) => { if (body) more.append(el('h4', '', label), el('p', 'jt-text', body)); };
     part('说明', t.note);
+    if (t.issue) {
+      const ref = t.source;
+      if (ref?.kind === 'file') more.append(button(ref.path, 'jt-chat-pick', () => hooks.openFile(ref.path), 'file'));
+      if (ref?.kind === 'live') more.append(button('查看原消息', 'jt-chat-pick', () => hooks.openMessage(ref), 'share'));
+      if (ref?.kind === 'withdrawn') more.append(el('p', 'jt-hint', '来自一个没有对你开放的对话'));
+      if (me.canEdit && ['open', 'doing'].includes(t.status)) {
+        const assign = el('select');
+        assign.setAttribute('aria-label', '指派 Issue');
+        assign.append(new Option('指派给…', ''), new Option('项目所有者', 'owner'));
+        for (const m of hooks.members()) if (m.role !== 'viewer' && !(m.accessUntil && m.accessUntil <= Date.now())) assign.append(new Option(m.name, m.id));
+        assign.value = t.assignee || '';
+        assign.onchange = () => { if (assign.value) run(t.id, { action: 'assign', assignee: assign.value })(); };
+        more.append(assign);
+      }
+      for (const comment of t.comments) {
+        part(comment.who + ' · ' + ago(comment.at), comment.text);
+        if (comment.file) more.append(button(comment.file, 'jt-chat-pick', () => hooks.openFile(comment.file), 'file'));
+      }
+    }
     part('修改意见', t.feedback);
     part('交付说明', t.result);
     if (t.files.length) {
@@ -200,11 +243,17 @@ export function createTaskBoard(hooks) {
   }
 
   return {
+    issue: (source) => issueForm(null, source),
     onRedraw(fn) { redraw = fn; },
     render(tasks) {
       const me = hooks.me();
       const box = el('div', 'jt-board');
-      if (me.canEdit) box.append(button('新建任务', 'btn btn-ghost btn-sm jt-add', () => taskForm(null), 'plus'));
+      if (me.canEdit) {
+        const actions = el('div', 'jt-talk-actions');
+        actions.append(button('新建任务', 'btn btn-ghost btn-sm jt-add', () => taskForm(null), 'plus'),
+          button('提 Issue', 'btn btn-ghost btn-sm', () => issueForm(null), 'plus'));
+        box.append(actions);
+      }
       if (!tasks.length) box.append(el('p', 'jt-empty', me.canEdit ? '还没有任务。把要做的事拆成几条，大家各自认领。' : '还没有任务'));
       for (const [status, label] of SECTIONS) {
         const list = tasks.filter((t) => t.status === status);

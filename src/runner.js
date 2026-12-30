@@ -179,7 +179,7 @@ export class RunManager {
     const extra = [remote ? '' : this.handoffExtra, mem].filter(Boolean).join('\n\n');
     return buildHandoff({
       mode, cwd, project, provider, remote,
-      browserEnabled: this.cfg.browserEnabled, systemKernel: kernel, handoffExtra: extra, language: this.replyLanguage(),
+      browserEnabled: this.cfg.browserEnabled, browserHelp: this.browserHelp?.(), systemKernel: kernel, handoffExtra: extra, language: this.replyLanguage(),
     });
   }
 

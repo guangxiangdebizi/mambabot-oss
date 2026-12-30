@@ -421,7 +421,15 @@ export function initCenter(hooks) {
     api: h.api, confirm: h.confirm, flash, changed: refreshCenter, setCount,
     pushDetail, popDetail,
     openConversation: (cid) => { dlg.close(); h.openConversation?.(cid); },
-    runTodoWithAi: (todo) => { dlg.close(); h.runTodoWithAi?.(todo); },
+    runTodoWithAi: (todo) => {
+      const project = todo.projectId && h.projects().find(p => p.id === todo.projectId);
+      if (todo.projectId && (!project || project.archived)) {
+        flash(project ? '项目已归档，未执行。请先恢复项目。' : '未找到关联项目，未执行。请先核对项目。');
+        return;
+      }
+      dlg.close();
+      h.runTodoWithAi?.(todo);
+    },
     todoToTask: (todo) => go(MODULES.find((m) => m.id === 'tasks'), { todo, projectId: todo.projectId || null }),
     projects: h.projects,
     openScheduled: (t) => go(MODULES.find((m) => m.id === 'tasks'), { taskId: t.id, projectId: t.projectId }),

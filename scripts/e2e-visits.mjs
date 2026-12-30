@@ -46,18 +46,20 @@ async function run(width, height, touch) {
     assert.deepEqual(bad, [], label + ':' + bad.join(', '));
   };
   try {
-    for (let i = 0; i < 32; i++) {
+    let leftOut = '';
+    for (let i = 0; i < 33; i++) {
       const c = await ctx.app.store.create();
-      c.title = i === 12 ? '跨团队的每周计划与工作进度总结' : '日常讨论 ' + (i + 1);
+      c.title = { 12: '跨团队的每周计划与工作进度总结', 20: '登录问题：DemoPass2026 不对', 32: '不给别人看的对话' }[i] || '日常讨论 ' + (i + 1);
+      if (i === 32) leftOut = c.id;
       c.leafId = randomUUID();
       c.archived = i === 12;
-      c.messages.push({ id: c.leafId, parentId: null, role: 'user', parts: [{ type: 'text', text: '本周的进度如何？' }] });
+      c.messages.push({ id: c.leafId, parentId: null, role: 'user', parts: [{ type: 'text', text: i === 21 ? '密码用 `DemoPass2026`，大小写都有' : i === 20 ? '试了 DemoPass2026\n\n忘记密码怎么办？' : '本周的进度如何？' }] });
       c.messages.push({ id: randomUUID(), parentId: c.leafId, role: 'assistant', status: 'done', parts: [{ type: 'text', text: '进度已更新。\n\n下一步：核对最新的需求。' }] });
       c.leafId = c.messages[1].id;
       await ctx.app.store.saveNow(c);
     }
     const visits = new VisitStore(dirs);
-    await visits.issue(randomUUID(), ['访客 1', '访客 2'], 86400000);
+    await visits.issue(randomUUID(), ['访客 1', '访客 2'], 86400000, { withFindings: true, exclude: [leftOut] });
     const owner = await open();
     await owner.goto(ctx.origin + '/?visits=1');
     await owner.fill('#password', ctx.password);
@@ -94,6 +96,19 @@ async function run(width, height, touch) {
       assert.equal(await page.locator('textarea').count(), 0);
     }
     await shot(A, 'read');
+    // B: a password from one conversation is hidden in the title and the text of another; one was left out.
+    await press(B.getByText('返回', { exact: true }));
+    await B.locator('.visit-search').fill('不给别人看');
+    assert.equal(await B.locator('.visit-item').count(), 0);
+    await B.locator('.visit-search').fill('DemoPass');
+    assert.equal(await B.locator('.visit-item').count(), 0);
+    await B.locator('.visit-search').fill('登录问题');
+    await shot(B, 'hidden-title');
+    await press(B.locator('.visit-item'));
+    await B.getByText('忘记密码怎么办？').waitFor();
+    await B.locator('.visit-message').filter({ hasText: '试了 [已隐藏]' }).waitFor(); // the title is there before the text
+    assert.ok(!(await B.content()).includes('DemoPass2026'));
+    await shot(B, 'hidden-value');
     await A.goto(url);
     await A.locator('.visit-item').first().waitFor();
     await A.locator('.visit-search').fill('每周');
@@ -114,7 +129,7 @@ async function run(width, height, touch) {
     await B.locator('.visit-item').first().waitFor();
     assert.equal(await B.locator('.visit-item').count(), 32);
     assert.deepEqual(errors, []);
-    console.log(width, 'PASS: owner pickup, separate link/code, 32 conversations, search, back, revoke, reload, geometry');
+    console.log(width, 'PASS: owner pickup, separate link/code, 32 conversations, search, hidden values, one left out, back, revoke, reload, geometry');
   } finally {
     await Promise.all(contexts.map((c) => c.close()));
     await ctx.app.close();

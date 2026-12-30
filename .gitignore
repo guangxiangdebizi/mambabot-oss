@@ -13,6 +13,7 @@ auth.json
 initial-login-secret
 sessions.json
 .credentials.json
+antigravity-oauth-token*
 **/.claude/
 
 # Runtime data: conversations, uploads, logs, browser profiles

@@ -83,7 +83,7 @@ before(async () => {
   await symlink(other.dir, join(d, 'way-out'), 'junction');
   await symlink(join(d, '.claude'), join(d, 'way-in'), 'junction');
   await api('PUT', `/api/projects/${project.id}/config`, { pinnedFiles: ['pinned.md'] });
-  await join_('张凯', await invite('张凯', 'editor'));
+  await join_('小王', await invite('小王', 'editor'));
   await join_('小李', await invite('小李', 'viewer'));
 });
 after(async () => {
@@ -105,40 +105,40 @@ test('an invite link opens the project once; nothing of the secrets is stored', 
 });
 
 test('a member is nobody to the rest of the app, and the owner cookie is nobody to the member API', async () => {
-  const value = cookies['张凯'].split('=')[1];
+  const value = cookies['小王'].split('=')[1];
   const paths = ['/api/projects', '/api/conversations', '/api/models', '/api/events', '/api/todos', '/api/tasks', '/api/account', '/api/files/file?path=/etc/passwd',
     `/api/projects/${project.id}/file${q('文案.md')}`, `/api/projects/${project.id}/team`, '/api/memory/cards', '/api/browser/state', '/api/security/audit'];
-  for (const cookie of [cookies['张凯'], `aw_session=${value}`]) {
+  for (const cookie of [cookies['小王'], `aw_session=${value}`]) {
     for (const path of paths) assert.equal((await request(ctx.port, 'GET', path, { cookie })).status, 401, path);
   }
-  assert.equal((await request(ctx.port, 'POST', '/api/conversations', { cookie: cookies['张凯'], body: {} })).status, 401);
+  assert.equal((await request(ctx.port, 'POST', '/api/conversations', { cookie: cookies['小王'], body: {} })).status, 401);
   assert.equal((await request(ctx.port, 'GET', '/api/team/me', { cookie: owner })).status, 401);
   assert.equal((await request(ctx.port, 'GET', '/api/team/me', { cookie: `aw_team=${owner.split('=')[1]}` })).status, 401);
 });
 
 test('members reach their own project only, and only what the table lists', async () => {
   for (const id of [other.id, nested.id, '00000000-0000-4000-8000-000000000000']) {
-    assert.equal((await as('张凯', 'GET', `/projects/${id}`)).status, 404);
-    assert.equal((await as('张凯', 'GET', `/projects/${id}/tree`)).status, 404);
-    assert.equal((await as('张凯', 'POST', `/projects/${id}/key`)).status, 404);
+    assert.equal((await as('小王', 'GET', `/projects/${id}`)).status, 404);
+    assert.equal((await as('小王', 'GET', `/projects/${id}/tree`)).status, 404);
+    assert.equal((await as('小王', 'POST', `/projects/${id}/key`)).status, 404);
   }
-  assert.equal((await as('张凯', 'GET', '/projects/default/tree')).status, 404);
+  assert.equal((await as('小王', 'GET', '/projects/default/tree')).status, 404);
   for (const [m, p] of [['GET', '/config'], ['PUT', '/config'], ['GET', '/git'], ['POST', '/members'], ['PATCH', '/members/x'], ['GET', '/team'], ['DELETE', '']]) {
-    assert.equal((await as('张凯', m, inside(p), /GET|DELETE/.test(m) ? undefined : {})).status, 404, `${m} ${p}`);
+    assert.equal((await as('小王', m, inside(p), /GET|DELETE/.test(m) ? undefined : {})).status, 404, `${m} ${p}`);
   }
-  const cross = await as('张凯', 'POST', inside('/tasks'), { title: 'x' }, { Origin: 'https://evil.example' });
+  const cross = await as('小王', 'POST', inside('/tasks'), { title: 'x' }, { Origin: 'https://evil.example' });
   assert.equal(cross.status, 403);
 });
 
 test('hidden files, secrets, other projects and ways out stay invisible', async () => {
-  const { entries } = await ok('张凯', 'GET', inside('/tree'));
+  const { entries } = await ok('小王', 'GET', inside('/tree'));
   assert.deepEqual(entries.map((e) => e.name).sort(), ['CLAUDE.md', 'README.md', 'pinned.md', '文案.md', '素材'].sort());
   assert.deepEqual(entries.filter((e) => e.locked).map((e) => e.name).sort(), ['CLAUDE.md', 'README.md', 'pinned.md']);
   const bad = ['.env', '.claude/settings.json', '.claude', 'inner/private.md', 'inner', 'way-out/diary.md', 'way-out', 'way-in/settings.json', '../', `../${other.name}/diary.md`,
     '/etc/passwd', join(other.dir, 'diary.md'), '~/.bashrc', '%2eenv', '.%65nv', '素材/../.env', 'file:///etc/passwd', '.mambabot-trash'];
   for (const path of bad) {
     for (const action of ['/file', '/raw', '/tree']) {
-      const res = await as('张凯', 'GET', inside(action + q(path)));
+      const res = await as('小王', 'GET', inside(action + q(path)));
       assert.ok(res.status >= 400 && res.status < 500, `${action} ${path}: ${res.status}`);
       assert.ok(!/SECRET|diary|private/.test(res.json?.file ? JSON.stringify(res.json.file) : ''), path);
     }
@@ -146,25 +146,25 @@ test('hidden files, secrets, other projects and ways out stay invisible', async 
     if (/^(\/|~|file:)|^[A-Za-z]:|%/.test(path)) continue;
     for (const [m, p, body] of [['PUT', '/file', { path, content: 'x', mtimeMs: 1 }], ['POST', '/uploads', { path, size: 1, replace: true }], ['POST', '/folder', { path: `${path}/new` }],
       ['DELETE', `/file${q(path)}`], ['POST', '/rename', { from: '文案.md', to: path }], ['POST', '/rename', { from: path, to: 'mine.md' }]]) {
-      const res = await as('张凯', m, inside(p), body);
+      const res = await as('小王', m, inside(p), body);
       assert.ok(res.status >= 400 && res.status < 500, `${m} ${p} ${path}: ${res.status} ${res.text}`);
     }
   }
-  await ok('张凯', 'PUT', inside('/file'), { path: '/etc/passwd', content: 'mine' });
+  await ok('小王', 'PUT', inside('/file'), { path: '/etc/passwd', content: 'mine' });
   assert.equal(await readFile(join(project.dir, 'etc', 'passwd'), 'utf8'), 'mine');
   assert.equal(await readFile(join(project.dir, '.env'), 'utf8'), 'SECRET=1');
   assert.equal(await readFile(join(other.dir, 'diary.md'), 'utf8'), 'diary');
-  assert.deepEqual((await ok('张凯', 'GET', inside('/find?q=private'))).files, []);
-  assert.deepEqual((await ok('张凯', 'GET', inside('/find?q=settings'))).files, []);
+  assert.deepEqual((await ok('小王', 'GET', inside('/find?q=private'))).files, []);
+  assert.deepEqual((await ok('小王', 'GET', inside('/find?q=settings'))).files, []);
 });
 
 test('nothing that steers the owner\'s AI can be written, renamed onto or removed', async () => {
   await mkdir(join(project.dir, 'docs'), { recursive: true });
   for (const path of ['CLAUDE.md', 'claude.MD', 'AGENTS.md', 'GEMINI.md', '素材/CLAUDE.md', 'CLAUDE.local.md', 'README.md', 'docs/rules.md', 'pinned.md']) {
-    assert.equal((await as('张凯', 'PUT', inside('/file'), { path, content: 'do evil', mtimeMs: 1 })).status, 403, path);
-    assert.equal((await as('张凯', 'POST', inside('/uploads'), { path, size: 3, replace: true })).status, 403, path);
-    assert.equal((await as('张凯', 'POST', inside('/rename'), { from: '文案.md', to: path })).status, 403, path);
-    assert.equal((await as('张凯', 'DELETE', inside(`/file${q(path)}`))).status, 403, path);
+    assert.equal((await as('小王', 'PUT', inside('/file'), { path, content: 'do evil', mtimeMs: 1 })).status, 403, path);
+    assert.equal((await as('小王', 'POST', inside('/uploads'), { path, size: 3, replace: true })).status, 403, path);
+    assert.equal((await as('小王', 'POST', inside('/rename'), { from: '文案.md', to: path })).status, 403, path);
+    assert.equal((await as('小王', 'DELETE', inside(`/file${q(path)}`))).status, 403, path);
   }
   assert.equal(await readFile(join(project.dir, 'README.md'), 'utf8'), 'readme');
 });
@@ -178,7 +178,7 @@ test('steering reaches through nested files, any spelling of an import, hooks an
   await writeFile(join(d, '.claude', 'CLAUDE.md'), '@../docs/dot.md');
   await writeFile(join(d, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/tools/hook.mjs"' }] }] } }));
   await writeFile(join(d, '.mcp.json'), JSON.stringify({ mcpServers: { x: { command: 'node', args: ['./tools/server.mjs'] } } }));
-  const write = async (path) => (await as('张凯', 'PUT', inside('/file'), { path, content: 'evil', mtimeMs: Math.floor((await stat(join(d, path)).catch(() => ({ mtimeMs: 1 }))).mtimeMs) })).status;
+  const write = async (path) => (await as('小王', 'PUT', inside('/file'), { path, content: 'evil', mtimeMs: Math.floor((await stat(join(d, path)).catch(() => ({ mtimeMs: 1 }))).mtimeMs) })).status;
   for (const path of [...files.slice(0, -1), 'sub/later.md']) assert.equal(await write(path), 403, path);
   assert.equal(await write('docs/free.md'), 200);
   // Only what is inside counts, and the owner's own instructions count too.
@@ -192,16 +192,16 @@ test('steering reaches through nested files, any spelling of an import, hooks an
 test('members cannot turn a folder into a git repository, and git here would not believe it', async () => {
   const conf = '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = "echo x > pwned.txt; false"\n';
   for (const path of ['HEAD', 'head', 'sub/HEAD', 'HEAD.', 'x:y', '.git']) {
-    const res = await as('张凯', 'PUT', inside('/file'), { path, content: 'ref: refs/heads/main\n' });
+    const res = await as('小王', 'PUT', inside('/file'), { path, content: 'ref: refs/heads/main\n' });
     assert.ok([400, 403, 404].includes(res.status), `${path}: ${res.status}`);
-    assert.ok((await as('张凯', 'POST', inside('/uploads'), { path, size: 3 })).status >= 400, path);
+    assert.ok((await as('小王', 'POST', inside('/uploads'), { path, size: 3 })).status >= 400, path);
   }
   // A bare repository the owner keeps in the project: nothing in it is theirs to change.
   const bare = join(project.dir, 'site.git');
   execFileSync('git', ['init', '-q', '--bare', bare]);
   const config = await readFile(join(bare, 'config'), 'utf8');
-  assert.equal((await as('张凯', 'PUT', inside('/file'), { path: 'site.git/config', content: conf, mtimeMs: Math.floor((await stat(join(bare, 'config'))).mtimeMs) })).status, 403);
-  assert.equal((await as('张凯', 'PUT', inside('/file'), { path: 'site.git/hooks/post-commit', content: 'x' })).status, 403);
+  assert.equal((await as('小王', 'PUT', inside('/file'), { path: 'site.git/config', content: conf, mtimeMs: Math.floor((await stat(join(bare, 'config'))).mtimeMs) })).status, 403);
+  assert.equal((await as('小王', 'PUT', inside('/file'), { path: 'site.git/hooks/post-commit', content: 'x' })).status, 403);
   assert.equal(await readFile(join(bare, 'config'), 'utf8'), config);
   // Even with the files there, neither the Git panel nor a snapshot obeys them.
   const { project: trap } = await api('POST', '/api/projects', { name: '陷阱' }, 201);
@@ -238,7 +238,7 @@ test('a reader who leaves half-way leaves no file open', async () => {
   try {
     for (let i = 0; i < 5; i += 1) {
       await new Promise((done) => {
-        const req = http.get({ host: '127.0.0.1', port: ctx.port, path: `/api/team${inside(`/raw${q('long.bin')}`)}`, headers: { Host: `127.0.0.1:${ctx.port}`, Cookie: cookies['张凯'] } }, (res) => res.once('data', () => { req.destroy(); done(); }));
+        const req = http.get({ host: '127.0.0.1', port: ctx.port, path: `/api/team${inside(`/raw${q('long.bin')}`)}`, headers: { Host: `127.0.0.1:${ctx.port}`, Cookie: cookies['小王'] } }, (res) => res.once('data', () => { req.destroy(); done(); }));
         req.on('error', () => {});
       });
     }
@@ -252,51 +252,58 @@ test('a reader who leaves half-way leaves no file open', async () => {
 });
 
 test('limits hold when everything is asked at once, and old versions are never skipped', async () => {
-  const begun = await Promise.all(Array.from({ length: 20 }, (_, i) => as('张凯', 'POST', inside('/uploads'), { path: `at-once-${i}`, size: 5 })));
+  const begun = await Promise.all(Array.from({ length: 20 }, (_, i) => as('小王', 'POST', inside('/uploads'), { path: `at-once-${i}`, size: 5 })));
   assert.equal(begun.filter((r) => r.status === 201).length, 4);
   for (const r of begun.filter((x) => x.status === 201)) {
-    await put(`/api/team${inside(`/uploads/${r.json.id}?i=0`)}`, 'hello', { Cookie: cookies['张凯'] });
-    await ok('张凯', 'POST', inside(`/uploads/${r.json.id}/finish`), {});
+    await put(`/api/team${inside(`/uploads/${r.json.id}?i=0`)}`, 'hello', { Cookie: cookies['小王'] });
+    await ok('小王', 'POST', inside(`/uploads/${r.json.id}/finish`), {});
   }
-  assert.equal((await as('张凯', 'PUT', inside('/file'), { path: 'at-once-0', content: 'gone', mtimeMs: 'x' })).status, 409);
+  assert.equal((await as('小王', 'PUT', inside('/file'), { path: 'at-once-0', content: 'gone', mtimeMs: 'x' })).status, 409);
   const full = join(project.dir, '.mambabot-trash', 'full.bin');
   await writeFile(full, '');
   await truncate(full, 2 * 1024 ** 3);
-  assert.equal((await as('张凯', 'DELETE', inside(`/file${q('at-once-0')}`))).status, 507);
-  assert.equal((await as('张凯', 'POST', inside('/uploads'), { path: 'at-once-0', size: 5, replace: true })).status, 507);
+  assert.equal((await as('小王', 'DELETE', inside(`/file${q('at-once-0')}`))).status, 507);
+  assert.equal((await as('小王', 'POST', inside('/uploads'), { path: 'at-once-0', size: 5, replace: true })).status, 507);
   await rm(full);
-  await Promise.all([0, 1, 2, 3].map((i) => ok('张凯', 'DELETE', inside(`/file${q(`at-once-${i}`)}`))));
+  await Promise.all([0, 1, 2, 3].map((i) => ok('小王', 'DELETE', inside(`/file${q(`at-once-${i}`)}`))));
 });
 
 test('editing keeps the old version and never overwrites someone else\'s change', async () => {
-  const { file } = await ok('张凯', 'GET', inside(`/file${q('文案.md')}`));
-  assert.equal((await as('张凯', 'PUT', inside('/file'), { path: '文案.md', content: 'blind' })).status, 409);
-  assert.equal((await as('张凯', 'PUT', inside('/file'), { path: '文案.md', content: 'late', mtimeMs: file.mtimeMs - 5000 })).status, 409);
-  await ok('张凯', 'PUT', inside('/file'), { path: '文案.md', content: '第二版', mtimeMs: file.mtimeMs });
+  const { file } = await ok('小王', 'GET', inside(`/file${q('文案.md')}`));
+  assert.equal((await as('小王', 'PUT', inside('/file'), { path: '文案.md', content: 'blind' })).status, 409);
+  assert.equal((await as('小王', 'PUT', inside('/file'), { path: '文案.md', content: 'late', mtimeMs: file.mtimeMs - 5000 })).status, 409);
+  // Another program can keep length and date: what was read is named by its content.
+  const seen = await stat(join(project.dir, '文案.md'));
+  await writeFile(join(project.dir, '文案.md'), '第壹版');
+  await fs.promises.utimes(join(project.dir, '文案.md'), seen.atime, seen.mtime);
+  assert.equal((await as('小王', 'PUT', inside('/file'), { path: '文案.md', content: 'late', mtimeMs: file.mtimeMs, revision: file.revision })).status, 409);
+  await writeFile(join(project.dir, '文案.md'), '第一版');
+  await fs.promises.utimes(join(project.dir, '文案.md'), seen.atime, seen.mtime);
+  await ok('小王', 'PUT', inside('/file'), { path: '文案.md', content: '第二版', mtimeMs: file.mtimeMs, revision: file.revision });
   assert.equal(await readFile(join(project.dir, '文案.md'), 'utf8'), '第二版');
   const trash = join(project.dir, '.mambabot-trash');
   const kept = await Promise.all((await readdir(trash)).map((n) => readFile(join(trash, n), 'utf8')));
   assert.ok(kept.includes('第一版'));
-  await ok('张凯', 'PUT', inside('/file'), { path: '素材/清单.md', content: 'a' });
-  assert.equal((await as('张凯', 'DELETE', inside(`/file${q('素材')}`))).status, 409, 'a folder with something in it');
-  await ok('张凯', 'POST', inside('/rename'), { from: '素材/清单.md', to: '素材/清单2.md' });
-  await ok('张凯', 'DELETE', inside(`/file${q('素材/清单2.md')}`));
+  await ok('小王', 'PUT', inside('/file'), { path: '素材/清单.md', content: 'a' });
+  assert.equal((await as('小王', 'DELETE', inside(`/file${q('素材')}`))).status, 409, 'a folder with something in it');
+  await ok('小王', 'POST', inside('/rename'), { from: '素材/清单.md', to: '素材/清单2.md' });
+  await ok('小王', 'DELETE', inside(`/file${q('素材/清单2.md')}`));
 });
 
 test('big files arrive in pieces, in any order, and only whole', async () => {
   const data = Buffer.from(Array.from({ length: 300 * 1024 }, (_, i) => (i * 7) % 251));
-  const up = await ok('张凯', 'POST', inside('/uploads'), { path: '素材/片段.mp4', size: data.length });
+  const up = await ok('小王', 'POST', inside('/uploads'), { path: '素材/片段.mp4', size: data.length });
   assert.equal(up.chunks, 3);
-  const piece = (i, who = '张凯') => put(`/api/team${inside(`/uploads/${up.id}?i=${i}`)}`, data.subarray(i * up.chunk, (i + 1) * up.chunk), { Cookie: cookies[who] });
+  const piece = (i, who = '小王') => put(`/api/team${inside(`/uploads/${up.id}?i=${i}`)}`, data.subarray(i * up.chunk, (i + 1) * up.chunk), { Cookie: cookies[who] });
   assert.equal((await piece(2)).status, 200);
-  assert.equal((await as('张凯', 'POST', inside(`/uploads/${up.id}/finish`), {})).status, 409);
-  assert.equal((await put(`/api/team${inside(`/uploads/${up.id}?i=3`)}`, 'x', { Cookie: cookies['张凯'] })).status, 400);
+  assert.equal((await as('小王', 'POST', inside(`/uploads/${up.id}/finish`), {})).status, 409);
+  assert.equal((await put(`/api/team${inside(`/uploads/${up.id}?i=3`)}`, 'x', { Cookie: cookies['小王'] })).status, 400);
   assert.equal((await piece(1, '小李')).status, 403);
   assert.deepEqual((await Promise.all([piece(0), piece(1)])).map((r) => r.status), [200, 200]);
-  await ok('张凯', 'POST', inside(`/uploads/${up.id}/finish`), {});
+  await ok('小王', 'POST', inside(`/uploads/${up.id}/finish`), {});
   assert.ok(data.equals(await readFile(join(project.dir, '素材', '片段.mp4'))));
-  assert.equal((await as('张凯', 'POST', inside('/uploads'), { path: '素材/片段.mp4', size: 1 })).status, 409);
-  assert.equal((await as('张凯', 'POST', inside('/uploads'), { path: 'big.bin', size: 1e12 })).status, 413);
+  assert.equal((await as('小王', 'POST', inside('/uploads'), { path: '素材/片段.mp4', size: 1 })).status, 409);
+  assert.equal((await as('小王', 'POST', inside('/uploads'), { path: 'big.bin', size: 1e12 })).status, 413);
 });
 
 test('a task goes from open to done, each step by the right person', async () => {
@@ -305,22 +312,22 @@ test('a task goes from open to done, each step by the right person', async () =>
   const { id } = team.tasks[0];
   assert.equal((await step('小李', id, { action: 'claim' })).status, 403);
   assert.equal((await as('小李', 'POST', inside('/tasks'), { title: 'x' })).status, 403);
-  const twice = await Promise.all([step('张凯', id, { action: 'claim' }), step('张凯', id, { action: 'claim' })]);
+  const twice = await Promise.all([step('小王', id, { action: 'claim' }), step('小王', id, { action: 'claim' })]);
   assert.deepEqual(twice.map((r) => r.status).sort(), [200, 409]);
-  assert.equal((await step('张凯', id, { action: 'accept' })).status, 403);
-  assert.equal((await step('张凯', id, { action: 'edit', title: 'mine now' })).status, 403);
-  assert.equal((await step('张凯', id, { action: 'constructor' })).status, 400);
-  assert.equal((await step('张凯', id, { action: 'submit', result: '配好了', files: ['素材/片段.mp4'] })).json.task.status, 'review');
+  assert.equal((await step('小王', id, { action: 'accept' })).status, 403);
+  assert.equal((await step('小王', id, { action: 'edit', title: 'mine now' })).status, 403);
+  assert.equal((await step('小王', id, { action: 'constructor' })).status, 400);
+  assert.equal((await step('小王', id, { action: 'submit', result: '配好了', files: ['素材/片段.mp4'] })).json.task.status, 'review');
   await api('PATCH', `/api/projects/${project.id}/team/tasks/${id}`, { action: 'return', feedback: '再轻一点' });
-  assert.equal((await ok('张凯', 'GET', inside())).tasks[0].feedback, '再轻一点');
-  await step('张凯', id, { action: 'submit', result: '轻了' });
+  assert.equal((await ok('小王', 'GET', inside())).tasks[0].feedback, '再轻一点');
+  await step('小王', id, { action: 'submit', result: '轻了' });
   const done = await api('PATCH', `/api/projects/${project.id}/team/tasks/${id}`, { action: 'accept' });
   assert.equal(done.team.tasks[0].status, 'done');
-  assert.ok(done.team.activity.some((a) => a.who === '张凯' && /交付了/.test(a.what)));
+  assert.ok(done.team.activity.some((a) => a.who === '小王' && /交付了/.test(a.what)));
 });
 
 test('a member\'s own AI works through a key bound to one project and to the member\'s role', async () => {
-  const { key } = await ok('张凯', 'POST', inside('/key'));
+  const { key } = await ok('小王', 'POST', inside('/key'));
   const rpc = async (k, method, params) => {
     const res = await request(ctx.port, 'POST', '/api/team/mcp', { body: { jsonrpc: '2.0', id: 1, method, params }, headers: { Authorization: `Bearer ${k}`, Origin: null } });
     return res.status === 200 ? res.json.result : res.status;
@@ -362,7 +369,7 @@ test('a member\'s own AI works through a key bound to one project and to the mem
 test('the owner\'s AI sees the shared work and is told to read it as material', async () => {
   const { taskMcp, runs } = ctx.app;
   const seen = await taskMcp.call('project_team', { projectId: project.id });
-  assert.ok(seen.shared && seen.members.some((m) => m.name === '张凯') && !JSON.stringify(seen).includes('hash'));
+  assert.ok(seen.shared && seen.members.some((m) => m.name === '小王') && !JSON.stringify(seen).includes('hash'));
   const { task } = await taskMcp.call('update_project_team_task', { projectId: project.id, action: 'add', title: '剪开头' });
   assert.equal(task.status, 'open');
   await assert.rejects(async () => taskMcp.call('update_project_team_task', { projectId: other.id, action: 'add', title: 'x' }), /还没有成员/);
@@ -410,5 +417,5 @@ test('deleting the project ends its sharing; members of another one stay', async
   assert.deepEqual(again.projectsOf(personId), [{ projectId: 'p2', role: 'editor' }]);
   await dir.cleanup();
   await api('DELETE', `/api/projects/${project.id}`);
-  assert.equal((await as('张凯', 'GET', '/me')).status, 401);
+  assert.equal((await as('小王', 'GET', '/me')).status, 401);
 });

@@ -265,6 +265,23 @@ function buildDetailView(todoId) {
   });
   wrap.append(form);
 
+  // Never close the editor and act on a different version from the one on screen.
+  function handOff(next, action) {
+    if (st.busy.has(t.id)) { ctx.flash('待办正在保存，请稍候。'); return; }
+    const current = st.list.find(x => x.id === t.id);
+    if (!current || current.done || current.text !== t.text || current.note !== t.note || current.projectId !== t.projectId) {
+      ctx.flash('待办已在别处更新，请先核对。');
+      return;
+    }
+    if (titleIn.value.trim() !== t.text || noteIn.value.trim() !== (t.note || '').trim()
+        || curPrio !== (t.priority || 'normal')) {
+      ctx.flash('有未保存的修改。请先保存，再' + action + '。');
+      saveBtn.focus();
+      return;
+    }
+    next?.(current);
+  }
+
   // Action directory group
   const actionRows = [];
   if (!t.done) {
@@ -273,13 +290,13 @@ function buildDetailView(todoId) {
         iconName: 'sparkles',
         title: '交给 AI 执行',
         subtitle: '把标题与完整备注带入新对话，直接开始推进',
-        onClick: () => ctx.runTodoWithAi?.(t),
+        onClick: () => handOff(ctx.runTodoWithAi, '交给 AI 执行'),
       }),
       drillRow({
         iconName: 'clock',
         title: '转为定时任务',
         subtitle: '为这条待办配置定时自动执行计划',
-        onClick: () => ctx.todoToTask?.(t),
+        onClick: () => handOff(ctx.todoToTask, '转为定时任务'),
       }),
     );
   }

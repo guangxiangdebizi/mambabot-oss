@@ -30,6 +30,23 @@ class FakeNode {
 
   get firstChild() { return this.childNodes[0] || null; }
 
+  get lastChild() { return this.childNodes.at(-1) || null; }
+
+  contains(n) { return n === this || this.childNodes.some((c) => c.contains(n)); }
+
+  insertBefore(node, before) {
+    if (node === before) return node;
+    node.remove();
+    node.parentNode = this;
+    const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    this.childNodes.splice(at, 0, node);
+    return node;
+  }
+
+  replaceWith(node) { this.parentNode.insertBefore(node, this); this.remove(); }
+
+  scrollIntoView() { this.shown = (this.shown || 0) + 1; }
+
   get textContent() { return this.tagName === '#TEXT' ? this.data : this.childNodes.map((n) => n.textContent).join(''); }
 
   set textContent(v) { this.replaceChildren(...(v === '' || v === null ? [] : [String(v)])); }
@@ -60,8 +77,9 @@ class FakeNode {
 
   getAttribute(k) { return this.attributes[k] ?? null; }
 
-  /** One simple selector: `tag`, `.class` or `tag.class`. */
+  /** One simple selector: `tag`, `.class` or `tag.class`; `:scope > ` before it looks at children only. */
   querySelectorAll(sel) {
+    if (sel.startsWith(':scope > ')) return this.children.filter((n) => n.classes().includes(sel.slice(':scope > .'.length)));
     const [, tag, cls] = /^([a-z]*)(?:\.([\w-]+))?$/.exec(sel);
     const hit = (n) => (!tag || n.tagName === tag.toUpperCase()) && (!cls || n.classes().includes(cls));
     return this.children.flatMap((n) => [...(hit(n) ? [n] : []), ...n.querySelectorAll(sel)]);

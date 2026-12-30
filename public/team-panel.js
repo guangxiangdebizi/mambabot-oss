@@ -5,6 +5,7 @@ import { icon } from './icons.js';
 import { activityList, ago, askForm, button, createTaskBoard } from './team-view.js';
 import { deadlinePicker, inviteBox, roles as ROLES, roleName, sheet, until } from './workspace-access.js';
 import { discussion, syncPublished } from './workspace-discussion.js';
+import { chatRight, editMemberAccess, memberFields, sharingPanel } from './team-settings.js';
 
 const $ = (id) => document.getElementById(id);
 let h = null;
@@ -19,6 +20,8 @@ export function initTeam(hooks) {
   $('team-dialog')?.addEventListener('click', (e) => { if (e.target.closest('[data-close]') || e.target === $('team-dialog')) $('team-dialog').close(); });
   board = createTaskBoard({
     me: () => ({ id: 'owner', owner: true, canEdit: true }),
+    members: () => st.data.members,
+    openMessage: (ref) => { $('team-dialog').close(); h.openConversation(ref.convId, { around: ref.ref.split(':')[0] }); },
     add: (values) => send('POST', '/tasks', values),
     step: (id, body) => send('PATCH', `/tasks/${id}`, body),
     openFile: (path) => { $('team-dialog').close(); h.openFile(st.id, path); },
@@ -29,17 +32,21 @@ export function initTeam(hooks) {
 
 /** One request; the answer is the new state of the sheet. Throws, so forms can show what went wrong. */
 async function send(method, rest, body) {
-  const at = st.id;
+  const at = st;
+  const seq = ++at.request;
   const res = await h.api(url(rest), { method, body });
-  if (st?.id === at) { Object.assign(st, { data: res.team, dir: res.dir }); render(); }
+  if (st === at && seq > st.received) {
+    Object.assign(st, { data: res.team, dir: res.dir, received: seq });
+    render();
+  }
   return res;
 }
 const quietly = async (fn) => { try { return await fn(); } catch (err) { if (err.status !== 401) h.toast(err.message); return null; } };
 
-export async function openTeam(projectId) {
+export async function openTeam(projectId, tab = '') {
   const p = h.findProject(projectId);
   if (!p) return;
-  st = { id: projectId, tab: '', data: null, dir: p.dir, link: null };
+  st = { id: projectId, tab, data: null, remote: p.remote, dir: p.dir, link: null, request: 0, received: 0 };
   $('team-title').textContent = `共享项目 · ${p.name}`;
   $('team-body').replaceChildren(el('p', 'sheet-muted', '读取中…'));
   $('team-dialog').showModal();
@@ -67,16 +74,22 @@ function render() {
   tabs.setAttribute('role', 'radiogroup');
   tabs.setAttribute('aria-label', '共享项目');
   const waiting = tasks.filter((t) => t.status === 'review').length;
-  for (const [id, label] of [['tasks', waiting ? `任务（${waiting}）` : '任务'], ['discussion', '讨论'], ['members', '成员'], ['activity', '动态']]) {
+  for (const [id, label] of [['tasks', waiting ? `任务（${waiting}）` : '任务'], ['discussion', '讨论'], ['members', '成员'], ['activity', '动态'], ['settings', '设置']]) {
     const b = el('button', '', label);
     b.type = 'button';
     b.dataset.id = `tab-${id}`;
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(st.tab === id));
-    b.addEventListener('click', () => { st.tab = id; render(); });
+    b.addEventListener('click', () => {
+      if (id !== st.tab && !st.form?.dirty) st.form = null;
+      st.tab = id;
+      body.scrollTop = 0;
+      render();
+    });
     tabs.append(b);
   }
-  const view = st.tab === 'tasks' ? board.render(tasks) : st.tab === 'activity' ? activityList(activity)
+  const view = st.tab === 'settings' ? sharingPanel(st, { ...h, send, redraw: render, choices: () => h.api(url('/published')) })
+    : st.tab === 'tasks' ? board.render(tasks) : st.tab === 'activity' ? activityList(activity)
     : st.tab === 'discussion' ? discussion(st.data, { read: (rest) => h.api(url(rest)), send, owner: true, confirm: h.confirm, toast: h.toast }) : membersView(st.data);
   body.replaceChildren(tabs, view);
   body.scrollTop = top;
@@ -107,14 +120,22 @@ function inviteForm({ known }) {
   role.setAttribute('aria-label', '权限');
   for (const [v, t] of ROLES) role.append(new Option(t, v));
   const duration = deadlinePicker();
+  const extra = el('details', 'jt-extra');
+  const access = memberFields({});
+  extra.append(el('summary', '', '单独设置对话和 AI 权限'), access.box);
   const go = el('button', 'btn btn-primary', '生成邀请链接');
   go.type = 'submit';
   const add = (body) => quietly(async () => {
     const accessUntil = duration.read();
+    if (access.value().chats === 'media' && st.data.sharing.mode === 'manual') {
+      h.toast('请先在「设置」里把对话改为对成员可见');
+      return;
+    }
+    if (st.remote && !(await h.confirm('共享远程项目？', '仅共享「' + st.dir + '」中的普通文件。电脑允许写入时，读写成员保存会直接修改原文件。不会开放终端。', '确认共享'))) return;
     if (role.value === 'manager' && !(await h.confirm('授予空间管理员？', '可以读写文件、验收任务、管理说明和普通成员的读写权限。不会开放实例管理权限。', '授予'))) return;
     go.disabled = true;
     try {
-      const res = await send('POST', '/members', { ...body, role: role.value, accessUntil });
+      const res = await send('POST', '/members', { ...body, role: role.value, accessUntil, confirmRemote: Boolean(st.remote), ...access.value() });
       if (!res.link) h.toast('已加入。若要跨域添加，请点成员旁的分享按钮生成邀请码。');
       showLink(res);
       h.refreshList();
@@ -130,7 +151,7 @@ function inviteForm({ known }) {
   row.append(name, role);
   const foot = el('div', 'jt-talk-actions');
   foot.append(duration.host, go);
-  form.append(label, row, foot);
+  form.append(label, row, extra, foot);
   if (known.length) {
     const chips = el('div', 'jt-known');
     chips.append(el('span', 'jt-hint', '已认识的成员：'));
@@ -156,12 +177,13 @@ function membersView(data) {
     const intro = el('div', 'jt-intro');
     intro.append(
       el('p', '', '访客可以查看本空间的文件、任务、讨论和动态。读写成员还能修改文件、分配任务和发消息。'),
-      el('p', '', '私人对话默认不共享。你可以在「讨论」里分享选定的对话文本。AI 账号、终端和其他项目不会开放。'),
+      el('p', '', '对话默认不给成员看，可以在「设置」里开放，开放一次就能看到以后的新回复。AI 账号、终端和其他项目不会开放。'),
       el('p', 'jt-hint', `共享的文件夹：${st.dir}。里面除隐藏文件和密钥外的文件，成员都能看到。`),
     );
     box.append(intro);
   }
-  box.append(inviteForm(data));
+  const { mode } = data.sharing;
+  box.append(el('p', 'jt-hint', `这个空间里的对话：${({ manual: '对成员不可见', selected: '指定的几个对成员可见', all: '对成员可见' })[mode]}，在「设置」里调整`), inviteForm(data));
   // Opened by now: the link is used up.
   if (st.link && (!data.members.some((m) => m.id === st.link.personId) || Date.parse(data.members.find((m) => m.id === st.link.personId)?.lastSeenAt) > st.link.at)) st.link = null;
   if (st.link) box.append(linkBox());
@@ -172,7 +194,9 @@ function membersView(data) {
       const who = el('div', 'jt-who');
       const state = !m.joined ? '还没打开邀请链接' : m.lastSeenAt ? `${ago(m.lastSeenAt)}来过` : '已退出登录';
       who.append(el('strong', '', m.name), el('span', 'jt-hint', [state, m.mounted && '已挂载', m.ai && '已接入自己的 AI'].filter(Boolean).join(' · ')),
-        button(until(m.accessUntil) + ' · 调整', 'link-btn jt-until', () => changeDeadline(m)));
+        button(until(m.accessUntil) + ' · 调整', 'link-btn jt-until', () => changeDeadline(m)),
+        button(`对话：${chatRight[m.chats]} · AI：${({ inherit: '跟随空间', off: '停用', read: '只能看', edit: m.role === 'viewer' ? '只能看' : '能改' })[m.aiMode]} · 调整`,
+          'link-btn jt-until', () => editMemberAccess(m, send, h.toast)));
       const role = el('select');
       role.setAttribute('aria-label', `${m.name} 的权限`);
       for (const [v, t] of ROLES) role.append(new Option(t, v));

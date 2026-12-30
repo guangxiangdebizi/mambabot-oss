@@ -255,7 +255,8 @@ async function sendElsewhere(pin, sent) {
     } else {
       await asNext();
     }
-    if (pin.kind !== 'edit') h.dropDraft(pin.chat, original);
+    if (pin.kind === 'edit') pin.onDelivered?.();
+    else h.dropDraft(pin.chat, original);
     h.toast('已译好并发到原来的对话');
   } catch (err) {
     if (err.status !== 401) h.toast(`另一个对话没有发出：${err.message}。原文还在那里`);

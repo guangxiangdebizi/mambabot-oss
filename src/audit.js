@@ -3,6 +3,7 @@
 import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ensurePrivateDir, writeAtomic } from './fsutil.js';
+import { PRIVATE_KEY } from './secret-values.js';
 
 const MAX_ITEMS = 1000;
 
@@ -14,7 +15,7 @@ const ASSIGNMENT = new RegExp(String.raw`(${FIELD.source}["']?\s*[:：=]\s*|--${
 
 function auditSummary(text) {
   return String(text || '')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '••••')
+    .replace(PRIVATE_KEY, '••••')
     .replace(/\b(?:set-cookie|cookie)\s*[:=][^\r\n]*/gi, '[Cookie 已隐藏]')
     .replace(ASSIGNMENT, '$1••••')
     .replace(/(\bbearer\s+|远程注销设备会话\s+)\S+/gi, '$1••••')

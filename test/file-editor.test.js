@@ -233,3 +233,28 @@ test('an edit outlives the page: found again with the version it was made from, 
   assert.ok(asks());
   closeFileEditor();
 });
+
+test('a second independent editor cannot remove a closed tab’s work', async () => {
+  const { keepEdit } = await import('../public/edit-keep.js');
+  const { calls } = setup();
+  keepEdit({ ...FILE, text: 'first tab' });
+  type('second tab');
+  assert.ok(asks());
+  saveBtn().click();
+  calls[0].resolve(saved(20, 10));
+  await tick();
+  assert.deepEqual(keptEdits().map(e => e.text), ['first tab']);
+});
+
+test('a storage failure never evicts an unrelated unsaved file', async () => {
+  const { keepEdit } = await import('../public/edit-keep.js');
+  setup();
+  keepEdit({ ...FILE, path: 'other.md', text: 'unrelated' });
+  const set = localStorage.setItem;
+  localStorage.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+  try {
+    type('new words');
+    assert.ok(asks());
+    assert.deepEqual(keptEdits().map(e => e.text), ['unrelated']);
+  } finally { localStorage.setItem = set; }
+});

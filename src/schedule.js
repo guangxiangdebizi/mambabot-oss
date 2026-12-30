@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { clientIdOf } from './idempotency.js';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { PERMISSION_MODES, catalogKey, isAgent, parseRuntime } from './runtimes.js';
@@ -183,7 +184,7 @@ export class TaskScheduler {
 
   list(projectId = undefined) {
     const runs = this.runLog.overview();
-    return this.tasks.filter((t) => projectId === undefined || (t.projectId ?? null) === projectId).map(({ reruns, ...t }) => ({
+    return this.tasks.filter((t) => projectId === undefined || (t.projectId ?? null) === projectId).map(({ reruns, creation, ...t }) => ({
       ...t,
       timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
@@ -330,9 +331,23 @@ export class TaskScheduler {
 
   /** @param origin  runtime id used when the input names none (the chat that asked, else the default) */
   async create(input, createdBy = 'owner', origin = null) {
+    // One request makes one task, however often it is asked for. The lookup and the insertion are
+    // synchronous, so a retry that arrives during the save finds the first one.
+    const key = createdBy === 'owner' ? clientIdOf(input) : null;
+    const signature = key && createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    if (key) {
+      const previous = this.tasks.find(t => t.creation?.key === key);
+      if (previous) {
+        if (previous.creation.signature !== signature) throw new Error('上次请求已创建任务。请返回任务列表核对后编辑。');
+        await this.save(); // also when it was the save that failed the first time
+        if (!this.get(previous.id)) throw new Error('刚创建的任务已被移除，请刷新列表。');
+        return previous;
+      }
+    }
     const fields = this.clean({ ...input, runtime: input.runtime ?? origin ?? this.defaultRuntime?.() ?? null });
     const now = this.now().toISOString();
     const task = {
+      ...(key ? { creation: { key, signature } } : {}),
       id: randomUUID(), name: fields.name, prompt: fields.prompt,
       dynamicPrompt: fields.dynamicPrompt ?? false, variables: fields.variables || {}, afterTaskId: fields.afterTaskId,
       scheduleKind: fields.scheduleKind || 'cron', cron: fields.cron || '', runAt: fields.runAt || null,
@@ -630,7 +645,7 @@ export class TaskMcp {
           protocolVersion: msg.params?.protocolVersion || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: TASK_SERVER, version: APP_VERSION },
-          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、工作空间管理、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；工作空间（项目）用 list_projects / create_project / update_project；共享项目里给成员认领的任务用 project_team / update_project_team_task；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）和默认用什么语言回复用 get_cli_settings / set_cli_setting；所有者给出对话链接（…/#<id>）或要参考另一个对话时用 read_conversation。',
+          instructions: '所有者在 MambaBot 网页里的定时任务、待办清单、工作空间管理、实时界面布局定制、本机习惯洞察与共享协作记忆工具。定时任务用 *_scheduled_task（勿用 CronCreate/crontab）；待办用 *_todo；工作空间（项目）用 list_projects / create_project / update_project；共享项目里给成员认领的任务用 project_team / update_project_team_task；挂载的跨站空间用 list_workspaces / read_workspace / update_workspace，加入前用 preview_workspace_invite 预览，再用 add_workspace；任何界面控件摆位、排序、隐藏、分端显示、展示条件与全局偏好定制，必须使用实时运行时工具 get_platform_capabilities / get_ui_config / edit_ui_layout / update_ui_config / undo_ui_config / reset_ui_config（毫秒级 SSE 实时生效且支持一键撤销，严禁改为编辑网页源码）；本机习惯洞察用 get_behavior_insights / acknowledge_behavior_suggestion；「额度用完时自动换用」（额度用完、登录失效或电脑连不上时换下一个 AI 服务继续）用 get_failover_chain / set_failover_chain；所有者说「把这段存成模板」时用 save_prompt_template 存为常用 Prompt 模板（list_prompt_templates / delete_prompt_template 查看与删除）；各 AI CLI 自己的设置（自动压缩、压缩时机、默认推理强度等）和默认用什么语言回复用 get_cli_settings / set_cli_setting；所有者给出对话链接（…/#<id>）或要参考另一个对话时用 read_conversation。',
         })];
       case 'ping': return [200, reply({})];
       case 'tools/list': return [200, reply({ tools: [

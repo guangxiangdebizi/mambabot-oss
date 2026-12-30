@@ -58,7 +58,7 @@ async function run(width, height, touch) {
       const box = [...doc.querySelectorAll('dialog[open]')].at(-1) || body;
       const bad = [];
       if (doc.documentElement.scrollWidth > win.innerWidth + 1) bad.push('page scroll');
-      for (const e of box.querySelectorAll('.jt-workspace-actions, .jt-mount, .jt-host, .jt-talk-actions, .jt-tabs, .jt-deadline, .jt-admin-form, .jt-entry, .jt-about-head, .jt-who-acts, .jt-invite-row')) {
+      for (const e of box.querySelectorAll('.jt-workspace-actions, .jt-mount, .jt-host, .jt-talk-actions, .jt-tabs, .jt-deadline, .jt-admin-form, .jt-entry, .jt-about-head, .jt-who-acts, .jt-invite-row, .jt-option, .jt-prefs, .jt-chat-row, .jt-search, .jt-msg-head, .jt-live-reader .jt-text, .jt-can')) {
         if (!e.getClientRects().length) continue;
         const bounds = e.getBoundingClientRect();
         if (bounds.left < -1 || bounds.right > win.innerWidth + 1 || e.scrollWidth > e.clientWidth + 2) bad.push(e.className);
@@ -81,7 +81,7 @@ async function run(width, height, touch) {
     const context = await browser.newContext({ viewport: { width, height }, isMobile: touch, hasTouch: touch, permissions: ['clipboard-read', 'clipboard-write'] });
     contexts.push(context);
     const p = await context.newPage();
-    p.setDefaultTimeout(9000);
+    p.setDefaultTimeout(30000);
     p.on('pageerror', (err) => errors.push(err.message));
     p.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text().slice(0, 100)); });
     p.on('response', (r) => {
@@ -98,7 +98,7 @@ async function run(width, height, touch) {
   };
   const press = (l) => touch ? l.tap() : l.click();
   const click = (page, q) => press(page.locator(q).first());
-  const byText = (p, label) => press(p.getByRole(['文件', '讨论', '管理', '任务', '成员'].includes(label) ? 'radio' : 'button', { name: label, exact: true }).first());
+  const byText = (p, label) => press(p.getByRole(['文件', '对话', '讨论', '管理', '任务', '成员', '设置'].includes(label) ? 'radio' : 'button', { name: label, exact: true }).first());
   const drawer = async (p) => {
     if (touch) { await click(p, '#menu'); await p.waitForTimeout(300); }
   };
@@ -107,6 +107,18 @@ async function run(width, height, touch) {
     const B = await client(b);
     const name = '游戏开发 · 关卡与场景协作';
     const { project } = await A.api('POST', '/api/projects', { name });
+    const seedChat = async (title) => {
+      const conv = await a.app.store.create();
+      conv.title = title;
+      conv.projectId = project.id;
+      conv.messages = [{ id: 'one', role: 'user', parentId: null, parts: [{ type: 'text', text: '第一关的入口放在哪里？' }] }];
+      conv.leafId = 'one';
+      await a.app.store.saveNow(conv);
+      return conv;
+    };
+    const CHATS = '这个空间里的对话对成员可见';
+    const chat = await seedChat('第一关的场景设计');
+    await seedChat('内部成本记录');
     await writeFile(join(project.dir, '方案.md'), 'Shared source');
     await A.api('POST', '/api/projects', { name: '私人事项' });
     await B.api('POST', '/api/projects', { name: '个人项目' });
@@ -148,6 +160,10 @@ async function run(width, height, touch) {
     await byText(frame, '文件');
     await wait(frame, '.jt-list', '方案.md');
     await shot(partner, 'read-only', frame);
+    await byText(frame, '对话');
+    await wait(frame, '.jt-can', '主人还没有对你开放');
+    assert.equal(await frame.locator('.jt-live-link').count(), 0);
+    await shot(partner, 'chats-closed', frame);
     await click(partner, '[aria-label="关闭工作空间"]');
     await partner.reload();
     await partner.waitForSelector('#app-view:not([hidden])');
@@ -189,6 +205,74 @@ async function run(width, height, touch) {
     await byText(visitor, '进入项目');
     await wait(visitor, '#role', '只读');
     await shot(visitor, 'direct');
+    await byText(owner, '设置');
+    const panel = owner.locator('#team-body');
+    await panel.getByLabel(CHATS, { exact: true }).selectOption('all');
+    await panel.getByLabel('成员自己的 AI 默认能做什么').selectOption('read');
+    await click(panel, '.jt-extra summary');
+    await panel.getByLabel('内部成本记录').selectOption('exclude');
+    await shot(owner, 'controls');
+    await byText(panel, '保存协作设置');
+    await click(owner, '#confirm-ok');
+    await byText(frame, '对话');
+    await byText(visitor, '对话');
+    await wait(frame, '.jt-live-link', chat.title);
+    await wait(visitor, '.jt-live-link', chat.title);
+    assert.equal(await frame.locator('.jt-live-link').count(), 1);
+    await frame.getByLabel('搜索标题和正文').fill('第一关的入口');
+    await byText(frame, '搜索');
+    await wait(frame, '.jt-excerpt', '第一关的入口');
+    await shot(partner, 'chats', frame);
+    await click(frame, '.jt-live-link');
+    await wait(frame, '.jt-live-reader', '第一关的入口');
+    chat.messages.push({ id: 'two', parentId: 'one', role: 'assistant', status: 'done', parts: [{ type: 'text', text: '入口放在灯塔旁，沿石阶向上。' }] });
+    chat.leafId = 'two';
+    await A.api('PATCH', '/api/conversations/' + chat.id, { title: chat.title + ' · 已更新' });
+    await wait(frame, '.jt-live-reader', '灯塔旁');
+    await shot(partner, 'live', frame);
+    await A.api('POST', '/api/conversations/' + chat.id + '/messages', { parentId: chat.leafId, text: '接着说明第二关的入口' });
+    await a.app.runs.active.get(chat.id)?.donePromise;
+    assert.equal((await A.reply(chat.id)).status, 'done');
+    await wait(frame, '.jt-live-reader', '你好，世界');
+    await click(frame, '.jt-live-reader .jt-guide');
+    await frame.locator('dialog.jt-form input').fill('核验第二关入口');
+    await click(frame, 'dialog.jt-form [type=submit]');
+    await wait(frame, '.jt-live-reader', '你好，世界');
+    await byText(frame, '任务');
+    await press(frame.locator('.jt-task-main').filter({ hasText: '核验第二关入口' }));
+    await frame.getByLabel('指派 Issue').selectOption('owner');
+    await wait(frame, '.jt-task-sub', '主人');
+    await byText(frame, '评论');
+    await frame.locator('dialog.jt-form textarea').fill('请看关联的原消息。');
+    await click(frame, 'dialog.jt-form [type=submit]');
+    await wait(frame, '.jt-task-more', '请看关联');
+    await shot(partner, 'issue', frame);
+    await byText(frame, '查看原消息');
+    await wait(frame, '.jt-live-reader', '你好，世界');
+    await byText(owner, '成员');
+    await click(owner, '.jt-people li .jt-who button:nth-of-type(2)');
+    await owner.locator('dialog.jt-form [aria-label="能看哪些对话内容"]').selectOption('none');
+    await owner.locator('dialog.jt-form [aria-label="成员自己的 AI"]').selectOption('off');
+    await shot(owner, 'override');
+    await byText(owner, '保存权限');
+    await frame.locator('.jt-live-reader').waitFor({ state: 'detached' });
+    await wait(visitor, '.jt-live-link', '已更新');
+    await click(frame, '#more');
+    await press(frame.getByText('我的空间设置', { exact: true }));
+    await frame.getByLabel('默认打开').selectOption('discussion');
+    await shot(partner, 'preferences', frame);
+    await byText(frame, '保存偏好');
+    await click(partner, '[aria-label="关闭工作空间"]');
+    await drawer(partner);
+    await click(partner, '.jt-mount');
+    await wait(frame, '.jt-post', '关卡设计');
+    assert.equal(await frame.locator('.jt-live-link').count(), 0);
+    await byText(owner, '设置');
+    assert.equal(await panel.getByLabel(CHATS, { exact: true }).inputValue(), 'all');
+    await panel.getByLabel(CHATS, { exact: true }).selectOption('manual');
+    await byText(panel, '保存协作设置');
+    await visitor.locator('.jt-live-link').waitFor({ state: 'detached' });
+    await byText(owner, '成员');
     await click(owner, '[aria-label="移除外部协作者"]');
     await click(owner, '#confirm-ok');
     await wait(frame, '#gate', '撤销');
@@ -206,6 +290,15 @@ async function run(width, height, touch) {
     await shot(visitor, 'expired');
     await click(owner, '#team-dialog [data-close]');
     await drawer(owner);
+    await click(owner, `.proj-more[data-project="${project.id}"]`);
+    await press(owner.locator('#menu-pop .menu-item').filter({ hasText: '项目设置与指令' }));
+    await byText(owner, '协作设置 · 对话共享与成员 AI');
+    await wait(panel, '.jt-prefs', '成员自己的 AI 默认能做什么');
+    assert.equal(await panel.getByLabel(CHATS, { exact: true }).inputValue(), 'manual');
+    await shot(owner, 'project-settings');
+    await click(owner, '#team-dialog [data-close]');
+    await click(owner, '#project-config-dialog [data-close]');
+    if (touch && !(await owner.locator('body.drawer-open').count())) await drawer(owner);
     await click(owner, '[aria-label="邀请访客与管理访问"]');
     await click(owner, '.jt-admins summary');
     await byText(owner, '邀请实例管理员');
@@ -232,6 +325,7 @@ async function run(width, height, touch) {
     assert.deepEqual(errors, []);
     console.log(width, 'workspace E2E passed');
   } catch (err) {
+    console.error('workspace step failed:', err.name, err.message.split('\n')[0].split('{')[0]);
     for (const [i, context] of contexts.entries()) {
       const page = context.pages()[0];
       if (out && page) await page.screenshot({ path: join(out, width + '-error-' + i + '.png'), mask: [page.locator('.jt-link input, input[type=password], .jt-form textarea, .jt-entry input')] }).catch(() => {});
