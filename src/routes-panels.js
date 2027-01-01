@@ -1,6 +1,7 @@
 import { MAX_EDIT_BYTES } from './file-ops.js';
 import { allowsHook, requestKey } from './task-webhooks.js';
 import { inputObject } from './task-workflow.js';
+import { publicTask } from './task-pool-config.js';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { checkHost, checkOrigin } from './auth.js';
@@ -73,7 +74,7 @@ export function createPanelRoutes({
       }
       if (method === 'POST') {
         const body = await readBody(req);
-        return wrap(async () => sendJson(res, 201, { task: await scheduler.create(body, 'owner'), ...tasksPayload() }));
+        return wrap(async () => sendJson(res, 201, { task: publicTask(await scheduler.create(body, 'owner')), ...tasksPayload() }));
       }
     }
     if (path === '/api/tasks/preview' && method === 'POST') {
@@ -105,7 +106,7 @@ export function createPanelRoutes({
     if (!tm[2] && method === 'DELETE') return wrap(async () => { await scheduler.remove(tm[1]); return sendJson(res, 200, tasksPayload()); });
     if (tm[2] === 'run' && method === 'POST') {
       const body = req.headers['content-type'] ? await readBody(req) : {};
-      return wrap(async () => sendJson(res, 200, { task: await scheduler.runNow(tm[1], body?.input), ...tasksPayload() }));
+      return wrap(async () => sendJson(res, 200, { task: publicTask(await scheduler.runNow(tm[1], body?.input)), ...tasksPayload() }));
     }
     throw new HttpError(405, '不支持的请求方法');
   }

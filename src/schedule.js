@@ -36,6 +36,7 @@ import { parseCron, describeCron, nextRun } from './task-cron.js';
 import { children, eventKind, followSuccess, retryWaiting, renderPrompt, checkHandoff, workflowFields, workflowSnapshot } from './task-workflow.js';
 import { deliverHook, hookChange } from './task-webhooks.js';
 import { checkFallback, cleanFallback } from './task-fallback.js';
+import { checkAccountPool } from './task-pool-config.js';
 import { taskNotice } from './task-notice.js';
 import { rerunText } from './limit-rerun.js';
 import { taskPage, taskView } from './task-view.js';
@@ -184,7 +185,7 @@ export class TaskScheduler {
 
   list(projectId = undefined) {
     const runs = this.runLog.overview();
-    return this.tasks.filter((t) => projectId === undefined || (t.projectId ?? null) === projectId).map(({ reruns, creation, ...t }) => ({
+    return this.tasks.filter((t) => projectId === undefined || (t.projectId ?? null) === projectId).map(({ reruns, creation, poolIdentities, ...t }) => ({
       ...t,
       timeoutSec: t.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
@@ -326,6 +327,7 @@ export class TaskScheduler {
     }
     if (input.fallback !== undefined) out.fallback = cleanFallback(input.fallback, this);
     checkFallback(out, existing);
+    checkAccountPool(input, out, existing, this);
     return out;
   }
 
@@ -354,6 +356,7 @@ export class TaskScheduler {
       enabled: fields.enabled ?? true, provider: fields.provider ?? 'claude', account: fields.account ?? null,
       ...(fields.machine ? { machine: fields.machine } : {}),
       model: fields.model ?? null, effort: fields.effort ?? null,
+      ...(fields.accountPool ? { accountPool: fields.accountPool, poolIdentities: fields.poolIdentities } : {}),
       projectId: fields.projectId ?? null, permissionMode: fields.permissionMode ?? 'inherit',
       timeoutSec: fields.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC,
       stallTimeoutSec: fields.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,

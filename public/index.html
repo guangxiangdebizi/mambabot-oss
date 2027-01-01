@@ -216,6 +216,8 @@
 
       <div class="composer-wrap">
         <div id="pending-send" class="chat-advice" role="status" hidden></div>
+        <section id="next-turns" aria-label="排队消息" hidden></section>
+        <p id="next-hint" role="status" hidden></p>
         <div id="compact-advice" class="chat-advice" hidden></div>
         <button id="jump" type="button" class="jump" aria-label="跳到最新消息" data-icon="arrow-down" hidden></button>
         <div id="slash-pop" class="slash-pop" role="listbox" aria-label="指令" hidden></div>
@@ -232,6 +234,7 @@
             <div id="composer-slot" class="slot-composer" data-slot="composer_bar" hidden></div>
             <div id="ask-mode" class="ask-mode" role="radiogroup" aria-label="消息发送方式" hidden>
               <button type="button" role="radio" data-mode="add" aria-checked="true" title="发送到主对话">对话</button>
+              <button type="button" role="radio" data-mode="queue" aria-checked="false" title="本轮完成后单独发送，多条消息按顺序逐条处理" hidden>排队</button>
               <button type="button" role="radio" data-mode="ask" aria-checked="false" title="提问：在右侧“提问”面板马上回答，不打断主任务，也不进入上下文（同 /btw）">提问</button>
             </div>
             <div class="composer-spacer"></div>

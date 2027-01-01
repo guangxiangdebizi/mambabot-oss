@@ -359,6 +359,9 @@ input.on('line', line => {
       if (text === 'expired') return finish('', 'failed', { message: '401 token expired, not logged in' });
       if (text.includes('show-history')) return finish(`FIRST:${message.params.input[0].text}`);
       if (text.includes('codex-limit')) {
+        if (text.includes('opaque-action')) notify('item/completed', {
+          threadId, turnId: active, item: { type: 'unknownAction', id: 'external', status: 'completed' },
+        });
         const marker = join(process.env.CODEX_HOME || '/tmp', 'fake-codex-limit');
         if (!existsSync(join(process.env.CODEX_HOME || '/tmp', 'fake-codex-no-limit')) || existsSync(marker)) {
           return finish('', 'failed', { message: "You've hit your usage limit. Upgrade to Pro or try again in 3 days." });

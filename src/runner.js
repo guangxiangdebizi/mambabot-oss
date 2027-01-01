@@ -42,6 +42,7 @@ export class RunManager {
     this.onRunStart = null;
     this.onApprovalChange = null;
     this.onRunSettled = null;
+    this.finishing = new Set(); // The CLI exited, but handoff, snapshots or the final save may still be in flight.
     this.onRunEnd = null;
     this.readPlan = null; // (run) => the plan's use as it is now (plan-usage.js)
     this.onPlanUsage = null; // (run, usage): the plan's windows as the reply's own stream names them
@@ -595,6 +596,7 @@ export class RunManager {
     conv.lastReplyAt = msg.finishedAt;
     this.store.touch(conv);
     msg.status = status;
+    this.finishing.add(msg.id);
     this.active.delete(conv.id);
     this.keepReplay(conv.id, run);
     this.log.info(`回复结束 conv=${conv.id} run=${run.id} status=${status}`);
@@ -603,6 +605,7 @@ export class RunManager {
     const moving = this.onRunSettled?.(run, run.timedOut && !run.outcome ? 'timeout' : status, error || null);
     if (!moving) this.setStatus(run, status, error);
     const done = () => {
+      this.finishing.delete(msg.id);
       this.emit(run, { type: 'end' });
       run.listeners.clear();
       run.onFinished?.();

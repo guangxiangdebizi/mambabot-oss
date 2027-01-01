@@ -34,6 +34,7 @@ const HTTP_LAYER = new Set([
   'src/routes-claude-login.js',
   'src/routes-chat-selection.js',
   'src/routes-chat-extra.js',
+  'src/routes-next-turns.js',
   'src/routes-cli.js',
   'src/routes-codex-accounts.js',
   'src/routes-ecosystem.js',

@@ -23,6 +23,9 @@ export function fallbackControls(t, h, own, effortLabel) {
   const modelField = field('后备模型', model, 'task-fallback-model');
   const effortField = field('后备推理强度', effort, 'task-fallback-effort');
   let changed = false;
+  const show = (pooled = false) => {
+    wrap.hidden = pooled || isAgentId(own.value) || (h.runtimes().length < 2 && !saved);
+  };
 
   const chosen = () => h.runtimes().find((r) => r.id === runtime.value) || null;
   const fillEffort = (keep) => {
@@ -46,7 +49,7 @@ export function fallbackControls(t, h, own, effortLabel) {
   };
   const fillRuntimes = (keep) => {
     // What goes to an agent on another platform is for that one only (the server refuses a backup too).
-    wrap.hidden = isAgentId(own.value) || (h.runtimes().length < 2 && !saved);
+    show();
     runtime.replaceChildren(option('', '不指定（按全局换用设置）'));
     for (const r of h.runtimes()) {
       if (r.id !== own.value) runtime.add(new Option(r.available ? r.name : `${r.name}（不可用）`, r.id));
@@ -70,7 +73,7 @@ export function fallbackControls(t, h, own, effortLabel) {
   wrap.append(field('额度用完时改用', runtime, 'task-fallback'), modelField, effortField,
     el('p', 'sheet-muted', '任务账号额度用完、余额不足、登录失效或电脑离线时，当场换后备在同一对话接着做，完成后仍按任务的接力条件处理。'));
   return {
-    wrap,
+    wrap, show, runtime,
     fields: () => (wrap.hidden && isAgentId(own.value) ? { fallback: null } : changed ? { fallback: runtime.value ? { runtime: runtime.value, model: model.value || null, effort: (model.value && effort.value) || null } : null } : {}),
   };
 }

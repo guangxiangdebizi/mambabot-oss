@@ -19,6 +19,7 @@ import { VERIFICATION_REQUIRED } from './gemini-protocol.js';
 import { AGENT_PROVIDER, catalogKey, idOfRuntime, isAgent } from './runtimes.js';
 import { continueReply } from './continue-reply.js';
 import { continuedTask } from './task-fallback.js';
+import { poolNotice, safeToContinue } from './task-pool.js';
 
 export const FAILOVER_SCOPES = ['all', 'scheduledOnly', 'codexChat'];
 const localCodex = (rt) => rt?.provider === 'codex' && !rt.machine;
@@ -231,6 +232,7 @@ export class Failover {
 
   /** Which runtime and model a reply ran into a limit on, or null (for limit-rerun.js). */
   limitOf(run, status, error) {
+    if (poolNotice(run.msg)) return null;
     if (!LIMIT_KINDS.includes(this.causeOf(run, status, error)?.kind)) return null;
     return { runtime: idOfRuntime(run.msg.requested), model: run.msg.modelUsed || run.msg.requested.model };
   }
@@ -241,6 +243,19 @@ export class Failover {
     const cause = this.chats && this.causeOf(run, status, error);
     if (!cause) return false;
     const taskId = run.scheduledTaskId || msg.scheduledTaskId || null;
+    if (taskId && (poolNotice(msg) || this.scheduler?.get(taskId)?.accountPool != null)) {
+      // A pool is a closed allowlist, even if disabled or edited mid-turn.
+      if (!poolNotice(msg) || !this.pool) return false;
+      if (LIMIT_KINDS.includes(cause.kind)) this.pool.refuse(run);
+      if (!safeToContinue(run)) {
+        run.poolError = '账号不可用，已有操作可能生效。请核对原对话后继续，未自动重试。';
+        return false;
+      }
+      return this.moveInPool(run, taskId, cause, error).catch(err => {
+        run.poolError = '账号池未接管：' + err.message;
+        return false;
+      });
+    }
     const s = this.settingsFor(taskId ? this.scheduler?.get(taskId) : continuedTask(this.scheduler, conv, msg));
     if (!this.applies(Boolean(taskId), msg.requested, cause, s)) return false;
     const user = conv.messages.find((m) => m.id === msg.parentId);
@@ -254,6 +269,42 @@ export class Failover {
     }
     return this.moveOn(run, cause, tried, list, taskId, error)
       .catch((err) => { this.log.warn('自动换用失败', err.message); return false; });
+  }
+
+  async moveInPool(run, taskId, cause, error) {
+    const { conv, msg } = run;
+    const task = this.scheduler.get(taskId);
+    const rec = this.scheduler.runLog.running(run.id);
+    const user = conv.messages.find(m => m.id === msg.parentId);
+    if (!task || !rec || !user || COMPACT_RE.test(textOf(user)) || rec.taskUpdatedAt !== task.updatedAt
+      || rec.taskId !== taskId || rec.conversationId !== conv.id || (task.projectId ?? null) !== (conv.projectId ?? null)
+      || task.model !== msg.requested.model || (task.effort || null) !== (msg.requested.effort || null)) return false;
+    const earlier = poolNotice(msg).failover?.tried || [];
+    const tried = [...new Set([...earlier, idOfRuntime(msg.requested)])];
+    return this.pool.dispatch({ ...task }, tried, async (c, { decision, guard, note }) => {
+      if (this.store.get(conv.id) !== conv || this.runs.isRunning(conv.id) || conv.leafId !== msg.id) return false;
+      const lead = this.lead(msg.requested, c, cause, [...tried, c.id]);
+      lead.accountPool = true;
+      lead.text += ' ' + decision;
+      lead.failover.previous = msg.id;
+      let started = false;
+      try {
+        await continueReply(this.chats, conv, msg, { runtime: c.id, model: c.model, effort: c.effort }, {
+          lead, why: error, task: { ...task, poolGuard: guard },
+          onStarted: id => {
+            started = true;
+            this.scheduler.runLog.alias(run.id, id);
+            return note(id);
+          },
+        });
+        this.announce(conv, lead, cause, taskId);
+        return true;
+      } catch (err) {
+        if (!started) throw err;
+        this.log.warn('接管已启动，对话保存或通知失败', taskId);
+        return true;
+      }
+    });
   }
 
   async moveOn(run, cause, tried, list, taskId, error) {
@@ -283,6 +334,7 @@ export class Failover {
 
   /** scheduler.fire: a task whose own runtime says it cannot take replies starts on the chain. */
   async fireTask(task, fire) {
+    if (task.accountPool != null) return this.pool.fire(task, fire);
     try {
       return await fire(task);
     } catch (err) {

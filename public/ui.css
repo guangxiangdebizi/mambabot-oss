@@ -104,7 +104,7 @@
 :root[data-mod-terminal="off"] .panel-tab[data-panel="terminal"] { display: none; }
 :root[data-mod-browser="off"] .panel-tab[data-panel="browser"] { display: none; }
 :root[data-mod-side="off"] .panel-tab[data-panel="side"],
-:root[data-mod-side="off"] #ask-mode { display: none; }
+:root[data-mod-side="off"] #ask-mode [data-mode="ask"] { display: none; }
 
 /* 4. Declarative layout density, chat column width, sidebar/composer/message visibility */
 :root[data-ui-width="narrow"] { --col: 42rem; }

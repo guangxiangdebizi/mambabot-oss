@@ -2,6 +2,7 @@ import { installCodeCopyHandler, renderMarkdown, renderMarkdownTail } from './ma
 import { hydrateIcons, icon } from './icons.js';
 import { showWaiting } from './waiting.js';
 import { createBanner } from './banner.js';
+import { createNextTurns } from './next-turns.js';
 import { compactAdvice, recordBoundary } from './compact-advice.js';
 import {
   browserSnapshot, close as closeBrowser, helpKindLabel, open as openBrowser, startBrowserEvents, stopBrowserEvents,
@@ -30,7 +31,7 @@ import {
 import { initResizers } from './resize.js';
 import { fitText, keepEnd, measureRoomAbove } from './geometry.js';
 import { watchBar } from './composer-bar.js';
-import { bindComposerMode, showComposerMode } from './composer-mode.js';
+import { bindComposerMode, showComposerMode, showSendAction, composerPlaceholder, queueNotice } from './composer-mode.js';
 import { isHeld, keepBlock, setChildren } from './redraw.js';
 import { guardUnsaved } from './unsaved.js';
 import { installPanelHistory } from './panel-history.js';
@@ -166,10 +167,10 @@ const state = {
   openProjects: new Set(), // expanded in the sidebar
   draftProject: null, // project of a chat that does not exist yet
   defaultDir: '',
-  askMode: 'add', // 'add' goes to the main chat (补充 during a reply), 'ask' is a side question (/btw)
+  askMode: 'add', // 'add' steers a live turn, 'queue' starts a later one, 'ask' stays on the side.
 };
 const MSG_PAGE = 30;
-// Each chat has its own composer: unsent text, uploaded attachments and 补充/提问 mode stay with it.
+// Each chat keeps its own unsent text, attachments and delivery mode.
 const drafts = new Drafts('aw.drafts', { onExternalChange: (keys) => { if (authed) draftTabs.changed(keys); } });
 const draftTabs = createDraftTabs({
   input: ui.input, composer: ui.composer, key: () => composerKey(), files: () => state.attachments,
@@ -798,6 +799,7 @@ document.addEventListener('mb-compact-choice', () => {
 function updateChrome() {
   const conv = state.conv;
   showWaiting(conv, { state, api, toast, reloadCurrent, restoreComposer, saveComposer, stashDraft });
+  nextTurns.show(conv);
   compactAdvice(conv, { api, toast, contextLimit, openHandoffDialog, openStatus, isLive, sendCommand });
   ui.title.textContent = conv?.title || (conv && state.loading ? '加载中…' : '新对话');
   if (conv?.codexCopy) ui.title.textContent = '独立副本 · ' + ui.title.textContent;
@@ -815,56 +817,33 @@ function updateChrome() {
   const gone = outside && !rt && state.runtimes.length > 0;
   if (gone !== (ui.composerError.textContent === GONE)) setError(ui.composerError, gone ? GONE : '');
   const canBtw = rt?.features?.btw !== false && isModuleEnabled('side');
-  if (!canBtw && !hasContent) state.askMode = 'add';
+  const hasNext = Boolean(conv?.nextTurns?.length);
+  if (!hasContent && ((!canBtw && state.askMode === 'ask') || (!live && !hasNext && state.askMode === 'queue'))) state.askMode = 'add';
   const asking = state.askMode === 'ask';
-  ui.askUnavailable.hidden = canBtw || !asking;
+  const queueing = state.askMode === 'queue';
+  const queue = !waits && !outside && (live || hasNext || queueing);
+  ui.askUnavailable.hidden = !(asking && !canBtw || queueing && !queue);
+  if (!ui.askUnavailable.hidden) ui.askUnavailable.firstChild.textContent = queueing ? '排队暂不可用，草稿未发送。' : '提问暂不可用，草稿未发送。';
   const queuedCount = (runMessage()?.queued || []).filter((q) => !q.sending).length;
-  const steerMode = live && !waits && !asking && (queuedCount > 0 || hasContent);
+  const steerMode = live && !waits && state.askMode === 'add' && (queuedCount > 0 || hasContent);
   const showStop = live && (!hasContent || !asking);
   ui.stop.hidden = !showStop;
   ui.send.hidden = live && !hasContent;
-  showComposerMode(ui.askMode, { live, enabled: canBtw, mode: state.askMode });
+  showComposerMode(ui.askMode, { live, enabled: canBtw, queue, mode: state.askMode });
   const lc = getLifecycle();
   const stage = lc?.effectiveStage || 'onboarding';
   const project = currentProject();
   const hasChat = hasMessages();
   const liveSteer = Boolean((runtimeInfo(joins) || rt)?.features?.liveSteer);
-  if (asking) {
-    ui.input.placeholder = '旁路提问，不写入主对话…';
-  } else if (!live) {
-    if (outside) {
-      ui.input.placeholder = gone ? '先换一个服务' : `发给「${who}」，只发这段文字`;
-    } else if (stage === 'onboarding') {
-      ui.input.placeholder = coarse.matches ? '输入消息，或点 + 传文件与用指令' : '问点什么，支持粘贴图片、拖入文件或输入 / 指令';
-    } else if (project && !hasChat) {
-      ui.input.placeholder = `在「${project.name}」中发消息…`;
-    } else {
-      ui.input.placeholder = hasChat ? '继续对话…' : '有什么想聊的？';
-    }
-  } else if (waits) {
-    ui.input.placeholder = '等它回应后再发下一条';
-  } else if (stage === 'onboarding') {
-    ui.input.placeholder = liveSteer ? `发送后将追加到 ${who} 的下一步` : `排队补充给 ${who}（快进键立即打断）`;
-  } else {
-    ui.input.placeholder = liveSteer ? '追加到下一步…' : '继续补充…';
-  }
-  if (ui.composerHint) {
-    const steerHint = live && !waits && !asking && hasContent && lc?.effective?.showSteerHint;
-    if (steerHint) {
-      ui.composerHint.textContent = liveSteer ? 'Enter 追加到下一步 · ⌘/Ctrl + Enter 立即打断' : 'Enter 排队补充 · ⌘/Ctrl + Enter 立即打断';
-      ui.composerHint.dataset.mode = 'steer';
-    } else {
-      ui.composerHint.textContent = waits ? '等它回应后再发下一条' : 'Enter 发送 · Shift + Enter 换行 · / 调出指令';
-      delete ui.composerHint.dataset.mode;
-    }
-  }
-  ui.send.setAttribute('aria-label', asking ? '旁路提问' : (live && !waits ? (liveSteer ? '追加到当前任务的下一步' : '排队补充到当前任务') : '发送'));
+  ui.input.placeholder = composerPlaceholder({ queueing, asking, hasNext, live, outside, gone, who,
+    onboarding: stage === 'onboarding', touch: coarse.matches, project, hasChat, waits, liveSteer });
+  const paused = showSendAction(ui, { live, waits, asking, queueing, hasNext, blocked, liveSteer,
+    steerHint: steerMode && hasContent && lc?.effective?.showSteerHint });
   const stopping = runMessage()?.status === 'stopping';
   syncStopButton(ui.stop, ui.steerBtn, { live, stopping, steerMode, hasDraft: hasContent, blocked, queuedCount });
   syncTranslate();
   ui.send.disabled = state.sending || waits || translating() || state.loading || Boolean(conv?.failed || conv?.waitingSend) || Boolean(blocked)
-    || !hasContent || !modelsOf().length || !ui.askUnavailable.hidden;
-  ui.send.title = blocked || (waits ? '等它回应后再发下一条' : asking ? '旁路提问' : (live ? (liveSteer ? '发送后将在当前步骤完成后追加生效（不打断）' : '排队补充（不打断当前工作）') : '发送'));
+    || !hasContent || !modelsOf().length || !ui.askUnavailable.hidden || paused || (queueing && !queue);
   ui.convMenuBtn.hidden = !conv?.id || state.loading;
   ui.projChip.hidden = !project;
   ui.projChipName.textContent = project?.name || '';
@@ -1609,13 +1588,16 @@ async function send(extra = {}) {
   if (blocked) { setError(ui.composerError, blocked); return; }
   setError(ui.composerError, '');
   if (fromComposer && !ui.askUnavailable.hidden) return;
-  if (fromComposer && state.askMode !== 'ask' && !ready.length && (handleFastCommand(text) || handleHandoffCommand(text))) {
+  const queueReply = fromComposer && state.askMode === 'queue' && (isLive() ? state.run.messageId : state.conv?.leafId);
+  if (fromComposer && state.askMode === 'queue' && (!queueReply || ui.send.disabled)) return;
+  if (fromComposer && state.askMode === 'add' && !ready.length && (handleFastCommand(text) || handleHandoffCommand(text))) {
     ui.input.value = '';
     saveComposer();
     autosize();
     return;
   }
   const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/);
+  if (queueReply && btw) { setError(ui.composerError, '旁路提问不能排队。请切到「提问」，或去掉 /btw 再排队。'); return; }
   if (btw || (fromComposer && state.askMode === 'ask')) {
     const question = btw ? (btw[1] || '').trim() : text;
     if (!question) { setError(ui.composerError, '用法：/btw 你的问题'); return; }
@@ -1631,10 +1613,12 @@ async function send(extra = {}) {
     askSide(question);
     return;
   }
-  const sent = fromComposer && wantsTranslation(text) ? await translated(text) : undefined; // 发送前翻译
+  if (!queueReply && !isLive() && state.conv?.nextTurns?.length) { toast('请先处理排队消息'); return; }
+  const sent = fromComposer && wantsTranslation(text) ? await translated(text, queueReply ? { kind: 'queue' } : {}) : undefined;
   if (sent === null || (sent && state.sending)) return;
   const payload = sent ? sent.text : text;
   const translation = sent?.translation || undefined;
+  if (queueReply) return nextTurns.send(queueReply, payload, ready, translation);
   if (isLive()) { sendFollowup(payload, ready, translation); return; }
   state.sending = true;
   const saved = { text: ui.input.value, attachments: state.attachments.slice() };
@@ -1733,6 +1717,8 @@ async function send(extra = {}) {
 
 /** What the outbox keeps of the composer until a send is answered. */
 const keptDraft = (conv, saved) => ({ key: draftKey(conv), text: saved.text, files: serializeReady(saved.attachments) });
+const nextTurns = createNextTurns({ state, ui, api, deliver, toast, drafts, draftKey, keptDraft, saveComposer, loadComposer,
+  renderAttachments, autosize, updateChrome, reloadCurrent });
 
 /** Messages an earlier page was still sending when it was reloaded or closed. */
 function finishSends() {
@@ -1744,12 +1730,12 @@ function finishSends() {
       moveComposer(draft.pendingKey, `c:${id}`);
       if (state.conv?.id === id) reloadCurrent();
       else if (res.conversation && !state.conv && !ui.input.value.trim() && !state.attachments.length) openConversation(id);
-      toast('刚才没发完的消息已经发出');
+      toast(path.endsWith('/next-turns') ? queueNotice(res.queueStatus) : '刚才没发完的消息已经发出');
     },
     back(draft, why) {
       saveComposer();
       moveComposer(draft.pendingKey, draft.key);
-      drafts.giveBack(draft.key, draft.text, draft.files.map((f) => ({ ...f, key: `back-${f.id}`, status: 'ready', url: f.image ? `/api/uploads/${encodeURIComponent(f.id)}` : null })));
+      drafts.giveBack(draft.key, draft.text, draft.files.map((f) => ({ ...f, key: `back-${f.id}`, status: 'ready', url: f.image ? `/api/uploads/${encodeURIComponent(f.id)}` : null })), draft.askMode);
       if (draft.key === composerKey()) loadComposer();
       toast(why ? `有一条消息没有发出：${why}。内容已放回输入框` : '有一条之前没发出的消息，内容已放回输入框');
     },
@@ -1955,7 +1941,7 @@ draftAutosave(ui.input, () => { if (authed) saveComposer(); });
 ui.input.addEventListener('keydown', (e) => {
   if (handleMentionKey(e)) return;
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse.matches) return;
-  if ((e.metaKey || e.ctrlKey) && isLive() && state.askMode !== 'ask') {
+  if ((e.metaKey || e.ctrlKey) && isLive() && state.askMode === 'add') {
     e.preventDefault();
     steerCtrl.steerNow({ includeComposer: true });
     return;

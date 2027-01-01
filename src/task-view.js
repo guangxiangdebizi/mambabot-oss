@@ -14,6 +14,7 @@ export const taskView = (t) => ({
   stallTimeoutSec: t.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
   notifyMode: t.notifyMode || 'on_error', requireOk: !!t.requireOk,
   ...(t.lastHandoffSkipped ? { lastHandoffSkipped: true } : {}),
+  ...(t.accountPool != null ? { accountPool: t.accountPool } : {}),
   runtime: runtimeId(t.provider || 'claude', t.account, t.machine), model: t.model, effort: t.effort, fallback: t.fallback || null, target: t.target, nextRunAt: t.nextRunAt, lastRunAt: t.lastRunAt,
   lastStatus: t.lastStatus, lastError: t.lastError, ...(t.lastOutcome ? { lastOutcome: t.lastOutcome, lastSummary: t.lastSummary } : {}),
   ...(t.rerun ? { rerun: t.rerun.text } : {}), stats: t.stats || null,

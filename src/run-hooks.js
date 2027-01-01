@@ -70,6 +70,7 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
   };
   const emitConv = (run) => events.emit('conv', { action: 'state', conversation: conversationSummary(run.conv, runs) });
   runs.onRunStart = (run) => {
+    failover?.pool?.observeStart(run);
     emitConv(run);
     turnFiles.begin(run, questionOf(run));
   };
@@ -141,6 +142,7 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
     if (run.conv?.id) analyticsEngine?.invalidateConv(run.conv.id);
   };
   runs.onRunSettled = (run, status, error) => {
+    failover?.pool?.observeEnd(run, status);
     if (status === 'done') onReplied?.(run.msg).catch(() => {});
     // A reply moving to the next runtime of the owner's chain (failover.js) leaves its outcome to the new one.
     const moving = failover?.take(run, status, error);
@@ -166,7 +168,7 @@ export function wireRunHooks({ runs, events, notifications, policy, audit, usage
       const tokens = run.msg?.usage ? (u.inputTokens || 0) + (u.outputTokens || 0) + (u.cacheReadTokens || 0) : null;
       const output = (run.msg?.parts || []).filter(p => p.type === 'text').map(p => p.text).join('\n');
       const limit = failover?.limitOf(run, status, error) || null;
-      scheduler.recordRunResult(taskId, run.id, { status, error, output, costUsd: u.costUsd ?? null, tokens, replyId: run.msg.id, limit })
+      scheduler.recordRunResult(taskId, run.id, { status, error: run.poolError || error, output, costUsd: u.costUsd ?? null, tokens, replyId: run.msg.id, limit })
         .catch(() => scheduler.log.warn('任务结算失败 task=' + taskId));
     } else if (status === 'error' || status === 'timeout') {
       notifications.dispatch({

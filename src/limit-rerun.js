@@ -53,6 +53,9 @@ export class LimitRerun {
 
   /** Takes over what the owner is told of a run that failed on a limit; false: tell it as it is. */
   hold(task, rec, { runtime, model, prompt }) {
+    // A pool may be ranked again before dispatch, never replayed outside
+    // the pool on the profile of a previous (possibly side-effecting) turn.
+    if (task.accountPool != null && rec.replyId) return false;
     if (rec.trigger === 'rerun') return false;
     // An edit cancels retries, even if the failure arrives *after* the edit. One-off
     // tasks automatically disable themselves on start without changing this revision.
@@ -214,6 +217,7 @@ export class LimitRerun {
 
   /** scheduler.fire for a reply that had begun: another version of it, on the same service, that knows what is done. */
   async goOn(task, plan) {
+    if (task.accountPool != null) throw new Error('不会在账号池外重试已启动的任务');
     const conv = this.store.get(plan.conversationId);
     const msg = conv.messages.find((m) => m.id === plan.replyId);
     const { model, effort } = msg.requested;

@@ -82,7 +82,9 @@ function inspectBar() {
   const rects = shown.map((n) => [n.id || n.dataset.mode, n.getBoundingClientRect()]);
   for (const [id, r] of rects) if (r.left < box.left - 0.5 || r.right > box.right - 4) bad.push(`${id} leaves the box: ${Math.round(r.right)} > ${Math.round(box.right)}`);
   if (visible(slot)) rects.push(['tools', s]);
-  rects.forEach(([a, r], i) => rects.slice(i + 1).forEach(([b, q]) => { if (r.right - 0.5 > q.left && q.right - 0.5 > r.left) bad.push(`${a} over ${b}`); }));
+  rects.forEach(([a, r], i) => rects.slice(i + 1).forEach(([b, q]) => {
+    if (r.right - 0.5 > q.left && q.right - 0.5 > r.left && r.bottom - 0.5 > q.top && q.bottom - 0.5 > r.top) bad.push(`${a} over ${b}`);
+  }));
   for (const id of ['send', 'stop']) {
     const n = document.getElementById(id);
     if (!visible(n)) continue;
@@ -202,6 +204,8 @@ const parts = {
       await sweep('running');
       await page.fill('#input', '补充一句');
       await sweep('add-draft');
+      await page.click('#ask-mode [data-mode=queue]');
+      await sweep('queue-draft');
       await page.click('#ask-mode [data-mode=ask]');
       await sweep('ask-draft');
       await page.click('#ask-mode [data-mode=add]');

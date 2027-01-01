@@ -1,7 +1,8 @@
 // A waiting message belongs to its chat, not to the browser tab or a live CLI.
 // It disappears in the same save as the turn it becomes (routes-chat.js).
-export function replyQueue({ store, room, start, notify, log = console }) {
+export function replyQueue({ store, room, start, notify, next, log = console }) {
   let draining, again = false, closed = false;
+  const candidate = (conv) => conv?.pendingSend || next?.ready(conv);
 
   async function saved(conv) {
     store.touch(conv);
@@ -13,18 +14,19 @@ export function replyQueue({ store, room, start, notify, log = console }) {
     do {
       again = false;
       if (!room()) return;
-      const waiting = store.list().filter((c) => c.pendingSend && !c.pendingSend.error)
-        .sort((a, b) => a.pendingSend.at.localeCompare(b.pendingSend.at));
+      const waiting = store.list().map((c) => ({ id: c.id, job: candidate(c) }))
+        .filter(({ job }) => job && !job.error).sort((a, b) => a.job.at.localeCompare(b.job.at));
       for (const { id } of waiting) {
         if (closed || !room()) return;
         const conv = store.get(id);
-        const job = conv?.pendingSend;
+        const job = candidate(conv);
         if (!job || job.error) continue;
         try {
           await start(conv, job);
         } catch (err) {
-          if (closed || conv.pendingSend !== job || store.get(id) !== conv) continue;
+          if (closed || store.get(id) !== conv || candidate(conv) !== job) continue;
           if (err.capacity) { again = room(); break; }
+          if (job.next) { await next.pause(conv, job, err.message || '未能开始回复'); continue; }
           job.error = err.message || '未能开始回复';
           await saved(conv);
         }

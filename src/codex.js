@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './fsutil.js';
 import { readCodexAuthMeta } from './codex-accounts.js';
+import { poolIdentity } from './task-pool-config.js';
 import { closeChildTree, eachLine, managedSpawnOptions } from './proc.js';
 import { APP_VERSION } from './version.js';
 import { carryOver } from './handoff.js';
@@ -35,6 +36,7 @@ export {
 
 const MAX_LINE = 16 * 1024 * 1024;
 const TURN_START = new Set(['turn/start', 'thread/compact/start']);
+const READ_ONLY_ITEMS = new Set(['userMessage', 'agentMessage', 'reasoning', 'plan', 'contextCompaction', 'webSearch']);
 export const AUTH_ERROR = /not logged in|unauthorized|authentication|login.*required|token.*expired|401/i;
 
 // How long Codex may take to answer. Starting it on a laptop that is busy or slow took more than
@@ -373,6 +375,17 @@ export class CodexRunner {
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const client = this.connect(run, { servers: opts.mcpServers || [], permissionMode: opts.permissionMode, extensionPlan });
     await client.open();
+    if (opts.poolIdentity) {
+      // A profile can be signed into another workspace between selection and
+      // launch. Verify the process that will receive the task, before threads.
+      const { account, workspaceRouting } = await client.request('account/read');
+      const workspace = workspaceRouting?.chatgptAccountId || (await readCodexAuthMeta(run.codexHome)).accountId;
+      if (account?.type !== 'chatgpt' || !workspace || !account.email
+        || poolIdentity(['codex', account.email, workspace].join('|')) !== opts.poolIdentity) {
+        throw new Error('账号池登录身份已变更，未发送任务');
+      }
+      await run.recorded;
+    }
     if (registry) await registry.verify(client, run.cwd, extensionPlan);
     if (run.stopRequested || run.terminated) return manager.finish(run, 0);
     const user = run.conv.messages.find((m) => m.id === run.msg.parentId);
@@ -403,6 +416,7 @@ export class CodexRunner {
     }
     const continued = Boolean(thread);
     if (!thread) thread = await call((p) => client.startThread(p), { ...base, ephemeral: false });
+    if (opts.poolIdentity && thread.model !== opts.model) throw new Error('账号池返回了不同的模型，未发送任务');
     if (base.modelProvider && (thread.modelProvider !== base.modelProvider || thread.model !== base.model)) throw new Error('Codex 服务商或模型不匹配，未发送消息');
     run.msg.codexThreadId = client.threadId; run.msg.codexPersistent = true;
     run.conv.tips = { ...(run.conv.tips || {}), [`codex:${client.threadId}`]: run.msg.id };
@@ -471,6 +485,9 @@ export class CodexRunner {
   }
   update(run, method, params) {
     if (run.finished) return;
+    // Some CLI items have no rendered part. Unknown actions must not be replayed.
+    if (run.msg.scheduledTaskId && (method === 'item/started' || method === 'item/completed')
+      && !READ_ONLY_ITEMS.has(params.item?.type)) run.msg.poolUnsafe = true;
     if (method === 'thread/tokenUsage/updated' && run.inTurn && params.tokenUsage?.last) run.usage = sumUsage(run.usage, params.tokenUsage.last);
     run.textPart ||= new Map(); run.agents ||= new Map();
     noteSubAgents(run, method, params);

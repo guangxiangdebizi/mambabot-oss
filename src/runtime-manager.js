@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { GeminiService } from './gemini.js';
 import { GeminiLogin, accountLabel, baseAccounts, profilesRoot, scanProfiles } from './gemini-accounts.js';
 import { CodexService } from './codex.js';
+import { canPoolService } from './task-pool-config.js';
 import {
   AUTH_FILE, CodexLogin, baseCodexAccounts, codexAccountLabel, codexIdentity, codexProfilesRoot, insideCodexProfiles, scanCodexProfiles,
 } from './codex-accounts.js';
@@ -455,6 +456,7 @@ export async function createRuntimeManager({ cfg, log, catalog, getPrefs, agents
       return {
         id: runtimeId(p, account), provider: p, account, name, ...(short ? { short } : {}), detail, ...status(key),
         features: featuresOf({ provider: p, account }),
+        ...(p === 'codex' && canPoolService(codexServices.get(account)) ? { poolEligible: true } : {}),
         defaultModel: defaultSel(key), models: withFresh(catalog.modelsFor(key)),
       };
     };

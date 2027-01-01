@@ -228,7 +228,8 @@ export function createChatActions({
       if (c.compactHintClosed && !state.conv.compactHintClosed) { state.conv.compactHintClosed = true; updateChrome(); }
       // Another tab started or settled a run on this open chat -> catch up seamlessly.
       const waiting = state.conv.waitingSend ? (state.conv.waitingSend.error ? 'failed' : 'queued') : undefined;
-      if (!state.sending && c.waiting !== waiting) reloadCurrent();
+      if ((c.nextRevision ?? null) !== (state.conv.nextRevision ?? null)) reloadCurrent();
+      else if (!state.sending && c.waiting !== waiting) reloadCurrent();
       else if (c.running && !isLive()) reloadCurrent();
       else if (!c.running && isLive()) reloadCurrent();
     }

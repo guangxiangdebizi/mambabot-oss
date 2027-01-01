@@ -37,7 +37,9 @@ export function codexResets(response, email, now = Date.now()) {
 
 export function codexUsage(raw, email) {
   const response = raw || {};
-  const rate = response.rateLimits || Object.values(response.rateLimitsByLimitId || {})[0];
+  // The order of feature-specific buckets says nothing about the plan itself.
+  const legacy = response.rateLimits;
+  const rate = response.rateLimitsByLimitId?.codex || (!legacy?.limitId || legacy.limitId === 'codex' ? legacy : null);
   const limits = ['primary', 'secondary'].filter(k => rate?.[k]).map(k => ({
     name: k === 'primary' ? 'Codex 主额度' : 'Codex 长周期额度', percent: rate[k].usedPercent,
     resetsAt: rate[k].resetsAt ? isoOfSec(rate[k].resetsAt) : null,

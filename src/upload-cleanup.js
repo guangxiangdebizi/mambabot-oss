@@ -192,7 +192,8 @@ export class UploadCleanup {
     const items = this.#olderThan(days).filter((u) => {
       const ref = this.report.refs.get(u.id);
       if (![...(ref?.chats || [])].some((id) => chosen.has(id)) || !within(u.path, this.uploads.root)) return false;
-      const why = ref.elsewhere.size ? 'elsewhere' : [...ref.chats].some((id) => !chosen.has(id)) ? 'other' : [...ref.chats].some((id) => this.runs.isRunning(id) || this.store.items.get(id)?.pendingSend) ? 'running' : null;
+      const inUse = (id) => this.runs.isRunning(id) || this.store.items.get(id)?.pendingSend || this.store.items.get(id)?.nextTurns;
+      const why = ref.elsewhere.size ? 'elsewhere' : [...ref.chats].some((id) => !chosen.has(id)) ? 'other' : [...ref.chats].some(inUse) ? 'running' : null;
       if (why) kept[why].push(u);
       return !why;
     });

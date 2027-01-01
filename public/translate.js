@@ -2,6 +2,7 @@
 // by the service chosen for this (src/translate.js), then sends it. The text stays in the composer
 // until it has gone, so nothing is lost by cancelling, failing, reloading or switching chats.
 import { el } from './dom.js';
+import { queueNotice } from './composer-mode.js';
 import { callAccounts, field, modelChoice, option } from './model-choice.js';
 import { openMenu } from './popover-ui.js';
 import { registerWidgetRunners, setWidgetState } from './widget-registry.js';
@@ -244,10 +245,13 @@ async function sendElsewhere(pin, sent) {
   const base = `/api/conversations/${pin.convId}`;
   const asNext = () => h.deliver(`${base}/messages`, { ...message, parentId: pin.parentId, ...pin.sel });
   const asFollowup = () => h.deliver(`${base}/followups`, { ...message, replyId: pin.parentId });
+  let receipt;
   try {
     if (!pin.convId) {
       const res = await h.deliver('/api/conversations', { ...pin.sel, projectId: pin.projectId || undefined, message });
       adoptChat(pin.chat, `c:${res.conversation.id}`);
+    } else if (pin.kind === 'queue') {
+      receipt = await h.deliver(`${base}/next-turns`, { ...message, replyId: pin.parentId });
     } else if (pin.kind === 'steer') {
       await h.api(`${base}/steer`, { method: 'POST', body: { ...message, replyId: pin.parentId, idemKey: newId(), ...pin.sel } });
     } else if (pin.live) {
@@ -257,7 +261,7 @@ async function sendElsewhere(pin, sent) {
     }
     if (pin.kind === 'edit') pin.onDelivered?.();
     else h.dropDraft(pin.chat, original);
-    h.toast('已译好并发到原来的对话');
+    h.toast(pin.kind === 'queue' ? queueNotice(receipt?.queueStatus) : '已译好并发到原来的对话');
   } catch (err) {
     if (err.status !== 401) h.toast(`另一个对话没有发出：${err.message}。原文还在那里`);
   }

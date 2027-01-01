@@ -15,17 +15,21 @@ const timingFields = {
   runAt: { type: 'string', description: '单次执行时间，ISO 8601；不带时区时按服务器时间解释' },
   timeoutSec: { type: 'integer', minimum: 60, maximum: 14400, description: '可选：最长总运行上限（秒，默认 3600，即 60 分钟）' },
   stallTimeoutSec: { type: 'integer', minimum: 0, maximum: 3600, description: '可选：连续无输出响应超时（秒，默认 600，即 10 分钟；0 表示关闭卡死检测）' },
+  accountPool: {
+    type: ['array', 'null'], items: { type: 'string' }, minItems: 1,
+    description: '仅在所有者指定的账号中按剩余额度调度，不使用全局换用链。填 runtimes 中 poolEligible=true 的服务器 Codex 订阅账号 runtime 列表。任务 runtime 不会自动加入。必须明确指定 model 和支持的 effort，不可同时设置 fallback；null 恢复固定账号。',
+  },
   fallback: {
     type: ['object', 'null'], required: ['runtime'], additionalProperties: false,
     properties: { runtime: { type: 'string' }, model: { type: ['string', 'null'] }, effort: { type: ['string', 'null'] } },
-    description: '这个任务的后备服务：任务的服务额度用完、余额不足、登录失效或电脑离线时，服务器当场换它在同一对话接着做，成功后照常接力。不要另建任务轮询监看额度。null 为不设（跟随全局换用设置）。',
+    description: '这个任务的后备服务：任务的服务额度用完、余额不足、登录失效或电脑离线时，服务器当场换它在同一对话接着做，成功后照常接力。不要另建任务轮询监看额度。null 为不设（未启用账号池时跟随全局换用设置）。',
   },
 };
 
 export const SCHEDULED_TASK_TOOLS = [
   {
     name: 'list_scheduled_tasks',
-    description: '列出所有者在 assistant-web 里的定时任务（id、名称、cron、指令、AI 服务 runtime、模型、推理强度、启用状态、通知方式、下次/上次运行时间和结果），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。找某个任务先用 query。每个任务固定在自己的 runtime 上运行；列表里没写的字段是默认值，没写 model/effort 表示用该服务的默认模型/强度。',
+    description: '列出所有者在 assistant-web 里的定时任务（id、名称、cron、指令、AI 服务 runtime、账号池 accountPool、模型、推理强度、启用状态、通知方式、下次/上次运行时间和结果），以及可选的 AI 服务（runtimes，每个带默认模型和可选模型及其推理强度）。找某个任务先用 query。未设置 accountPool 时按任务的 runtime 运行；列表里没写的字段是默认值，没写 model/effort 表示用该服务的默认模型/强度。',
     inputSchema: {
       type: 'object',
       properties: {

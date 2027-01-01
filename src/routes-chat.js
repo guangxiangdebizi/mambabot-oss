@@ -22,6 +22,7 @@ import { readTranslation } from './translate-meta.js';
 import { DEFAULT_STALL_TIMEOUT_SEC, DEFAULT_TASK_TIMEOUT_SEC } from './run-watchdog.js';
 import { reportNote } from './scheduled-task-tools.js';
 import { replyQueue } from './reply-queue.js';
+import { createNextTurns } from './routes-next-turns.js';
 import { projectDispatch } from './project-dispatch.js';
 import { compactionHistory } from './compactions.js';
 
@@ -43,7 +44,11 @@ export function createChatRoutes({
   const reserved = new Set();
   const room = () => runs.activeCount + [...reserved].filter((id) => !runs.isRunning(id)).length < maxRuns();
   const notify = (conv) => events?.emit('conv', { action: 'upsert', conversation: summary(conv, runs) });
-  const queue = replyQueue({ store, room, notify, start: (conv, job) => sendMessage(conv, job.body, job.clientId, job.sourceId, job) });
+  const next = createNextTurns({ store, runs, reserved, projects, uploads, sends, readInput, runtimeOf, notify, wake: () => queue.wake() });
+  const queue = replyQueue({ store, room, notify, next, start: (conv, job) => {
+    const body = job.next ? { ...job.body, parentId: conv.nextTurns.leafId } : job.body;
+    return sendMessage(conv, body, job.clientId, job.sourceId, job);
+  } });
   const dispatch = projectDispatch({ store, runs, projects, projectConfig, runtimeOf, resolveRuntime, queue, create: startConversation, send: sendMessage });
 
   function capacity() {
@@ -207,8 +212,8 @@ export function createChatRoutes({
     if (body.dontAskAgain === true) conv.agentOk = shown;
   }
 
-  function preflight(conv, { bypassMaxRuns = false, job } = {}) {
-    if (conv.pendingSend !== job) throw new HttpError(409, '排队消息已变更，请先查看队列');
+  function preflight(conv, { bypassMaxRuns = false, job, continuing = false } = {}) {
+    next.check(conv, job, continuing || (bypassMaxRuns && reserved.has(conv.id)));
     if (runs.isRunning(conv.id)) throw new HttpError(409, '这个对话正在回复中');
     if (!bypassMaxRuns && !room()) throw capacity();
   }
@@ -248,7 +253,7 @@ export function createChatRoutes({
     parentId, userMessage, content, sel, resume, carry = null, compact = false, offline = false,
     clientId = null, permissionModeOverride = null, timeoutSec = 0, stallTimeoutSec = 0, scheduledTaskId = null, lead = null,
     expectedLeaf = undefined, appendUser = false, expectedProjectId = undefined, firstTitle = '', record = null,
-    job, sourceId, transfer = false,
+    job, sourceId, transfer = false, poolGuard = null, continuing = false,
   }) {
     const prefs = getPrefs();
     const projObj = conv.projectId ? projects.get(conv.projectId) : null;
@@ -276,7 +281,7 @@ export function createChatRoutes({
     let titled = false; // by this very turn: another tab may have sent the first message meanwhile
     // Async setup can outlive a branch change, a delete or a new reply from another device.
     const launch = (options) => {
-      const before = { leafId: conv.leafId, settings: conv.settings, title: conv.title };
+      const before = { leafId: conv.leafId, settings: conv.settings, title: conv.title, nextTurns: conv.nextTurns };
       const count = conv.messages.length;
       const hadJob = job && conv.pendingSend === job;
       try {
@@ -290,10 +295,14 @@ export function createChatRoutes({
           throw new HttpError(409, '对话或项目已变更，请刷新后重试');
         }
         if (sourceId && (isAgent(sel) || !dispatch.allowed(conv, sourceId, expectedProjectId))) throw new HttpError(409, '派活授权或项目已变更');
-        if (queue.closed || conv.pendingSend !== job) throw new HttpError(409, '排队状态已变更');
+        if (queue.closed) throw new HttpError(409, '服务正在重启');
+        next.check(conv, job, continuing || (transfer && reserved.has(conv.id)));
+        if (conv.nextTurns && isAgent(sel)) throw new HttpError(409, '外部智能体需要逐条确认，不能排队发送');
         // No await between this check and runs.start: concurrent model/remote probes may finish together.
         if (!(transfer && reserved.has(conv.id)) && !room()) throw capacity();
-        if (job) delete conv.pendingSend;
+        if (poolGuard) options.poolIdentity = poolGuard(sel);
+        if (hadJob) delete conv.pendingSend;
+        next.advance(conv, job, assistantMessage.id);
         if (firstTitle && !conv.title) { conv.title = firstTitle; titled = true; }
         if (appendUser) conv.messages.push(userMessage);
         conv.messages.push(assistantMessage);
@@ -400,7 +409,7 @@ export function createChatRoutes({
   }
 
   async function sendMessage(conv, body, clientId, sourceId, job, ready) {
-    const expectedLeaf = job ? job.leafId : conv.leafId ?? null;
+    const expectedLeaf = job?.next ? body.parentId : job ? job.leafId : conv.leafId ?? null;
     const expectedProjectId = job ? job.projectId : conv.projectId ?? null;
     const project = expectedProjectId ? projects.get(expectedProjectId) : null;
     const check = () => {
@@ -519,7 +528,8 @@ export function createChatRoutes({
   async function answerAgain(conv, body, clientId = null, extra = {}) {
     const userMessage = conv.messages.find((m) => m.id === body.userMessageId && m.role === 'user');
     if (!userMessage) throw new HttpError(400, '找不到要重新生成的消息');
-    preflight(conv);
+    const continuing = Boolean(extra.expectedLeaf && extra.expectedLeaf === conv.leafId);
+    preflight(conv, { continuing });
     await ensureRemote(typeof body.runtime === 'string' && body.runtime ? resolveRuntime(body.runtime) : runtimeOf(conv));
     const text = userMessage.parts.map((x) => x.text || '').join('');
     const { sel, lead, cause } = await chatSelection(body, conv, !extra.lead && !COMPACT_RE.test(text));
@@ -530,7 +540,7 @@ export function createChatRoutes({
     const again = conv.messages.some((m) => m.parentId === userMessage.id && m.delivery?.sentAt && m.account === sel.account);
     if (!extra.lead) agentGate(sel, conv, { text, files }, body, again);
     const content = await contentFor(text + (extra.continuation || '') + (extra.scheduledTaskId ? runNote(text, sel) : ''), files, sel);
-    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, clientId, lead, ...extra });
+    const { assistantMessage, run } = await startTurn(conv, { parentId: userMessage.parentId, userMessage, content, sel, resume: plan.resume, carry: plan.carry, clientId, lead, continuing, ...extra });
     extra.onStarted?.(run.id);
     if (lead) failover.announce(conv, lead, cause);
     await store.saveNow(conv);
@@ -555,7 +565,7 @@ export function createChatRoutes({
 
   async function patchConversation(req, res, conv) {
     const body = await readBody(req);
-    if (conv.pendingSend && ['settings', 'leafId', 'projectId', 'archived'].some((k) => k in body)) throw new HttpError(409, '请先撤回排队消息');
+    if ((conv.pendingSend || conv.nextTurns) && ['settings', 'leafId', 'projectId', 'archived'].some((k) => k in body)) throw new HttpError(409, '请先撤回排队消息');
     if (body.compactHintClosed === true) conv.compactHintClosed = true;
     if (typeof body.title === 'string') {
       const title = body.title.replace(/\s+/g, ' ').trim();
@@ -566,7 +576,9 @@ export function createChatRoutes({
     if (body.settings && typeof body.settings === 'object') {
       const rt = typeof body.settings.runtime === 'string' && body.settings.runtime ? resolveRuntime(body.settings.runtime) : runtimeOf(conv);
       if (!rt) throw new HttpError(400, '没有这个 AI 服务或账号');
-      conv.settings = await validateSettingsPatch(body.settings, rt, conv);
+      const settings = await validateSettingsPatch(body.settings, rt, conv);
+      if (conv.pendingSend || conv.nextTurns) throw new HttpError(409, '请先撤回排队消息');
+      conv.settings = settings;
     }
     if (typeof body.leafId === 'string') {
       if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，暂时不能切换分支');
@@ -624,6 +636,7 @@ export function createChatRoutes({
           ...(meterOf ? { contextMeter: meterOf(conv, conv.leafId) } : {}) };
       }
       view.waitingSend = null;
+      view.nextTurns = next.view(conv);
       view.autoCompactions = compactionHistory(conv);
       if (conv.pendingSend) {
         const { id, body, error } = conv.pendingSend;
@@ -655,9 +668,11 @@ export function createChatRoutes({
     if (action === 'regenerate' && method === 'POST') return regenerate(req, res, conv);
     if (action === 'status' && method === 'GET') return conversationStatus(res, conv);
     if (!action && method === 'DELETE') {
+      if (conv.nextTurns) throw new HttpError(409, '请先撤回排队的问题');
       if (runs.isRunning(conv.id)) throw new HttpError(409, '请先停止正在进行的回复');
       for (const b of conv.btw || []) side.cancel(b.id);
       await shares.removeForConv(conv.id);
+      if (conv.nextTurns || runs.isRunning(conv.id)) throw new HttpError(409, '对话正在回复或排队中');
       await store.delete(conv.id);
       events?.emit('conv', { action: 'delete', id: conv.id });
       return sendJson(res, 200, { ok: true });
@@ -679,6 +694,7 @@ export function createChatRoutes({
       }
     }
     if (action === 'messages' && method === 'POST') return postMessage(req, res, conv);
+    if (action === 'next-turns') return next.handle(req, res, conv, method, sub);
     if (action === 'followups' && !sub && method === 'POST') return steer.postFollowup(req, res, conv);
     if (action === 'followups' && sub && method === 'DELETE') return steer.deleteFollowup(res, conv, sub);
     if (action === 'steer' && method === 'POST') return steer.steerConversation(req, res, conv);
@@ -725,7 +741,7 @@ export function createChatRoutes({
     // Read the binding after remote checks. Sidebar moves never migrate the CLI session directory.
     let conv = task.target === 'same' && task.conversationId ? store.get(task.conversationId) : null;
     if (conv && ((conv.projectId ?? null) !== (task.projectId ?? null) || cwdOf(conv) !== (proj?.dir || cfg.claudeCwd))) conv = null;
-    if (conv && (runs.isRunning(conv.id) || conv.pendingSend)) throw busy('目标对话正在回复或排队中');
+    if (conv && (runs.isRunning(conv.id) || conv.pendingSend || conv.nextTurns)) throw busy('目标对话正在回复或排队中');
     const body = { runtime: idOfRuntime(runtime), model: task.model || '', effort: task.effort || '' };
     let plan = null;
     let sel = null;
@@ -750,6 +766,7 @@ export function createChatRoutes({
     if (!conv.title) conv.title = makeTitle(`定时：${task.name}`);
     const { run } = await startTurn(conv, {
       appendUser: true, expectedLeaf: parentId, expectedProjectId: task.projectId ?? null,
+      poolGuard: task.poolGuard,
       parentId, userMessage, content: task.prompt + chatNote(task.prompt, sel) + runNote(task.prompt, sel), sel, resume: plan ? plan.resume : null, carry: plan?.carry || null,
       permissionModeOverride: task.permissionMode || 'inherit', timeoutSec: task.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: task.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC, scheduledTaskId: task.id, lead: task.failoverLead || null, record: task.onStarted,
     }).catch(async (err) => {

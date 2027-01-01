@@ -6,6 +6,7 @@ import { Dictation } from './dictation.js';
 import { localRecords } from './local-records.js';
 
 const MAX_SAVED = 100;
+const savedMode = (mode) => mode === 'ask' || mode === 'queue' ? { askMode: mode } : {};
 
 export function serializeReady(attachments) {
   if (!Array.isArray(attachments) || !attachments.length) return [];
@@ -64,7 +65,7 @@ export class Drafts {
     if (!extra) return;
     const busy = (extra.attachments || []).filter((a) => a.status !== 'ready');
     const rec = this.saved[key];
-    this.extras.set(key, { ...extra, askMode: rec?.askMode === 'ask' ? 'ask' : 'add',
+    this.extras.set(key, { ...extra, askMode: 'add', ...savedMode(rec?.askMode),
       attachments: [...hydrateAttachments(rec?.attachments), ...busy] });
   }
 
@@ -82,7 +83,7 @@ export class Drafts {
     if (extra) return text || extra ? { text, ...extra } : null;
     const savedAtts = hydrateAttachments(rec?.attachments);
     if (!text && !savedAtts.length) return null;
-    return { text, ...(rec?.askMode === 'ask' ? { askMode: 'ask' } : {}), ...(savedAtts.length ? { attachments: savedAtts } : {}) };
+    return { text, ...savedMode(rec?.askMode), ...(savedAtts.length ? { attachments: savedAtts } : {}) };
   }
 
   /** Stores (or, when everything is empty, drops) the draft under `key`. */
@@ -92,7 +93,7 @@ export class Drafts {
     const readyAtts = serializeReady(extra?.attachments);
     const prev = this.saved[key];
     const has = Boolean(String(text || '').trim() || readyAtts.length);
-    const next = has ? { text: String(text || ''), ...(extra?.askMode === 'ask' ? { askMode: 'ask' } : {}),
+    const next = has ? { text: String(text || ''), ...savedMode(extra?.askMode),
       ...(readyAtts.length ? { attachments: readyAtts } : {}), at: Date.now() } : null;
     const same = Boolean(prev) === Boolean(next)
       && prev?.askMode === next?.askMode
@@ -105,11 +106,11 @@ export class Drafts {
   }
 
   /** Text and files that come back to a draft: in front of what was written there since. */
-  giveBack(key, text, files = []) {
+  giveBack(key, text, files = [], fallbackMode = 'add') {
     const d = this.get(key);
     const have = new Set(files.map((a) => a.id).filter(Boolean));
     const attachments = [...files, ...(d?.attachments || []).filter((a) => !have.has(a.id))];
-    const askMode = d?.askMode || 'add';
+    const askMode = d?.askMode || fallbackMode;
     this.set(key, joinTexts(text, d?.text), attachments.length || askMode !== 'add' ? { attachments, askMode } : null);
   }
 

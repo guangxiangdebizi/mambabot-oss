@@ -20,7 +20,8 @@ export function continueReply(chats, conv, msg, to, { lead, why = '', task = nul
     ...(msg.delegatedBy ? { sourceId: msg.delegatedBy } : {}),
     expectedProjectId: msg.projectId === undefined ? conv.projectId ?? null : msg.projectId,
     ...(task ? {
-      onStarted, scheduledTaskId: task.id, permissionModeOverride: task.permissionMode || 'inherit',
+      ...(task.poolGuard ? { poolGuard: task.poolGuard, record: ({ runId }) => onStarted(runId) } : { onStarted }),
+      scheduledTaskId: task.id, permissionModeOverride: task.permissionMode || 'inherit',
       timeoutSec: task.timeoutSec ?? DEFAULT_TASK_TIMEOUT_SEC, stallTimeoutSec: task.stallTimeoutSec ?? DEFAULT_STALL_TIMEOUT_SEC,
     } : {}),
   });

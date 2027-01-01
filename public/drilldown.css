@@ -198,7 +198,12 @@
 .task-form .flow-fields .btn-ghost { background: var(--surface-2); }
 .task-form .flow-fields .sheet-muted { font-size: 13px; margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
 .task-form .flow-host, .task-form .dd-detail-body { overflow-wrap: anywhere; }
+.task-form .task-pool .radio { min-height: 26px; overflow-wrap: anywhere; }
+.task-form .task-pool input { flex: none; }
+.task-form .task-pool fieldset { gap: 2px; }
+.task-form .task-pool .radio:has(:disabled) { color: var(--text-3); cursor: default; }
 @media (pointer: coarse) {
+  .task-form .task-pool .radio { min-height: 42px; }
   .task-form .flow-fields button, .task-form .sched .seg button { min-height: 42px; }
 }
 

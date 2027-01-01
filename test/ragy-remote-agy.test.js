@@ -298,10 +298,15 @@ test('scheduled runs stopped by a limit on another computer go on there after th
     const { scheduler, notifications } = rig.ctx.app;
     await c.api('POST', '/api/remote-hosts', { host: 'pc1', name: '测试电脑' });
     await until(async () => (await c.api('GET', '/api/models')).runtimes.find((r) => r.id === 'claude@pc1')?.available, 'claude there');
-    const create = async (prompt) => (await c.api('POST', '/api/tasks', { name: '日报', prompt, cron: '0 9 1 1 *', runtime: 'claude@pc1' })).task.id;
+    // A regular run due before the reset supersedes the retry. Keep it beyond
+    // the 33-minute advance, even on New Year's morning in the server timezone.
+    const regular = new Date(scheduler.now().getTime() + 2 * 60 * 60_000);
+    const cron = `${regular.getMinutes()} ${regular.getHours()} * * *`;
+    const create = async (prompt) => (await c.api('POST', '/api/tasks', { name: '日报', prompt, cron, runtime: 'claude@pc1' })).task.id;
     const planned = (id) => until(() => scheduler.runsFor(id).find((r) => r.note), 'planned');
 
     const cut = await create('claude-limit after-work echo 日报');
+    assert.ok(Date.parse(scheduler.get(cut).nextRunAt) > Date.now() + 33 * 60_000);
     await c.api('POST', `/api/tasks/${cut}/run`, {});
     const first = await planned(cut);
     // Its service over there is now marked: another task on it does not even start.

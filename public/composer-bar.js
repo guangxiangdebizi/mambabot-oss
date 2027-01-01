@@ -3,7 +3,7 @@
 // the row's own width, not the screen's (a side panel narrows it on a desktop too). So the row is
 // measured: it tightens one step at a time (slots.css, data-tight) until everything fits.
 
-const STEPS = ['', '1', '1 2', '1 2 3'];
+const STEPS = ['', '1', '1 2', '1 2 3', '1 2 3 4'];
 const EXTRA = 2; // the last steps let the tools scroll rather than give up more
 
 /** Does the row hold everything? From step `EXTRA` on the tools may scroll, one of them in sight. */

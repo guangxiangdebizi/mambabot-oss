@@ -31,7 +31,7 @@ const CLOSE_MS = 2 * 1000;
 const AGE_STEP_MS = 30 * MIN;
 const KEEP_MS = 8 * 24 * 60 * MIN;
 
-const TRIGGER = { page: '打开额度页', list: '打开服务列表', manual: '手动刷新', reply: '回复结束', rerun: '等额度重置', limit: '回复像是碰到了额度', other: '其他' };
+const TRIGGER = { page: '打开额度页', list: '打开服务列表', manual: '手动刷新', reply: '回复结束', schedule: '定时任务调度', rerun: '等额度重置', limit: '回复像是碰到了额度', other: '其他' };
 
 const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
 const nameOf = (l) => [l.kind, l.name, l.scope].filter(Boolean).join('|');

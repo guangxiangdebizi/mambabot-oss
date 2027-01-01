@@ -34,10 +34,12 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
     for (const id of ids) {
       const conv = store.get(id);
       if (!conv) continue;
+      if (conv.nextTurns && ['moveProject', 'archive', 'delete'].includes(action)) { skipped.push(id); continue; }
       if (action === 'delete') {
         if (runs.isRunning(conv.id)) { skipped.push(id); continue; }
         for (const b of conv.btw || []) side.cancel(b.id);
         await shares.removeForConv(conv.id);
+        if (conv.nextTurns || runs.isRunning(conv.id)) { skipped.push(id); continue; }
         await store.delete(conv.id);
         events?.emit('conv', { action: 'delete', id: conv.id });
         affected.push(id);
@@ -95,6 +97,7 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
   }
 
   async function deleteMessage(res, conv, msgId) {
+    if (conv.nextTurns) throw new HttpError(409, '请先撤回排队的问题');
     if (runs.isRunning(conv.id)) throw new HttpError(409, '回复进行中，请先停止再删除消息');
     const target = conv.messages.find((m) => m.id === msgId);
     if (!target) throw new HttpError(404, '消息不存在');
@@ -163,7 +166,8 @@ export function createChatExtraRoutes({ store, runs, projects, shares, side, eve
   /** The chat a message with this id arrived in, or null (public/outbox.js, long after the send). */
   function whereSent(res, clientId) {
     const has = (x) => x.clientId === clientId;
-    const conv = clientId && store.list().find((c) => (c.pendingSend && has(c.pendingSend)) || c.messages.some((m) => has(m) || m.queued?.some(has) || (m.role === 'assistant' && m.parts?.some(has))));
+    const conv = clientId && store.list().find((c) => (c.pendingSend && has(c.pendingSend)) || c.nextTurns?.jobs.some(has)
+      || c.withdrawnTurns?.includes(clientId) || c.messages.some((m) => has(m) || m.queued?.some(has) || (m.role === 'assistant' && m.parts?.some(has))));
     return sendJson(res, 200, { conversationId: conv?.id || null });
   }
 

@@ -88,6 +88,7 @@ import { Failover } from './failover.js';
 import { LimitRerun } from './limit-rerun.js';
 import { QuotaWatch } from './quota-watch.js';
 import { PlanUsage, usageServiceOf } from './plan-usage.js';
+import { TaskPool } from './task-pool.js';
 import { runtimeOfReply } from './handoff.js';
 import { createClaudeLogins } from './claude-logins.js';
 import { CLAUDE_LOGIN_PATH, createClaudeLoginRoutes } from './routes-claude-login.js';
@@ -183,6 +184,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     return catalog.validate(model || rt.defaultSel(on).model, effort, on);
   };
   scheduler.resolveRuntime = (id) => rt.resolveRuntime(String(id));
+  scheduler.serviceOf = rt.serviceOf;
   scheduler.hasModels = (key) => catalog.modelsFor(key).length > 0;
   scheduler.defaultRuntime = () => idOfRuntime(rt.defaultRuntime());
   runs.taskName = (id) => scheduler.get(id)?.name;
@@ -203,6 +205,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
         note: '其他平台上的智能体：只收到任务的文字，用不了这里的文件、工具和记忆；没有模型可选；结果可能只在对方那边',
       } : {
         runtime: r.id, name: r.name, available: r.available, defaultModel: r.defaultModel.model,
+        ...(r.poolEligible ? { poolEligible: true } : {}),
         models: r.models.map((m) => ({ value: m.value, name: m.displayName, efforts: m.efforts })),
       })),
     }),
@@ -374,6 +377,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
     runtimes: () => rt.runtimeList().map((r) => ({ id: r.id, name: r.short || r.name, available: r.available })),
     onReading: (reading) => quota.seen(reading), onChange: (glances) => events.emit('usage', { glances }),
   }).load();
+  failover.pool = new TaskPool({ rt, scheduler, runs, store, planUsage });
   runs.onPlanUsage = (run, usage) => planUsage.note(runtimeOfReply(run.msg), usage);
   const usageNow = (id, trigger) => planUsage.read(id, { trigger, within: Math.min(10_000, cfg.limitLookAgainMs ?? 10_000) });
   runs.readPlan = (run) => usageNow(runtimeOfReply(run.msg), 'limit');
@@ -658,7 +662,7 @@ export async function createApp(cfg = loadConfig(), log = console) {
       if (!conv) throw new HttpError(404, '对话不存在');
       return gitRoutes.handleCheckpoints(req, res, method, conv, cpm[2], cpm[3], url.searchParams.get('path'));
     }
-    const m = path.match(/^\/api\/conversations\/([^/]+)(?:\/(messages|commands|followups|regenerate|stop|steer|events|approvals|share|status|btw|fork|search|read)(?:\/([^/]+))?)?$/);
+    const m = path.match(/^\/api\/conversations\/([^/]+)(?:\/(messages|commands|followups|next-turns|regenerate|stop|steer|events|approvals|share|status|btw|fork|search|read)(?:\/([^/]+))?)?$/);
     if (!m || !ID_RE.test(m[1])) throw new HttpError(404, '接口不存在');
     const conv = store.get(m[1]);
     if (!conv) throw new HttpError(404, '对话不存在');

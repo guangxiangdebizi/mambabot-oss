@@ -123,6 +123,7 @@ export function conversationSummary(conv, runs) {
   return {
     id: conv.id, title: conv.title, updatedAt: conv.updatedAt, running, activityState, approvals, unread,
     ...(conv.pendingSend ? { waiting: conv.pendingSend.error ? 'failed' : 'queued' } : {}),
+    ...(conv.nextTurns ? { nextRevision: conv.nextTurns.revision } : {}),
     ...(conv.compactHintClosed ? { compactHintClosed: true } : {}),
     ...(conv.codexCopy ? { codexCopy: true } : {}),
     archived: Boolean(conv.archived),

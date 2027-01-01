@@ -81,6 +81,27 @@
 .composer-bar[data-tight~="2"] .ask-mode button { padding-inline: 5px; }
 .composer-bar[data-tight~="3"] .steer-now-btn > :not(.ico) { display: none; }
 .composer-bar[data-tight~="3"] .steer-now-btn .ico { display: block; }
+/* Reserve the compact actions (30 + 36 + 36, with two gaps) and the first two tools.
+   Hiding Interrupt when Queue is selected must not move the switch under a finger. */
+.composer-bar:has([data-mode="queue"]:not([hidden])) .composer-end { min-width: 106px; justify-content: flex-end; }
+.composer-bar:has([data-mode="queue"]:not([hidden])) .slot-composer:has(> :nth-child(2)) { min-width: 68px; }
+/* Move the mode switch to its own row only when even the icon-only controls cannot fit. */
+.composer-bar[data-tight~="4"] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; row-gap: 8px; }
+.composer-bar[data-tight~="4"] .ask-mode { grid-column: 1 / -1; grid-row: 1; justify-self: center; }
+.composer-bar[data-tight~="4"] .ask-mode button { padding-inline: 12px; }
+
+#next-turns, #next-hint { max-width: var(--col); margin: 0 auto 6px; font-size: 13px; color: var(--text-2); }
+#next-hint { padding-inline: 12px; }
+#next-turns { position: relative; max-height: max(90px, 20dvh); overflow: auto; overscroll-behavior: contain;
+  border-radius: 14px; background: var(--surface-2); padding: 3px 12px; }
+.next-head, .next-turn { display: flex; align-items: center; gap: 8px; }
+.next-head { min-height: 28px; }
+.next-head > span, .next-turn details { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.next-head strong { color: var(--text); }
+.next-turn { border-top: 1px solid var(--border); min-height: 34px; }
+.next-turn summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.next-turn details[open] summary { white-space: pre-wrap; padding-block: 6px; }
+#next-turns .link-btn { min-height: 34px; flex: none; }
 
 .w-slot-btn {
   position: relative;
@@ -121,6 +142,8 @@
 .w-dot.pulse { animation: pulse 1.2s ease-in-out infinite; }
 
 @media (pointer: coarse) {
+  #next-turns .link-btn { min-height: 44px; min-width: 44px; }
+  .composer-bar .ask-mode button { min-width: 44px; }
   .w-slot-btn::before { content: ""; position: absolute; inset: -7px -3px; }
   /* The slot clips what reaches out of it: room for the whole 44px, taken back from the row. */
   .slot-composer { padding-block: 7px; margin-block: -5px; }

@@ -2,6 +2,7 @@
 // Extracted from tasks.js to keep both modules concise (< 330 lines) and strictly acyclic.
 import { promptControls } from './task-workflow.js';
 import { fallbackControls } from './task-fallback.js';
+import { poolControls } from './task-pool.js';
 import { icon } from './icons.js';
 import { el } from './dom.js';
 import { closeDialogStack } from './dialog-nav.js';
@@ -61,7 +62,7 @@ function findModel(h, value, rt = null) {
   return null;
 }
 
-export function selText(h, model, effort, rt = null) {
+export function selText(h, model, effort, rt = null, pooled = false) {
   const r = rt ? h.runtimes().find((x) => x.id === rt) : null;
   if (isAgentId(rt)) return r?.name || '外部智能体已移除，请编辑任务重新选择';
   const def = r ? r.defaultModel : h.prefs();
@@ -69,7 +70,7 @@ export function selText(h, model, effort, rt = null) {
   const name = m?.displayName || model || def?.model || 'default';
   const eff = effort || m?.inferredEffort || (model ? m?.defaultEffort || null : def?.effort || m?.defaultEffort || null);
   const effText = eff ? (EFFORT_LABEL[eff] || eff) : '模型默认强度';
-  const where = r && h.runtimes().length > 1 ? `${r.name} · ` : '';
+  const where = !pooled && r && h.runtimes().length > 1 ? `${r.name} · ` : '';
   if (model) return `${where}${name} · ${effText}`;
   if (effort) return `${where}默认模型（${name}）· ${effText}`;
   return `${where}跟随默认（${name} · ${effText}）`;
@@ -145,7 +146,11 @@ export function buildTaskDetail(t, { h, timezone, known = {}, onEdit, onHook, on
   cfgCard.append(el('h4', 'dd-group-title', '执行配置'));
   const dl = el('dl', 'kv');
   const outside = isAgentId(taskRuntime(t)); // it has its own ways there: no permission, no limits of ours to speak of
-  dl.append(el('dt', '', outside ? '交给' : '模型与引擎'), el('dd', '', selText(h, t.model, t.effort, taskRuntime(t))));
+  dl.append(el('dt', '', outside ? '交给' : '模型与引擎'), el('dd', '', selText(h, t.model, t.effort, taskRuntime(t), !!t.accountPool)));
+  if (Array.isArray(t.accountPool)) {
+    const names = new Map(h.runtimes().map(r => [r.id, r.name]));
+    dl.append(el('dt', '', '按额度调度'), el('dd', '', t.accountPool.map(id => names.get(id) || '已移除的账号').join('、')));
+  }
   if (t.fallback) dl.append(el('dt', '', '额度用完时改用'), el('dd', '', selText(h, t.fallback.model, t.fallback.effort, t.fallback.runtime)));
   dl.append(el('dt', '', '目标对话'), el('dd', '', t.target === 'same' ? '写入同一个对话' : '每次新建对话'));
   dl.append(el('dt', '', '任务归属'), el('dd', '', scopeName(t.projectId, h.projects())));
@@ -188,7 +193,7 @@ export function buildTaskDetail(t, { h, timezone, known = {}, onEdit, onHook, on
         chevron: Boolean(r.conversationId),
         onClick: r.conversationId ? () => { closeDialogStack(onCloseDialog()); h.openConversation(r.conversationId); } : null,
       });
-      const said = [r.handoffSkipped && '未收到最终完成报告，已跳过接力和结果回调。',
+      const said = [r.poolDecision, r.handoffSkipped && '未收到最终完成报告，已跳过接力和结果回调。',
         r.previousReport && `切换前的报告（仅供参考） · ${r.previousReport.summary}`, r.summary, r.note && `${r.note}${zoneSuffix(timezone)}`].filter(Boolean);
       row.querySelector('.dd-row-body').append(...said.map((line) => el('span', 'task-said', line)));
       return row;
@@ -454,7 +459,9 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
   model.addEventListener('change', () => { changedModel = true; fillEffort(effort.value); });
   effort.addEventListener('change', () => { changedModel = true; });
 
+  const runtimeField = field('AI 服务与账号', runtime, 'task-runtime');
   const fallback = fallbackControls(t, h, runtime, EFFORT_LABEL);
+  const pool = poolControls(t, { runtimes, runtime, runtimeField, model, effort, fallback });
 
   const projSel = scopeSelect(h.projects(), t ? t.projectId : defaultProject);
   projSel.addEventListener('change', () => { if (s.mode === 'after' && projSel.value !== '+') renderDetail(); });
@@ -533,8 +540,8 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
 
   form.append(
     field('名称', name, 'task-name'), field('指令', prompt, 'task-prompt'), dynamic.wrap, sched,
-    ...(runtimes.length > 1 || missing ? [field('AI 服务与账号', runtime, 'task-runtime')] : []), agentNote,
-    own[0], own[1], fallback.wrap,
+    ...(runtimes.length > 1 || missing ? [runtimeField] : []), agentNote,
+    own[0], own[1], pool.wrap, fallback.wrap,
     field('任务归属', projSel, 'task-project'),
     own[2], own[3], own[4],
     field('通知策略', notifySel, 'task-notify'),
@@ -548,13 +555,14 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
       preview.scrollIntoView({ block: 'nearest' });
       return;
     }
+    if (!pool.validate(changedModel)) return;
     const isOnce = s.mode === 'once';
     const body = {
       name: name.value, prompt: prompt.value,
       ...(t?.updatedAt ? { ifUpdatedAt: t.updatedAt } : {}),
       scheduleKind: isEvent() ? s.mode : isOnce ? 'once' : 'cron',
       ...(isEvent() ? { afterTaskId: s.mode === 'after' ? parent.value : null } : isOnce ? { runAt: s.runAt && s.runAt === originalWall ? t.runAt : s.runAt } : { cron: toCron(s) }),
-      enabled: enabled.checked,
+      ...(!t?.accountPool || enabled.checked !== t.enabled ? { enabled: enabled.checked } : {}),
       ...(!t || (changedModel && !model.disabled) ? {
         ...(runtime.value ? { runtime: runtime.value } : {}),
         model: model.value || null, effort: effort.value || null,
@@ -568,7 +576,7 @@ export function buildTaskForm(t, { h, timezone, onSaved, onCancel, defaultProjec
     };
     save.disabled = true;
     try {
-      Object.assign(body, dynamic.fields(), fallback.fields());
+      Object.assign(body, dynamic.fields(), pool.fields());
       const data = t
         ? await h.api(`/api/tasks/${t.id}`, { method: 'PATCH', body })
         : await h.api('/api/tasks', { method: 'POST', body: { ...body, clientId } });
